@@ -154,7 +154,7 @@ public class BillingService {
         BigDecimal allocated=OperationsMoney.ZERO,cash=OperationsMoney.ZERO;
         for(OperationsDtos.Payment payment:request.payments()) {
             if(!allowed.contains(payment.method())) throw new ApiException(422,"Payment method is not configured for this outlet: "+payment.method());
-            if(Set.of("CARD","UPI").contains(payment.method()) && text(payment.reference()).isBlank()) throw new ApiException(422,"CARD and UPI payments require an external confirmation reference");
+            if("CARD".equals(payment.method()) && text(payment.reference()).isBlank()) throw new ApiException(422,"CARD payments require an external confirmation reference");
             BigDecimal amount=OperationsMoney.money(payment.amount()); if(amount.signum()<=0) throw new ApiException(422,"Payment allocation must be positive");
             allocated=allocated.add(amount); if("CASH".equals(payment.method())) cash=cash.add(amount);
         }

@@ -22,7 +22,7 @@ class OperationsBillingSafetyTest {
     }
     private OperationsDtos.Payment payment(String method,String amount,String reference) { return new OperationsDtos.Payment(method,new BigDecimal(amount),reference); }
     @Test void incorrectOrUnsupportedPaymentAllocationCannotSettle() {
-        for(var payment:List.of(payment("CASH","99.99",""),payment("CASH","100.01",""),payment("CRYPTO","100.00","external"),payment("CARD","100.00",""),payment("UPI","100.00"," ")))
+        for(var payment:List.of(payment("CASH","99.99",""),payment("CASH","100.01",""),payment("CRYPTO","100.00","external"),payment("CARD","100.00","")))
             assertEquals(422,assertThrows(ApiException.class,() -> service.settle(actor,billId,new OperationsDtos.Settle(0,List.of(payment),null))).status());
         verify(db,never()).update(anyString(),any(Object[].class)); verifyNoInteractions(printing);
     }

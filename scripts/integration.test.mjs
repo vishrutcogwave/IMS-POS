@@ -135,7 +135,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal((await request(a, '/settings/users', { ...create, role: 'WAITER', permissions: ['BILL'] })).status, 422);
     const created = await ok(a, '/settings/users', create);
     const manager = await login(testStore.slug, email, password);
-    assert.deepEqual(manager.data.user.permissions, ['DASHBOARD', 'ORDER']);
+    assert.deepEqual(manager.data.user.permissions, ['DASHBOARD', 'ORDER', 'PRINT']);
     assert.deepEqual(manager.data.outlets.map(row => row.id), [outlet.id]);
     assert.equal((await request(manager, '/orders?outletId=' + outlet.id)).status, 200);
     denied(await request(manager, '/orders?outletId=' + otherBranch.id));

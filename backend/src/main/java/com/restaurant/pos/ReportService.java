@@ -95,7 +95,7 @@ public class ReportService {
                     left join scope outlets on outlets.branch_id=s.branch_id
                     left join bills b on b.tenant_id=outlets.tenant_id and b.outlet_id=outlets.outlet_id
                     and b.status='PAID' and not b.non_chargeable and b.settled_at>=outlets.from_at and b.settled_at<outlets.to_at
-                    group by s.branch_id,s.branch_name having count(b.id)>0
+                    group by s.branch_id,s.branch_name
                     """ : """
                     select o.branch_id,br.name as name,count(b.id) as bill_count,
                            coalesce(sum(b.subtotal),0) as subtotal,coalesce(sum(b.discount),0) as discount,
@@ -104,7 +104,7 @@ public class ReportService {
                     join branches br on br.tenant_id=o.tenant_id and br.id=o.branch_id
                     left join bills b on b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id
                       and b.status='PAID' and not b.non_chargeable and b.settled_at>=s.from_at and b.settled_at<s.to_at
-                    group by o.branch_id,br.name having count(b.id)>0
+                    group by o.branch_id,br.name
                     """;
                 columns=List.of("branch_id","name","bill_count","subtotal","discount","tax","total"); sums=List.of("bill_count","subtotal","discount","tax","total"); order="total desc,name,branch_id";
             }
@@ -115,7 +115,7 @@ public class ReportService {
                            coalesce(sum(b.tax),0) as tax,coalesce(sum(b.total),0) as total
                     from scope s left join bills b on b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id
                     and b.status='PAID' and not b.non_chargeable and b.settled_at>=s.from_at and b.settled_at<s.to_at
-                    group by s.outlet_id,s.name having count(b.id)>0
+                    group by s.outlet_id,s.name
                     """ : """
                     select s.outlet_id,o.name,count(b.id) as bill_count,
                            coalesce(sum(b.subtotal),0) as subtotal,coalesce(sum(b.discount),0) as discount,
@@ -123,7 +123,7 @@ public class ReportService {
                     from scope s join outlets o on o.tenant_id=s.tenant_id and o.id=s.outlet_id
                     left join bills b on b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id
                     and b.status='PAID' and not b.non_chargeable and b.settled_at>=s.from_at and b.settled_at<s.to_at
-                    group by s.outlet_id,o.name having count(b.id)>0
+                    group by s.outlet_id,o.name
                     """;
                 columns=List.of("outlet_id","name","bill_count","subtotal","discount","tax","total"); sums=List.of("bill_count","subtotal","discount","tax","total"); order="total desc,name,outlet_id";
             }
@@ -164,7 +164,7 @@ public class ReportService {
                     left join bills b on b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id
                       and b.status in ('OPEN','PAID') and not b.non_chargeable
                       and coalesce(b.settled_at,b.created_at)>=s.from_at and coalesce(b.settled_at,b.created_at)<s.to_at
-                    group by o.id,o.name having count(b.id)>0
+                    group by o.id,o.name
                     """;
                 columns=List.of("outlet_id","name","bill_count","sale","tax","cgst","sgst","total","rounding","grand");
                 sums=List.of("bill_count","sale","tax","cgst","sgst","total","rounding","grand"); order="name,outlet_id";
