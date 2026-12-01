@@ -1,0 +1,99 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { ArrowDownToLine, ArrowLeftRight, ClipboardList, Pencil, RotateCcw, Save, ShoppingCart } from 'lucide-react';
+import { api } from './api';
+import { Badge, Button, Empty, Field, LoadError, Loading, Modal, PageHeader, Refresh, today, useAction, useLoad, useWorkspace } from './ui';
+import './inventory.css';
+
+type ReportTab = 'stock' | 'movement' | 'consumption' | 'purchases';
+type ConsumptionRecord = { id:string; outlet_id:string; outlet_name:string; menu_item_id:string; menu_item_name:string; menu_quantity:number; note:string; business_at:string; status:string; reversal_reason:string; ingredients:{item:string;quantity:number;unit:string}[] };
+
+export function InventoryReportsPage() {
+  const { session, branchId, can, outlet } = useWorkspace();
+  const accessibleIds = [...new Set(session.outlets.map(value => value.branch_id))];
+  const branches = (session.branches || []).filter(value => accessibleIds.includes(value.id));
+  const [selectedBranch, setSelectedBranch] = useState(branchId === 'ALL' ? (branches[0]?.id || '') : branchId);
+  const [from, setFrom] = useState(() => today(outlet?.timezone));
+  const [to, setTo] = useState(() => today(outlet?.timezone));
+  const [tab, setTab] = useState<ReportTab>('stock');
+  const [selectedItem, setSelectedItem] = useState('ALL');
+  const [selectedSupplier, setSelectedSupplier] = useState('ALL');
+  const undoAction = useAction();
+  const editAction = useAction();
+  const [editingConsumption,setEditingConsumption]=useState<ConsumptionRecord|null>(null);
+  const [editQuantity,setEditQuantity]=useState('');
+  const [editReason,setEditReason]=useState('');
+  const [editMessage,setEditMessage]=useState('');
+
+  useEffect(() => setSelectedBranch(branchId === 'ALL' ? (branches[0]?.id || '') : branchId), [branchId, session.outlets]);
+  const stock = useLoad(() => selectedBranch ? api.inventory(selectedBranch) : Promise.resolve({ items: [], locationId: '', branchId: '' }), [selectedBranch]);
+  const movements = useLoad(() => selectedBranch ? api.inventoryMovements(selectedBranch, from, to) : Promise.resolve({ rows: [] }), [selectedBranch, from, to]);
+  const consumptions = useLoad(() => selectedBranch ? api.inventoryConsumptions(selectedBranch, from, to) : Promise.resolve({ rows: [] }), [selectedBranch, from, to]);
+  const purchases = useLoad(() => selectedBranch ? api.inventoryPurchases(selectedBranch) : Promise.resolve({ orders: [] }), [selectedBranch]);
+  const suppliers = useLoad(() => selectedBranch && can('PURCHASE') ? api.inventorySuppliers(selectedBranch) : Promise.resolve({ suppliers: [] }), [selectedBranch, can]);
+  const reload = () => { stock.reload(); movements.reload(); consumptions.reload(); purchases.reload(); suppliers.reload(); };
+  const currentError = tab === 'stock' ? (stock.error || movements.error) : tab === 'movement' ? movements.error : tab === 'consumption' ? consumptions.error : (purchases.error || suppliers.error);
+  const currentLoading = tab === 'stock' ? (stock.loading || movements.loading) : tab === 'movement' ? movements.loading : tab === 'consumption' ? consumptions.loading : (purchases.loading || suppliers.loading);
+  const branch = branches.find(value => value.id === selectedBranch);
+  const reportItems = stock.data?.items || [];
+  const filteredItems = selectedItem === 'ALL' ? reportItems : reportItems.filter(item => item.id === selectedItem);
+  const filteredMovements = (movements.data?.rows || []).filter(row => selectedItem === 'ALL' || row.inventory_item_id === selectedItem);
+  const filteredConsumptions = (consumptions.data?.rows || []).filter(row => selectedItem === 'ALL' || row.ingredients.some(ingredient => reportItems.some(item => item.id === selectedItem && item.name === ingredient.item)));
+  const filteredOrders = (purchases.data?.orders || []).filter(order => (selectedSupplier === 'ALL' || order.supplier_id === selectedSupplier) && order.lines.some(line => selectedItem === 'ALL' || line.inventoryItemId === selectedItem));
+  const submitConsumptionEdit=async(event:FormEvent<HTMLFormElement>)=>{
+    event.preventDefault();
+    if(!editingConsumption)return;
+    const result=await editAction.run(()=>api.editInventoryConsumption(editingConsumption.id,{menuQuantity:Number(editQuantity),reason:editReason.trim()}),'Consumption corrected; the stock ledger has been adjusted.');
+    if(result){setEditMessage(`${editingConsumption.menu_item_name} consumption corrected.`);setEditingConsumption(null);setEditQuantity('');setEditReason('');consumptions.reload();movements.reload();stock.reload();}
+  };
+  const flows = useMemo(() => {
+    const summary = new Map<string, { opening:number; received:number; supplierReturns:number; consumed:number; consumptionReversed:number; damaged:number; expired:number; wastage:number; lost:number; found:number; corrections:number }>();
+    for (const row of filteredMovements) {
+      const value=summary.get(row.inventory_item_id)||{opening:0,received:0,supplierReturns:0,consumed:0,consumptionReversed:0,damaged:0,expired:0,wastage:0,lost:0,found:0,corrections:0};
+      const delta=Number(row.quantity_delta)||0, amount=Math.abs(delta);
+      switch(row.movement_type){
+        case 'OPENING': value.opening+=delta; break;
+        case 'RECEIPT': value.received+=delta; break;
+        case 'PURCHASE_RETURN': value.supplierReturns+=amount; break;
+        case 'CONSUMPTION': value.consumed+=amount; break;
+        case 'REVERSAL': value.consumptionReversed+=delta; break;
+        case 'CUSTOMER_RETURN': value.corrections+=delta; break;
+        case 'DAMAGE': value.damaged+=amount; break;
+        case 'EXPIRY': value.expired+=amount; break;
+        case 'WASTAGE': value.wastage+=amount; break;
+        case 'LOSS': value.lost+=amount; break;
+        case 'FOUND': value.found+=delta; break;
+        case 'ADJUSTMENT': case 'COUNT_ADJUSTMENT': value.corrections+=delta; break;
+      }
+      summary.set(row.inventory_item_id,value);
+    }
+    return summary;
+  },[filteredMovements]);
+
+  return <div className="page inventory-page inventory-reports-page">
+    <PageHeader eyebrow="BRANCH STOCK REPORTS" title="Inventory reports" description={`${branch?.name || 'Selected branch'} · Reports combine activity from every outlet in the branch.`} actions={<Refresh onClick={reload} busy={currentLoading} />} />
+    <section className="card inventory-report-filters">{branchId === 'ALL' ? <Field label="Branch"><select value={selectedBranch} onChange={event => setSelectedBranch(event.target.value)}>{branches.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></Field> : <div><strong>{branch?.name || 'Current branch'}</strong><small>Includes all outlets in this branch.</small></div>}<div className="inventory-date-filter"><Field label="From"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field><Field label="To"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field></div><Field label="Item"><select value={selectedItem} onChange={event=>setSelectedItem(event.target.value)}><option value="ALL">All items</option>{reportItems.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>{tab==='purchases'&&can('PURCHASE')&&<Field label="Supplier"><select value={selectedSupplier} onChange={event=>setSelectedSupplier(event.target.value)}><option value="ALL">All suppliers</option>{(suppliers.data?.suppliers||[]).map(supplier=><option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></Field>}</section>
+
+    <div className="inventory-tabs inventory-report-tabs" role="tablist" aria-label="Inventory report type">
+      <button type="button" role="tab" aria-selected={tab === 'stock'} className={tab === 'stock' ? 'active' : ''} onClick={() => setTab('stock')}><ClipboardList size={16} />Stock report</button>
+      <button type="button" role="tab" aria-selected={tab === 'movement'} className={tab === 'movement' ? 'active' : ''} onClick={() => setTab('movement')}><ArrowLeftRight size={16} />Stock movement detail</button>
+      <button type="button" role="tab" aria-selected={tab === 'consumption'} className={tab === 'consumption' ? 'active' : ''} onClick={() => setTab('consumption')}><ArrowDownToLine size={16} />Consumption</button>
+      {can('PURCHASE') && <button type="button" role="tab" aria-selected={tab === 'purchases'} className={tab === 'purchases' ? 'active' : ''} onClick={() => setTab('purchases')}><ShoppingCart size={16} />Purchases</button>}
+    </div>
+
+    {currentError && <LoadError error={currentError} retry={reload} />}
+    {currentLoading && <Loading text="Loading branch inventory reports…" />}
+    {tab === 'stock' && <>
+      <section className="card"><div className="section-heading"><div><h2>Current stock on hand & item flow</h2><p>On-hand balances are current. Movement columns summarize the selected date range and include every outlet in this branch.</p></div></div>{filteredItems.length?<div className="table-scroll"><table className="data-table inventory-stock-report-table"><thead><tr><th>Item</th><th>Unit</th><th>On hand now</th><th>Opening</th><th>Received</th><th>Supplier return</th><th>Consumed</th><th>Consumption reversed</th><th>Damaged</th><th>Expired</th><th>Wastage</th><th>Lost</th><th>Found</th><th>Count / other correction</th></tr></thead><tbody>{filteredItems.map(item=>{const f=flows.get(item.id);return <tr key={item.id}><td><strong>{item.name}</strong></td><td>{item.base_unit}</td><td><strong>{Number(item.stock).toLocaleString(undefined,{maximumFractionDigits:3})}</strong></td><td>{(f?.opening||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.received||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.supplierReturns||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.consumed||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.consumptionReversed||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.damaged||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.expired||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.wastage||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.lost||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.found||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td>{(f?.corrections||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td></tr>})}</tbody></table></div>:<Empty title="No inventory items match" text="Choose another item filter or add inventory items to this branch."/>}</section>
+    </>}
+
+    {tab === 'movement' && <section className="card"><div className="section-heading"><div><h2>Stock movement detail</h2><p>Receipts, purchase returns, consumption corrections, damage, expiry, wastage, and count adjustments for the selected dates.</p></div></div>{filteredMovements.length?<div className="table-scroll"><table className="data-table"><thead><tr><th>Date & time</th><th>Outlet / source</th><th>Item</th><th>Movement</th><th>Quantity change</th><th>Reference / reason</th></tr></thead><tbody>{filteredMovements.map(row=><tr key={row.id}><td>{new Date(row.created_at).toLocaleString()}</td><td>{row.outlet_name||'Branch store'}</td><td>{row.item_name}</td><td><Badge status={row.movement_type}>{row.movement_type==='CUSTOMER_RETURN'?'Stock correction':row.movement_type}</Badge></td><td>{Number(row.quantity_delta).toLocaleString(undefined,{maximumFractionDigits:3})} {row.base_unit}</td><td>{row.movement_type==='PURCHASE_RETURN'?`${row.return_number||'Supplier return'} · ${row.supplier_name||''} · ${row.purchase_order_number||''} · ${row.return_reference||''}`:row.reason||row.reference_type}</td></tr>)}</tbody></table></div>:<Empty title="No stock movements match" text="Choose another item filter or date range."/>}</section>}
+
+    {tab === 'consumption' && <section className="card"><div className="section-heading"><div><h2>Consumption by outlet</h2><p>Manual consumption records for every outlet in this branch. Correct a mistaken quantity without deleting the audit history.</p></div></div>{editMessage&&<div className="notice success" role="status">{editMessage}</div>}{filteredConsumptions.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Business time</th><th>Outlet</th><th>POS item</th><th>Quantity</th><th>Ingredients deducted</th><th>Status</th>{can('INVENTORY_MANAGE') && <th>Action</th>}</tr></thead><tbody>{filteredConsumptions.map(row => <tr key={row.id}><td>{new Date(row.business_at).toLocaleString()}</td><td>{row.outlet_name}</td><td><strong>{row.menu_item_name}</strong>{row.note && <small>{row.note}</small>}</td><td>{row.menu_quantity}</td><td>{row.ingredients.map(item => `${item.item} ${item.quantity} ${item.unit}`).join(' · ')}</td><td><Badge status={row.status}>{row.status}</Badge>{row.reversal_reason && <small>{row.reversal_reason}</small>}</td>{can('INVENTORY_MANAGE') && <td><div className="inventory-row-actions">{row.status === 'POSTED'&&<><Button className="subtle" disabled={editAction.busy||undoAction.busy} onClick={()=>{setEditingConsumption(row);setEditQuantity(String(row.menu_quantity));setEditReason('');setEditMessage('');editAction.clear();}}><Pencil size={14}/>Edit</Button><Button className="subtle" disabled={undoAction.busy||editAction.busy} onClick={() => { const reason = window.prompt('Why are you undoing this consumption?'); if (reason && reason.trim().length >= 3) void undoAction.run(() => api.undoInventoryConsumption(row.id, reason.trim()), 'Consumption reversed and branch stock restored.').then(() => { consumptions.reload(); movements.reload(); stock.reload(); }); }}><RotateCcw size={15} />Undo</Button></>}</div></td>}</tr>)}</tbody></table></div> : <Empty title="No consumption matches" text="Choose another item filter or date range." />}</section>}
+
+    {tab === 'purchases' && can('PURCHASE') && <section className="card"><div className="section-heading"><div><h2>Branch purchases</h2><p>Purchase orders and receipts for this branch.</p></div></div>{filteredOrders.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Order</th><th>Supplier</th><th>Created</th><th>Status</th><th>Items</th></tr></thead><tbody>{filteredOrders.map(order => <tr key={order.id}><td>{order.order_number}</td><td>{order.supplier_name}</td><td>{new Date(order.created_at).toLocaleString()}</td><td><Badge status={order.status}>{order.status}</Badge></td><td>{order.lines.filter(line=>selectedItem==='ALL'||line.inventoryItemId===selectedItem).map(line => `${line.item}: ${line.received}/${line.ordered} ${line.unit}`).join(' · ')}</td></tr>)}</tbody></table></div> : <Empty title="No purchases match" text="Choose another supplier or item filter." />}</section>}
+    {editingConsumption&&<Modal title="Correct consumption record" subtitle={`${editingConsumption.menu_item_name} · ${editingConsumption.outlet_name} · ${new Date(editingConsumption.business_at).toLocaleString()}`} onClose={()=>{if(!editAction.busy)setEditingConsumption(null);}}>
+      <div className="notice info">Current ingredient record: {editingConsumption.ingredients.map(item=>`${item.item} ${item.quantity} ${item.unit}`).join(' · ')}. The correction restores the previous deduction and writes the corrected movement to the audit ledger.</div>
+      <form onSubmit={event=>void submitConsumptionEdit(event)}><Field label="Correct menu quantity"><input type="number" min="1" max="100000" step="1" required value={editQuantity} onChange={event=>setEditQuantity(event.target.value)}/></Field><Field label="Why is this being corrected?"><input required minLength={3} maxLength={500} value={editReason} onChange={event=>setEditReason(event.target.value)} placeholder="Explain the mistake"/></Field>{editAction.feedback}<div className="inventory-actions"><Button type="button" className="subtle" disabled={editAction.busy} onClick={()=>setEditingConsumption(null)}>Cancel</Button><Button type="submit" busy={editAction.busy}><Save size={16}/>Save correction</Button></div></form>
+    </Modal>}
+  </div>;
+}

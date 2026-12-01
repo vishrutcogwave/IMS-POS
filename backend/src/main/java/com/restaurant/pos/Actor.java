@@ -18,13 +18,14 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
     private static final List<String> PRINT_ADMIN = List.of("PRINT_JOBS", "PRINT_TEST", "PRINT_RETRY", "PRINT_BILL",
             "REPRINT_KOT", "REPRINT_NC_KOT", "REPRINT_BILL");
     private static final List<String> ADMIN = List.of("DASHBOARD", "ORDER", "DISCOUNT", "TRANSFER",
-            "KITCHEN", "BILL", "CANCEL", "REPORT", "SETTINGS", "USERS", "PRINT");
+            "KITCHEN", "BILL", "CANCEL", "REPORT", "SETTINGS", "USERS", "PRINT",
+            "INVENTORY", "INVENTORY_MANAGE", "PURCHASE_VIEW", "PURCHASE_CREATE", "PURCHASE_EDIT", "PURCHASE_APPROVE", "PURCHASE_RECEIVE", "PURCHASE_RETURN", "SUPPLIER_MANAGE");
     private static final Map<String, List<String>> PERMISSIONS = Map.of(
             "OWNER", withPrint(ADMIN), "MANAGER", withPrint(ADMIN),
             "CASHIER", List.of("DASHBOARD", "ORDER", "BILL", "PRINT", "PRINT_JOBS", "PRINT_BILL", "REPRINT_BILL"),
             "WAITER", List.of("ORDER", "TRANSFER", "PRINT", "PRINT_JOBS", "REPRINT_KOT", "REPRINT_NC_KOT"),
             "KITCHEN", List.of("KITCHEN", "PRINT", "PRINT_JOBS", "REPRINT_KOT", "REPRINT_NC_KOT"),
-            "ACCOUNTANT", List.of("DASHBOARD", "REPORT", "PRINT", "PRINT_JOBS", "PRINT_TEST", "PRINT_BILL", "REPRINT_BILL"));
+            "ACCOUNTANT", List.of("DASHBOARD", "REPORT", "PRINT", "PRINT_JOBS", "PRINT_TEST", "PRINT_BILL", "REPRINT_BILL", "INVENTORY"));
 
     private static List<String> withPrint(List<String> base) {
         var result = new java.util.ArrayList<>(base);
@@ -46,6 +47,11 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
         List<String> defaults = rolePermissions(role);
         if (permittedActions == null) return defaults;
         var result = new java.util.ArrayList<>(defaults.stream().filter(permittedActions::contains).toList());
+        // PURCHASE was the earlier bundled permission. Keep existing custom logins working
+        // until an owner explicitly replaces it with the granular purchase permissions.
+        if (permittedActions.contains("PURCHASE")) {
+            for (String permission : List.of("PURCHASE_CREATE", "PURCHASE_RECEIVE", "PURCHASE_RETURN")) if (!result.contains(permission)) result.add(permission);
+        }
         // PRINT is reserved for the paired local agent. It is intentionally not an
         // owner-editable permission; user-driven queue actions have specific grants.
         if (!"OWNER".equals(role) && defaults.contains("PRINT") && !result.contains("PRINT")) result.add("PRINT");
@@ -55,7 +61,12 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
     static List<String> storedPermissions(Object value) {
         return value instanceof List<?> values ? values.stream().map(String::valueOf).toList() : null;
     }
-    public boolean can(String permission) { return permissions().contains(permission); }
+    public boolean can(String permission) {
+        if (permissions().contains(permission)) return true;
+        if ("PURCHASE".equals(permission)) return permissions().contains("PURCHASE_VIEW") || List.of("PURCHASE_CREATE", "PURCHASE_EDIT", "PURCHASE_APPROVE", "PURCHASE_RECEIVE", "PURCHASE_RETURN").stream().anyMatch(permissions()::contains);
+        if ("PURCHASE_CREATE".equals(permission) || "PURCHASE_RECEIVE".equals(permission) || "PURCHASE_RETURN".equals(permission)) return permissions().contains("PURCHASE");
+        return false;
+    }
     public void require(String permission) {
         if (!can(permission)) throw new ApiException(403, "You do not have permission for this action.");
     }

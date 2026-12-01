@@ -284,7 +284,7 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
       <CheckField label="Customize this login’s permissions" checked={permissions !== null}
         onChange={checked => setPermissions(checked ? [...rolePermissions] : null)} />
       <div className="outlet-checkboxes">{rolePermissions.map(permission => <CheckField key={permission}
-        label={permission === 'USERS' ? 'View branch users' : label(permission)} disabled={permissions === null}
+        label={permission === 'USERS' ? 'View branch users' : permission === 'SUPPLIER_MANAGE' ? 'Manage suppliers' : ({PURCHASE:'Legacy purchase access',PURCHASE_VIEW:'View purchase orders',PURCHASE_CREATE:'Create purchase orders',PURCHASE_EDIT:'Edit draft purchase orders',PURCHASE_APPROVE:'Approve purchase orders',PURCHASE_RECEIVE:'Receive delivered stock',PURCHASE_RETURN:'Record supplier returns'} as Partial<Record<Permission,string>>)[permission] || label(permission)} disabled={permissions === null}
         checked={(permissions ?? rolePermissions).includes(permission)} onChange={checked =>
           setPermissions(current => checked ? [...(current ?? []), permission] : (current ?? []).filter(value => value !== permission))} />)}</div>
     </>}{entity && toggle('active', 'Account is active')}</>}

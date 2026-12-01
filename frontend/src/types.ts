@@ -1,8 +1,8 @@
 export type ID = string;
 export type Amount = number | string;
-export type Permission = 'DASHBOARD' | 'ORDER' | 'DISCOUNT' | 'TRANSFER' | 'KITCHEN' | 'BILL' | 'CANCEL' | 'REPORT' | 'SETTINGS' | 'USERS' | 'PRINT' | 'PRINT_BILL' | 'REPRINT_KOT' | 'REPRINT_NC_KOT' | 'REPRINT_BILL' | 'PRINT_JOBS' | 'PRINT_TEST' | 'PRINT_RETRY';
+export type Permission = 'DASHBOARD' | 'ORDER' | 'DISCOUNT' | 'TRANSFER' | 'KITCHEN' | 'BILL' | 'CANCEL' | 'REPORT' | 'SETTINGS' | 'USERS' | 'PRINT' | 'PRINT_BILL' | 'REPRINT_KOT' | 'REPRINT_NC_KOT' | 'REPRINT_BILL' | 'PRINT_JOBS' | 'PRINT_TEST' | 'PRINT_RETRY' | 'INVENTORY' | 'INVENTORY_MANAGE' | 'PURCHASE' | 'PURCHASE_VIEW' | 'PURCHASE_CREATE' | 'PURCHASE_EDIT' | 'PURCHASE_APPROVE' | 'PURCHASE_RECEIVE' | 'PURCHASE_RETURN' | 'SUPPLIER_MANAGE';
 export type Role = 'OWNER' | 'MANAGER' | 'CASHIER' | 'WAITER' | 'KITCHEN' | 'ACCOUNTANT';
-export interface Tenant { id: ID; name: string; slug: string; receipt_address?: string; tax_number?: string; phone?: string; receipt_footer?: string }
+export interface Tenant { id: ID; name: string; slug: string; inventory_enabled: boolean; receipt_address?: string; tax_number?: string; phone?: string; receipt_footer?: string }
 export interface User { id: ID; name: string; email: string; role: Role; permissions: Permission[]; permitted_actions?: Permission[] | null; outlet_ids?: ID[]; active?: boolean }
 export interface Branch { id: ID; name: string; address?: string }
 export interface Outlet { id: ID; branch_id: ID; branch_name?: string; name: string; service_modes: string[]; payment_methods: string[]; currency: string; timezone: string; default_print_pc?: string | null }

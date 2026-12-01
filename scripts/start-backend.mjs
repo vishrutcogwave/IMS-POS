@@ -11,6 +11,9 @@ if (fs.existsSync(file)) {
   }
 }
 const jars = [
+  path.join(root, '.local/backend-inventory-receive-fix/target/hearth-pos-1.0.0.jar'),
+  path.join(root, '.local/backend-branch-build/target/hearth-pos-1.0.0.jar'),
+  path.join(root, '.local/backend-feature-build/target/hearth-pos-1.0.0.jar'),
   path.join(root, 'backend/target/hearth-pos-1.0.0.jar'),
   path.join(root, 'backend/target/branch-email-verify/hearth-pos-1.0.0-local.jar'),
 ].filter(candidate => fs.existsSync(candidate)).sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs);

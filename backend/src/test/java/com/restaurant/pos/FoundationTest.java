@@ -31,8 +31,10 @@ class FoundationTest {
     @AfterEach void clearIdentity() { SecurityContextHolder.clearContext(); }
 
     @Test void rolesAreExplicitAndUnknownRolesFailClosed() {
-        assertEquals(18, actor("OWNER").permissions().size());
-        assertEquals(18, actor("MANAGER").permissions().size());
+        assertEquals(22, actor("OWNER").permissions().size());
+        assertEquals(22, actor("MANAGER").permissions().size());
+        assertTrue(actor("OWNER").can("INVENTORY_MANAGE"));
+        assertTrue(actor("MANAGER").can("PURCHASE_APPROVE"));
         assertTrue(actor("OWNER").can("PRINT_BILL"));
         assertTrue(actor("OWNER").can("REPRINT_NC_KOT"));
         assertTrue(actor("WAITER").can("TRANSFER"));

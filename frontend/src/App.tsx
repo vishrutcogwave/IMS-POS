@@ -1,7 +1,7 @@
 import { dispatchPcPrint, pcBridgeReady, pcPrinting } from './pcPrinting';
-import { Component, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useState } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
-import { ArrowRight, BellRing, ChartNoAxesCombined, ChefHat, ChevronDown, ChevronRight, CircleHelp, LayoutDashboard, LayoutGrid, LogOut, Menu, PanelLeftClose, Printer, ReceiptText, Search, Settings2, Store, UserRound, X } from 'lucide-react';
+import { ArrowRight, BellRing, Boxes, ChartNoAxesCombined, ChefHat, ChevronDown, ChevronRight, CircleHelp, ClipboardList, LayoutDashboard, LayoutGrid, LogOut, Menu, PanelLeftClose, Printer, ReceiptText, Search, Settings2, Store, UserRound, X } from 'lucide-react';
 import { api, ApiError, clearSession, configureSession, type BranchPrintState } from './api';
 import { Auth, Profile } from './Auth';
 import { Brand, brandTitle } from './Brand';
@@ -12,6 +12,8 @@ import { BillsPage } from './Bills';
 import { KitchenPage, PrintingPage } from './Operations';
 import { SettingsPage } from './Settings';
 import { PrintUtilityPage } from './PcPrintSetup';
+const InventoryPage = lazy(() => import('./Inventory').then(module => ({ default: module.InventoryPage })));
+const InventoryReportsPage = lazy(() => import('./InventoryReports').then(module => ({ default: module.InventoryReportsPage })));
 import type { Permission, Session } from './types';
 import { Button, Empty, label, Loading, Modal, useAction, WorkspaceContext } from './ui';
 import type { Navigation, Page } from './ui';
@@ -24,6 +26,8 @@ const navigation: { page: Page; title: string; permission?: Permission; Icon: ty
   { page: 'bills', title: 'Bills', permission: 'BILL', Icon: ReceiptText, group: 'WORKSPACE' },
   { page: 'kitchen', title: 'Kitchen & KOTs', permission: 'KITCHEN', Icon: ChefHat, group: 'WORKSPACE' },
   { page: 'reports', title: 'Reports', permission: 'REPORT', Icon: ChartNoAxesCombined, group: 'MANAGEMENT' },
+  { page: 'inventory', title: 'Inventory & Purchases', permission: 'INVENTORY', Icon: Boxes, group: 'MANAGEMENT' },
+  { page: 'inventory-reports', title: 'Inventory Reports', permission: 'INVENTORY', Icon: ClipboardList, group: 'MANAGEMENT' },
   { page: 'settings', title: 'Masters', permission: 'SETTINGS', Icon: Settings2, group: 'MANAGEMENT' },
   { page: 'utility', title: 'Utility Settings', Icon: Printer, group: 'MANAGEMENT' },
 ];
@@ -96,18 +100,20 @@ export default function App() {
   if (bootError && !session) return <div className="boot-screen"><div className="boot-brand"><Brand /></div><h2>Your workspace is taking a moment.</h2><p>{bootError}</p><Button onClick={() => void bootstrap()}>Reconnect to the server</Button></div>;
   if (platformToken) return <Platform token={platformToken} onSignOut={() => { updatePlatformToken(''); setMessage('You have signed out.'); }} />;
   if (!session) return <Auth onSession={acceptSession} onPlatformSession={updatePlatformToken} message={message} />;
-  const can = (permission: Permission) => session.user.permissions.includes(permission);
-  const allowed = navigation.filter(n => (n.page === 'kitchen' ? can('KITCHEN') || can('REPRINT_KOT') || can('REPRINT_NC_KOT') : !n.permission || can(n.permission)) && (n.page !== 'settings' || ['OWNER', 'MANAGER'].includes(session.user.role)));
+  const can = (permission: Permission) => session.user.permissions.includes(permission) ||
+    (permission === 'PURCHASE' && ['PURCHASE_VIEW', 'PURCHASE_CREATE', 'PURCHASE_EDIT', 'PURCHASE_APPROVE', 'PURCHASE_RECEIVE', 'PURCHASE_RETURN'].some(value => session.user.permissions.includes(value as Permission))) ||
+    (['PURCHASE_CREATE', 'PURCHASE_RECEIVE', 'PURCHASE_RETURN'].includes(permission) && session.user.permissions.includes('PURCHASE'));
+  const allowed = navigation.filter(n => (n.page === 'kitchen' ? can('KITCHEN') || can('REPRINT_KOT') || can('REPRINT_NC_KOT') : !n.permission || can(n.permission)) && (n.page !== 'settings' || ['OWNER', 'MANAGER'].includes(session.user.role)) && (!['inventory','inventory-reports'].includes(n.page) || session.tenant.inventory_enabled));
   const page = location.page === 'profile' || (location.page === 'pos' && can('ORDER') && !!(location.orderId || location.tableId)) || allowed.some(n => n.page === location.page) ? location.page : allowed[0]?.page || 'profile';
   const current = navigation.find(n => n.page === (page === 'pos' ? 'floor' : page)); const outlet = session.outlets.find(o => o.id === outletId); const branches = (session.branches?.length ? session.branches.map(branch => [branch.id, branch.name] as const) : [...new Map(session.outlets.map(o => [o.branch_id, o.branch_name || o.branch_id] as const)).entries()]); const allBranches = branchId === 'ALL' && session.user.role === 'OWNER'; const selectedBranchId = allBranches ? 'ALL' : branchId; const branchName = allBranches ? 'All branches' : branches.find(([id]) => id === branchId)?.[1] || 'Select branch';
   const navigate = (to: Navigation) => { setLocation(to); setMobileNav(false); setSearchOpen(false); };
   const refreshSession = async () => acceptSession(await api.me());
   const renderPage = () => {
-    if (allBranches && !['dashboard','reports','profile','floor'].includes(page)) return <div className="page"><Empty title="Choose one branch to continue" text="Floor, bills, and printing actions work within one hotel branch at a time. Select a branch from the top menu." /></div>;
+    if (allBranches && !['dashboard','reports','inventory-reports','profile','floor'].includes(page)) return <div className="page"><Empty title="Choose one branch to continue" text="Floor, bills, inventory and purchasing work within one hotel branch at a time. Select a branch from the top menu." /></div>;
     if (page === 'profile') return <Profile />;
     if (page === 'settings') return <SettingsPage onOutletChange={setOutletId} />;
     if (page === 'utility') return <PrintUtilityPage />;
-    if (!outletId && !['dashboard','reports','settings','profile','floor'].includes(page)) return <div className="page"><Empty title="A branch setup is waiting for you" text="This branch has no service setup yet. Ask an owner to configure it in Masters." action={allowed.some(n => n.page === 'settings') ? <Button onClick={() => navigate({ page: 'settings' })}>Set up an outlet <ArrowRight size={17} /></Button> : <Button className="secondary" onClick={() => navigate({ page: 'profile' })}>View your profile</Button>} /></div>;
+    if (!outletId && !['dashboard','reports','inventory-reports','settings','profile','floor'].includes(page)) return <div className="page"><Empty title="A branch setup is waiting for you" text="This branch has no service setup yet. Ask an owner to configure it in Masters." action={allowed.some(n => n.page === 'settings') ? <Button onClick={() => navigate({ page: 'settings' })}>Set up an outlet <ArrowRight size={17} /></Button> : <Button className="secondary" onClick={() => navigate({ page: 'profile' })}>View your profile</Button>} /></div>;
     switch (page) {
       case 'dashboard': return <DashboardPage />;
       case 'floor': return <TablesPage />;
@@ -116,6 +122,8 @@ export default function App() {
       case 'bills': return <BillsPage initialBillId={location.billId} />;
       case 'kitchen': return <KitchenPage />;
       case 'reports': return <ReportsPage />;
+      case 'inventory': return <Suspense fallback={<Loading text="Opening inventory…" />}><InventoryPage /></Suspense>;
+      case 'inventory-reports': return <Suspense fallback={<Loading text="Opening inventory reports…" />}><InventoryReportsPage /></Suspense>;
       case 'printing': return <PrintingPage />;
     }
   };
