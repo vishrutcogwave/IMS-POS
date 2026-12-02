@@ -52,7 +52,8 @@ public class PlatformController {
             @jakarta.validation.constraints.NotNull @Min(1) @Max(10000) Integer maxUsers,
             @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd") LocalDate startsOn,
             @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd") LocalDate endsOn,
-            Boolean inventoryEnabled) {}
+            Boolean inventoryEnabled,
+            Boolean kdsEnabled) {}
     record DeleteRestaurant(@NotBlank @Size(max=64) String confirmSlug) {}
     record Subscription(@NotBlank @Size(max = 80) String plan,
                         @NotBlank @Pattern(regexp = "ACTIVE|TRIAL|SUSPENDED") String status,
@@ -61,7 +62,8 @@ public class PlatformController {
                         @Min(1) @Max(1000) Integer maxBranches,
                         @Min(1) @Max(10000) Integer maxUsers,
                         @NotBlank @Size(max = 500) String reason,
-                        Boolean inventoryEnabled) {}
+                        Boolean inventoryEnabled,
+                        Boolean kdsEnabled) {}
 
     @PostMapping("/login")
     Map<String, String> login(@Valid @RequestBody Login credentials, HttpServletRequest request) {
@@ -92,7 +94,7 @@ public class PlatformController {
         }
         Instant expiry = input.endsOn() == null ? null : input.endsOn().plusDays(1).atStartOfDay(SUBSCRIPTION_ZONE).toInstant();
         var owner = new AuthDtos.Onboard(input.businessName(),input.slug(),input.name(),input.email(),input.password());
-        return Map.of("id", auth.provision(owner, input.maxBranches(), input.maxUsers(), input.startsOn(), expiry, Boolean.TRUE.equals(input.inventoryEnabled())), "slug", input.slug());
+        return Map.of("id", auth.provision(owner, input.maxBranches(), input.maxUsers(), input.startsOn(), expiry, Boolean.TRUE.equals(input.inventoryEnabled()), Boolean.TRUE.equals(input.kdsEnabled())), "slug", input.slug());
     }
 
     @GetMapping("/tenants")
@@ -101,7 +103,7 @@ public class PlatformController {
         return db.list("""
             select id, slug, name, subscription_plan as plan, subscription_status as status,
                    subscription_expires_at as expires_at, subscription_starts_on as starts_on,
-                   subscription_max_branches as max_branches, subscription_max_users as max_users, is_demo, inventory_enabled,
+                   subscription_max_branches as max_branches, subscription_max_users as max_users, is_demo, inventory_enabled, kds_enabled,
                    case when subscription_expires_at<=now() then 'EXPIRED'
                         when subscription_status='SUSPENDED' then 'SUSPENDED'
                         when subscription_starts_on>(now() at time zone 'Asia/Kolkata')::date then 'SCHEDULED'
@@ -164,16 +166,17 @@ public class PlatformController {
             with previous as materialized (
                 select id, subscription_plan as plan, subscription_status as status,
                        subscription_expires_at as expires_at, subscription_starts_on as starts_on,
-                       subscription_max_branches as max_branches, subscription_max_users as max_users, inventory_enabled from tenants where id=? for update
+                       subscription_max_branches as max_branches, subscription_max_users as max_users, inventory_enabled, kds_enabled from tenants where id=? for update
             ), changed as (
                 update tenants t
                 set subscription_plan=?, subscription_status=?, subscription_expires_at=?,
                     subscription_starts_on=?, subscription_max_branches=?, subscription_max_users=?,
-                    inventory_enabled=coalesce(?,t.inventory_enabled)
+                    inventory_enabled=coalesce(?,t.inventory_enabled),
+                    kds_enabled=coalesce(?,t.kds_enabled)
                 from previous p where t.id=p.id
                 returning t.id, t.subscription_plan as plan, t.subscription_status as status,
                           t.subscription_expires_at as expires_at, t.subscription_starts_on as starts_on,
-                          t.subscription_max_branches as max_branches, t.subscription_max_users as max_users, t.inventory_enabled
+                          t.subscription_max_branches as max_branches, t.subscription_max_users as max_users, t.inventory_enabled, t.kds_enabled
             ), logged as (
                 insert into platform_subscription_history(tenant_id,operator_email,reason,previous_value,new_value)
                 select c.id, ?, ?, to_jsonb(p)-'id', to_jsonb(c)-'id'
@@ -181,7 +184,7 @@ public class PlatformController {
                 returning tenant_id
             )
             select c.* from changed c join logged l on l.tenant_id=c.id
-            """, id, value.plan().strip(), value.status(), expiry, value.startsOn(), value.maxBranches(), value.maxUsers(), value.inventoryEnabled(), email, value.reason().strip());
+            """, id, value.plan().strip(), value.status(), expiry, value.startsOn(), value.maxBranches(), value.maxUsers(), value.inventoryEnabled(), value.kdsEnabled(), email, value.reason().strip());
     }
 
     String session(String authorization) {

@@ -105,6 +105,8 @@ export const api = {
   createBills: (id: ID, version: number, groups?: BillGroup[], ncBill = false) => request<Order>(`/orders/${id}/bills`, 'POST', { version, groups, ncBill }),
   kots: (outletId: ID) => request<Kot[]>(`/kots${query({ outletId })}`),
   kotStatus: (id: ID, status: string) => request<Kot>(`/kots/${id}/status`, 'POST', { status }),
+  kotItemReady: (kotId: ID, kotItemId: ID) => request<Kot>(`/kots/${kotId}/items/${kotItemId}/ready`, 'POST', {}),
+  announceKotReady: (kotId: ID) => request<Kot>(`/kots/${kotId}/announce-ready`, 'POST', {}),
   voidKotItems: (id: ID, body: { version: number; orderItemIds: ID[]; quantity: number; reason: string }) =>
     request<Order>(`/kots/${id}/void-items`, 'POST', body),
   cancelKot: (id: ID, reason: string) => request<Kot>(`/kots/${id}/cancel`, 'POST', { reason }),

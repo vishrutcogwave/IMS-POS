@@ -131,7 +131,8 @@ public class InventoryService {
             db.outlet(a,in.outletId()); UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),in.outletId()).get("branch_id"))); UUID loc=location(a,branch);
             var menu=db.one("select id,name from menu_items where tenant_id=? and outlet_id=? and id=?",a.tenantId(),in.outletId(),in.menuItemId());
             var recipe=db.one("select id from inventory_recipes where tenant_id=? and outlet_id=? and menu_item_id=? and active",a.tenantId(),in.outletId(),in.menuItemId());
-            var lines=db.list("select l.inventory_item_id,i.name,i.base_unit,l.quantity_per_menu_item from inventory_recipe_lines l join inventory_items i on i.tenant_id=l.tenant_id and i.id=l.inventory_item_id where l.tenant_id=? and l.recipe_id=? and i.active order by l.inventory_item_id",a.tenantId(),recipe.get("id"));
+            UUID recipeId=UUID.fromString(String.valueOf(recipe.get("id")));
+            var lines=db.list("select l.inventory_item_id,i.name,i.base_unit,l.quantity_per_menu_item from inventory_recipe_lines l join inventory_items i on i.tenant_id=l.tenant_id and i.id=l.inventory_item_id where l.tenant_id=? and l.recipe_id=? and i.active order by l.inventory_item_id",a.tenantId(),recipeId);
             if(lines.isEmpty()) throw new ApiException(409,"This POS item has no active recipe. Add ingredients in Inventory → Recipes first.");
             UUID consumption=UUID.randomUUID(); Instant businessAt=in.businessAt()==null?Instant.now():in.businessAt();
             db.update("insert into inventory_consumptions(tenant_id,id,outlet_id,location_id,menu_item_id,menu_quantity,note,business_at,created_by) values(?,?,?,?,?,?,?,?,?)",a.tenantId(),consumption,in.outletId(),loc,in.menuItemId(),in.menuQuantity(),in.note()==null?"":in.note().strip(),Timestamp.from(businessAt),a.userId());

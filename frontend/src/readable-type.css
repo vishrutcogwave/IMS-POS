@@ -1,0 +1,146 @@
+/* Screen typography tuned for comfortable reading across the POS. */
+@media screen {
+  :root { font-size: 16px; }
+  body { font-size: 16px; line-height: 1.55; }
+
+  h1 { font-size: 32px; }
+  h2 { font-size: 19px; }
+  h3 { font-size: 16px; }
+  h4 { font-size: 15px; }
+  .page-heading h1 { font-size: clamp(30px, 3vw, 40px); }
+
+  .button, .text-button, .tabs > button, .bills-card .tabs > button,
+  .settings-tabs > button, .inventory-tabs > button, .report-nav > button,
+  .category-rail > button, .print-jobs .tabs > button,
+  .dashboard-grid .text-button, .ticket-actions .button {
+    font-size: 14px;
+  }
+  .page-heading .heading-actions .button { font-size: 14px; }
+  .field > span, .field-error, .check-field, .notice,
+  .data-table td, .pagination, .page-heading p, .section-heading p,
+  .report-filters p, .report-content > p, .report-nav > button,
+  .report-totals span, .report-table-card .data-table td,
+  .report-table-card .data-table th, .chance-summary-grid .data-table td,
+  .chance-summary-grid .data-table th, .bills-summary > div,
+  .bills-summary > div > span, .bills-summary > p,
+  .entity-list p, .entity-list + p, .category-setting p,
+  .role-guide p, .role-guide strong, .price-options > p,
+  .price-options .section-heading p, .outlet-setting > p,
+  .report-cell-details dt {
+    font-size: 13px;
+  }
+  .field > small, small, .small-text, .eyebrow, .badge,
+  .report-nav > .eyebrow, .report-filters .report-outlet-filter > span,
+  .report-totals span, .data-table th, .workspace-slug small,
+  .printer-card .badge, .printer-badges .badge, .table-card-bottom .badge,
+  .settlement-total .badge, .outlet-setting .permission-list .badge,
+  .cart-header .badge, .cart-empty-foot, .cart-footer .small-text,
+  .cart-line > small, .cart-line-title > span, .menu-item-meta > span:last-child,
+  .category-rail small, .ticket-meta, .ticket-items small, .line-note,
+  .order-note, .kitchen-note, .auth-kicker, .auth-legal, .secure-note,
+  .auth-card .field > small, .auth-card .notice, .auth-intro,
+  .service-note > span, .user-menu small, .shell-footer {
+    font-size: 12px;
+  }
+  .field > small, .auth-card .field > small, .auth-card .notice,
+  .report-nav > .eyebrow, .report-filters .report-outlet-filter > span,
+  .data-table th, .report-table-card .data-table th,
+  .chance-summary-grid .data-table th {
+    font-size: 12px;
+  }
+
+  .sidebar .nav-item, .nav-item, .nav-label, .topbar .outlet-select select,
+  .breadcrumb, .breadcrumb > strong, .report-nav > button,
+  .category-rail > button > span:last-child, .menu-item h3,
+  .menu-item-footer > strong, .section-heading > .button,
+  .settings-two-columns .section-heading .button,
+  .routing-card .heading-actions .button, .price-option-row .field > span,
+  .routing-preview-row .field > span, .route-editor-row .field > span,
+  .route-editor-row select, .route-map > div, .rank-list b,
+  .auth-card .field > span, .auth-card .button.full, .auth-switch,
+  .auth-switch .text-button, .bill-dialog-toolbar .button,
+  .bill-dialog-actions .button, .cart-footer .button,
+  .payment-row .field > span, .date-filter .field > span,
+  .date-filter .button, .date-filter input, .order-selector select,
+  .payment-row input, .payment-row select, .price-option-row .field input,
+  .routing-preview-row .field input, .routing-preview-row .field select,
+  .print-jobs .data-table .text-button {
+    font-size: 14px;
+  }
+
+  .eyebrow, .page-heading .eyebrow, .pos-page .page-heading .eyebrow,
+  .cart-header .eyebrow, .cart-header > .eyebrow, .report-nav > .eyebrow,
+  .ticket-top .eyebrow, .auth-story-copy .eyebrow {
+    font-size: 12px;
+  }
+  .menu-item p, .menu-callout, .menu-callout .text-button,
+  .menu-section-heading > span, .menu-section-heading h2,
+  .category-setting h3, .category-setting .text-button,
+  .entity-list h3, .workspace-slug strong, .settings-aside > p,
+  .mini-receipt p, .mini-receipt > span, .role-guide h3,
+  .outlet-setting h3, .outlet-setting h3 .badge,
+  .route-map small, .route-editor-row small,
+  .routing-preview-row .field input, .routing-preview-row .field select,
+  .stat-card p, .ticket-top .small-text, .floor-summary,
+  .table-card-top, .table-card-bottom, .cart-empty p,
+  .cart-lines .empty p, .cart-empty .button, .cart-secondary-actions .text-button,
+  .category-bottom p, .rank-list small, .overview-strip > div:first-child,
+  .overview-strip > div:first-child .muted, .bills-summary > div > span,
+  .report-cell-list, .report-cell-details, .report-content > p,
+  .auth-story-copy > p, .auth-footer, .modal-actions > span:first-child,
+  .modal-heading p, .manual-confirmation p, .manual-confirmation strong,
+  .manual-confirmation .check-field, .route-group > div,
+  .mix-list strong, .mix-list > div > div:first-child,
+  .payment-summary > div, .total-row, .allocation-balance,
+  .split-table td, .split-table th, .split-table input,
+  .split-total small, .receipt-title, .receipt-header p,
+  .receipt-meta, .receipt-table th, .receipt-table td,
+  .receipt-totals > div, .receipt footer, .receipt small,
+  .printer-card p, .printer-card small, .print-jobs .data-table td,
+  .print-jobs .data-table th, .workspace-identity span:not(.workspace-avatar),
+  .table-action, .line-section, .sent-indicator, .server-note,
+  .cart-footer .notice, .bill-dialog-actions ~ p, .cart-customer,
+  .cash-panel small, .cash-panel small:last-child, .kitchen-stats > button,
+  .ticket-secondary .text-button, .order-context, .rank, .stat-top,
+  .floor-summary > div:last-child, .service-note strong,
+  .signout-button, .user-menu strong, .topbar-avatar, .user-avatar,
+  .mini-receipt > span, .report-filters h2, .receipt-table td:nth-child(2) {
+    font-size: 13px;
+  }
+
+  .menu-item-meta > span:last-child, .menu-item-meta > span,
+  .button-count, .category-rail-title, .category-symbol,
+  .outlet-setting .permission-list .badge, .printer-card .badge,
+  .entity-list > div > .badge, .outlet-setting h3 .badge,
+  .printer-badges .badge, .table-card-bottom .badge,
+  .workspace-slug small, .auth-legal > span, .cart-header .badge,
+  .cart-header .eyebrow, .order-kots small, .ticket-top .eyebrow,
+  .line-controls button {
+    font-size: 12px;
+  }
+
+  .button { min-height: 44px; }
+  .text-button { min-height: 32px; }
+  .data-table .text-button, .report-table-card .data-table .text-button { min-height: 36px; }
+  .field input:not([type="checkbox"]), .field select, .field textarea,
+  .search-box input, .order-selector select,
+  .payment-row input, .payment-row select,
+  .routing-preview-row .field input, .routing-preview-row .field select {
+    font-size: 15px;
+  }
+
+}
+
+@media screen and (max-width: 680px) {
+  body { font-size: 16px; }
+  .field input:not([type="checkbox"]), .field select, .field textarea,
+  .search-box input, .order-selector select,
+  .payment-row input, .payment-row select { font-size: 16px; }
+  .sidebar .nav-item, .report-nav > button,
+  .category-rail > button > span:last-child,
+  .tabs > button, .inventory-tabs > button { font-size: 14px; }
+  .data-table th { font-size: 12px; }
+  .data-table td, .report-table-card .data-table td { font-size: 13px; }
+  .button { min-height: 44px; }
+  .text-button { min-height: 40px; }
+}

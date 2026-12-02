@@ -16,6 +16,10 @@ public class OperationsController {
     public OperationsController(TenantJdbc db,OperationsSupport scope,OperationsIdempotency keys,OrderService orders,BillingService bills) {
         this.db=db; this.scope=scope; this.keys=keys; this.orders=orders; this.bills=bills;
     }
+    private void requireKds(Actor a) {
+        if (!Boolean.TRUE.equals(db.one("select kds_enabled from tenants where id=?",a.tenantId()).get("kds_enabled")))
+            throw new ApiException(403,"KDS (Kitchen & KOTs and Order Display) is not enabled for this restaurant. Contact the platform administrator.");
+    }
     @GetMapping("/orders")
     public Object orders(@RequestParam UUID outletId,@RequestParam(defaultValue="active") String status) {
         Actor a=Actor.current(); a.require("ORDER"); return db.tx(a,() -> orders.list(a,outletId,status));
@@ -70,14 +74,27 @@ public class OperationsController {
     @GetMapping("/kots")
     public Object kots(@RequestParam UUID outletId) {
         Actor a=Actor.current();
+        requireKds(a);
         if (!a.can("KITCHEN") && !a.can("REPRINT_KOT") && !a.can("REPRINT_NC_KOT")) a.require("KITCHEN");
         return db.tx(a,() -> orders.kots(a,outletId)).stream().filter(kot -> a.can("KITCHEN") ||
                 (kot.get("nc_department_id") == null ? a.can("REPRINT_KOT") : a.can("REPRINT_NC_KOT"))).toList();
     }
     @PostMapping("/kots/{id}/status")
     public Object kotStatus(@PathVariable UUID id,@Valid @RequestBody KotStatus body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
-        Actor a=Actor.current(); a.require("KITCHEN");
+        Actor a=Actor.current(); requireKds(a); a.require("KITCHEN");
         return keys.execute(a,key,"POST /kots/"+id+"/status",body,false,() -> scope.kot(a,id,false),() -> orders.status(a,id,body.status()));
+    }
+    @PostMapping("/kots/{id}/items/{itemId}/ready")
+    public Object kotItemReady(@PathVariable UUID id,@PathVariable UUID itemId,@RequestHeader(value="Idempotency-Key",required=false) String key) {
+        Actor a=Actor.current(); requireKds(a); a.require("KITCHEN");
+        Map<String,Object> body=Map.of("itemId",itemId,"ready",true);
+        return keys.execute(a,key,"POST /kots/"+id+"/items/"+itemId+"/ready",body,false,() -> scope.kot(a,id,false),() -> orders.markKotItemReady(a,id,itemId));
+    }
+    @PostMapping("/kots/{id}/announce-ready")
+    public Object announceKotReady(@PathVariable UUID id,@RequestHeader(value="Idempotency-Key",required=false) String key) {
+        Actor a=Actor.current(); requireKds(a); a.require("KITCHEN");
+        Map<String,Object> body=Map.of("action","ring-ready-bell");
+        return keys.execute(a,key,"POST /kots/"+id+"/announce-ready",body,false,() -> scope.kot(a,id,false),() -> orders.announceKotReady(a,id));
     }
     @PostMapping("/kots/{id}/void-items")
     public Object voidKotItems(@PathVariable UUID id,@Valid @RequestBody VoidKotItems body,@RequestHeader(value="Idempotency-Key",required=false) String key) {

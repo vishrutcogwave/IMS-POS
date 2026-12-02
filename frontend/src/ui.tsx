@@ -4,7 +4,7 @@ import { AlertCircle, ArrowLeft, Check, ChevronRight, CircleCheck, LoaderCircle,
 import { ApiError } from './api';
 import type { Amount, DateRange, OrderItem, Outlet, Permission, Session } from './types';
 
-export type Page = 'dashboard' | 'floor' | 'pos' | 'utility' | 'bills' | 'kitchen' | 'reports' | 'settings' | 'printing' | 'inventory' | 'inventory-reports' | 'profile';
+export type Page = 'dashboard' | 'floor' | 'pos' | 'utility' | 'bills' | 'kitchen' | 'order-display' | 'reports' | 'settings' | 'printing' | 'inventory' | 'inventory-reports' | 'profile';
 export interface Navigation { page: Page; orderId?: string; tableId?: string; billId?: string }
 export interface Workspace { session: Session; outletId: string; outlet?: Outlet; branchId: string; branchName: string; allBranches: boolean; can: (permission: Permission) => boolean; selectOutlet: (id: string) => void; navigate: (to: Navigation) => void; refreshSession: () => Promise<void>; signedOut: (message?: string) => void }
 export const WorkspaceContext = createContext<Workspace | null>(null);
@@ -48,7 +48,14 @@ export function useAction(reload?: () => void) {
     lock.current = true; setBusy(true); setError(undefined); setSuccess('');
     last.current = () => run(action, message);
     try { const result = await action(); setSuccess(message); last.current = null; return result; }
-    catch (e) { setError(asError(e)); return undefined; }
+    catch (e) {
+      const nextError = asError(e);
+      setError(nextError);
+      // Conflicts usually mean another screen changed the same record after it
+      // was loaded. Refresh the caller's data immediately; never retry a write.
+      if (nextError instanceof ApiError && nextError.status === 409) reload?.();
+      return undefined;
+    }
     finally { lock.current = false; setBusy(false); }
   };
   const conflict = error instanceof ApiError && error.status === 409;

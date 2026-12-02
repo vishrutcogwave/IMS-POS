@@ -4,6 +4,7 @@ import './styles.css';
 import './utilities.css';
 import './ims-theme.css';
 import './inventory.css';
+import './readable-type.css';
 
 if (/^\/platform\/?$/.test(window.location.pathname)) window.history.replaceState(null, '', '/');
 createRoot(document.getElementById('root')!).render(<App />);

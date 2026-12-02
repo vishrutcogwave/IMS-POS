@@ -234,12 +234,20 @@ public class OrderService {
     }
     public List<Map<String,Object>> kots(Actor a,UUID outlet) {
         db.outlet(a,outlet);
-        List<Map<String,Object>> result=db.list("select k.*,k.number as kot_number,o.number as order_number,o.service_mode,t.name as table_name from kots k join orders o on o.tenant_id=k.tenant_id and o.outlet_id=k.outlet_id and o.id=k.order_id left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where k.tenant_id=? and o.tenant_id=? and k.outlet_id=? order by k.created_at desc,k.id",a.tenantId(),a.tenantId(),outlet);
+        List<Map<String,Object>> result=db.list("select k.*,k.number as kot_number,o.number as order_number,o.status as order_status,o.service_mode,t.name as table_name from kots k join orders o on o.tenant_id=k.tenant_id and o.outlet_id=k.outlet_id and o.id=k.order_id left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where k.tenant_id=? and o.tenant_id=? and k.outlet_id=? order by k.created_at desc,k.id",a.tenantId(),a.tenantId(),outlet);
         for(Map<String,Object> kot:result) kot.put("items",kotLines(a,kot)); return result;
     }
     private List<Map<String,Object>> kotLines(Actor a,Map<String,Object> kot) {
         UUID outlet=id(kot.get("outlet_id")); db.outlet(a,outlet);
-        List<Map<String,Object>> rows=db.list("select i.* from kot_items i join kots k on k.tenant_id=i.tenant_id and k.id=i.kot_id where i.tenant_id=? and k.tenant_id=? and k.outlet_id=? and i.kot_id=? order by i.order_item_id,i.id",a.tenantId(),a.tenantId(),outlet,id(kot));
+        List<Map<String,Object>> rows=db.list("""
+                select i.*,case when oi.cancelled then 0 else least(i.quantity,oi.quantity) end as active_quantity,
+                       oi.cancelled as order_item_cancelled
+                from kot_items i
+                join kots k on k.tenant_id=i.tenant_id and k.id=i.kot_id
+                join order_items oi on oi.tenant_id=i.tenant_id and oi.id=i.order_item_id
+                where i.tenant_id=? and k.tenant_id=? and k.outlet_id=? and i.kot_id=?
+                order by i.order_item_id,i.id
+                """,a.tenantId(),a.tenantId(),outlet,id(kot));
         for(Map<String,Object> row:rows) { Map<String,Object> snapshot=object(row.get("snapshot")); snapshot.remove("id"); snapshot.remove("quantity"); snapshot.remove("tenant_id"); row.putAll(snapshot); }
         return rows;
     }
@@ -251,10 +259,59 @@ public class OrderService {
     }
     public Map<String,Object> status(Actor a,UUID kotId,String status) {
         Map<String,Object> kot=support.kot(a,kotId,true);
-        String expected=Map.of("QUEUED","PREPARING","PREPARING","READY","READY","SERVED").get(text(kot.get("status")));
-        if(!status.equals(expected)) throw new ApiException(409,"Kitchen status must advance QUEUED -> PREPARING -> READY -> SERVED");
+        String current=text(kot.get("status"));
+        // A second kitchen screen can submit the same transition after the first
+        // screen has already committed it. Treat that replay as success so a
+        // duplicate click does not surface as a misleading concurrency error.
+        if(status.equals(current)) return kotDetail(a,kotId);
+        String expected=Map.of("QUEUED","PREPARING","PREPARING","READY","READY","SERVED").get(current);
+        if(!status.equals(expected)) {
+            String next=expected==null ? "no further transition" : "the next status is "+expected;
+            throw new ApiException(409,"This ticket is currently "+current+"; "+next+". The latest ticket was not changed. Refresh the kitchen list and review its status.");
+        }
+        if("READY".equals(status)) {
+            Map<String,Object> counts=db.one("""
+                    select count(*) as total,count(*) filter (where not i.ready) as pending
+                    from kot_items i join order_items oi on oi.tenant_id=i.tenant_id and oi.id=i.order_item_id
+                    where i.tenant_id=? and i.kot_id=? and not oi.cancelled
+                    """,a.tenantId(),kotId);
+            if(integer(counts.get("total"))==0) throw new ApiException(409,"This ticket has no active items to mark ready.");
+            db.update("update kot_items i set ready=true from order_items oi where i.tenant_id=? and i.kot_id=? and oi.tenant_id=i.tenant_id and oi.id=i.order_item_id and not oi.cancelled",a.tenantId(),kotId);
+        }
         db.update("update kots set status=?,updated_at=now() where tenant_id=? and outlet_id=? and id=?",status,a.tenantId(),id(kot.get("outlet_id")),kotId);
         db.audit(a,id(kot.get("outlet_id")),"KOT_STATUS","KOT",kotId,"",Map.of("before",kot.get("status"),"after",status)); return kotDetail(a,kotId);
+    }
+    public Map<String,Object> markKotItemReady(Actor a,UUID kotId,UUID kotItemId) {
+        Map<String,Object> kot=support.kot(a,kotId,true);
+        if(!"PREPARING".equals(text(kot.get("status")))) throw new ApiException(409,"Start preparing this ticket before marking an item ready.");
+        List<Map<String,Object>> lines=kotLines(a,kot);
+        Map<String,Object> selected=lines.stream().filter(line -> kotItemId.equals(id(line))).findFirst()
+                .orElseThrow(() -> new ApiException(404,"Kitchen item was not found on this ticket."));
+        if(Boolean.TRUE.equals(selected.get("order_item_cancelled")) || integer(selected.get("active_quantity"))<1)
+            throw new ApiException(409,"This kitchen item was cancelled and cannot be marked ready.");
+        if(Boolean.TRUE.equals(selected.get("ready"))) return kotDetail(a,kotId);
+        db.update("update kot_items set ready=true where tenant_id=? and kot_id=? and id=? and not ready",a.tenantId(),kotId,kotItemId);
+        db.audit(a,id(kot.get("outlet_id")),"KOT_ITEM_READY","KOT_ITEM",kotItemId,"",Map.of(
+                "kot_id",kotId,"kot_number",kot.get("number"),"order_id",kot.get("order_id"),
+                "name",text(selected.get("name")),"quantity",selected.get("active_quantity")));
+        Map<String,Object> counts=db.one("""
+                select count(*) as total,count(*) filter (where not i.ready) as pending
+                from kot_items i join order_items oi on oi.tenant_id=i.tenant_id and oi.id=i.order_item_id
+                where i.tenant_id=? and i.kot_id=? and not oi.cancelled
+                """,a.tenantId(),kotId);
+        if(integer(counts.get("total"))>0 && integer(counts.get("pending"))==0) {
+            db.update("update kots set status='READY',updated_at=now() where tenant_id=? and outlet_id=? and id=? and status='PREPARING'",a.tenantId(),id(kot.get("outlet_id")),kotId);
+            db.audit(a,id(kot.get("outlet_id")),"KOT_STATUS","KOT",kotId,"",Map.of("before","PREPARING","after","READY","trigger","ALL_ITEMS_READY"));
+        }
+        return kotDetail(a,kotId);
+    }
+    public Map<String,Object> announceKotReady(Actor a,UUID kotId) {
+        Map<String,Object> kot=support.kot(a,kotId,true);
+        if(!"READY".equals(text(kot.get("status")))) throw new ApiException(409,"Mark this kitchen ticket ready before ringing the ready bell.");
+        Map<String,Object> updated=db.one("update kots set ready_announcement_seq=ready_announcement_seq+1,updated_at=now() where tenant_id=? and outlet_id=? and id=? returning ready_announcement_seq",a.tenantId(),id(kot.get("outlet_id")),kotId);
+        db.audit(a,id(kot.get("outlet_id")),"KOT_READY_ANNOUNCED","KOT",kotId,"",Map.of(
+                "kot_number",kot.get("number"),"order_id",kot.get("order_id"),"announcement",updated.get("ready_announcement_seq")));
+        return kotDetail(a,kotId);
     }
     public Map<String,Object> cancelKot(Actor a,UUID kotId,String reason) {
         reason(reason); Map<String,Object> kot=support.kot(a,kotId,false);

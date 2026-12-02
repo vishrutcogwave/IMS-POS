@@ -11,6 +11,8 @@ if (fs.existsSync(file)) {
   }
 }
 const jars = [
+  path.join(root, '.local/backend-ready-bell-staging-20261202/target/hearth-pos-1.0.0.jar'),
+  path.join(root, '.local/backend-kot-ready-staging-20261202/target/hearth-pos-1.0.0.jar'),
   path.join(root, '.local/backend-inventory-receive-fix/target/hearth-pos-1.0.0.jar'),
   path.join(root, '.local/backend-branch-build/target/hearth-pos-1.0.0.jar'),
   path.join(root, '.local/backend-feature-build/target/hearth-pos-1.0.0.jar'),
