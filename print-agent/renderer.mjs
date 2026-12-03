@@ -117,6 +117,10 @@ function renderBill(job, width) {
     pair('Paid', currency + ' ' + fixed(p.total));
     for (const payment of payments) pair(clean(payment.method), currency + ' ' + fixed(payment.amount));
   }
+  for (const adjustment of Array.isArray(p.adjustments) ? p.adjustments : []) {
+    const delta = Number(adjustment.delta || 0);
+    if (delta) pair(delta > 0 ? 'Additional collection' : 'Refund', currency + ' ' + fixed(Math.abs(delta)));
+  }
   if (Number(p.cashTendered || 0) > 0) pair('Cash tendered', currency + ' ' + fixed(p.cashTendered));
   if (Number(p.change || 0) > 0) pair('Change', currency + ' ' + fixed(p.change));
   rows.push(rule, 'Amount in words');

@@ -22,6 +22,7 @@ public final class OperationsDtos {
             @NotNull @Min(1) Integer quantity, @NotBlank @Size(max=2000) String reason) {}
     public record RemoveItem(@NotNull @Min(0) Integer version, @Size(max=2000) String reason, @Min(1) @Max(999) Integer quantity) {}
     public record Cancel(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason) {}
+    public record ReopenBillForEdit(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason) {}
     public record Reason(@NotBlank @Size(max=2000) String reason) {}
     public record Transfer(@NotNull @Min(0) Integer version, @NotNull UUID tableId, @NotBlank @Size(max=2000) String reason) {}
     public record BillPart(@NotNull UUID itemId, @NotNull @Min(1) @Max(999) Integer quantity) {}
@@ -38,6 +39,12 @@ public final class OperationsDtos {
             @Size(max=160) String refundReference, boolean reopen) {}
     public record ModifyBill(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason,
             @NotNull @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discount) {}
+    public record BillLineEdit(UUID billItemId, @NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity,
+            @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers) {}
+    public record ModifyBillItems(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason,
+            @NotEmpty @Size(max=500) List<@NotNull @Valid BillLineEdit> items) {}
+    public record BillAdjustment(@NotNull @Min(0) Integer version, @NotBlank @Size(max=500) String reason,
+            @NotBlank @Size(max=30) String method, @Size(max=160) String reference, boolean confirmed) {}
     public record KotStatus(@NotBlank @Pattern(regexp="PREPARING|READY|SERVED") String status) {}
     public record PreviewItem(@NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity) {}
     public record Preview(@NotNull UUID outletId, @NotEmpty @Size(max=500) List<@NotNull @Valid PreviewItem> items) {}

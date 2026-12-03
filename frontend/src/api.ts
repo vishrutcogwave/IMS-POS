@@ -119,7 +119,12 @@ export const api = {
   reverseBill: (id: ID, version: number, reason: string, refundReference: string, reopen: boolean) =>
     request<Bill>(`/bills/${id}/reverse`, 'POST', { version, reason, refundReference, reopen }),
   cancelBill: (id: ID, version: number, reason: string) => request<Bill>(`/bills/${id}/cancel`, 'POST', versionReason(version, reason)),
+  reopenBillForEdit: (id: ID, version: number, reason: string) => request<Bill>(`/bills/${id}/reopen-for-edit`, 'POST', versionReason(version, reason)),
   modifyBill: (id: ID, version: number, reason: string, discount: number) => request<Bill>(`/bills/${id}/modify`, 'POST', { version, reason, discount }),
+  modifyBillItems: (id: ID, version: number, reason: string, items: { billItemId?: ID; menuItemId: ID; quantity: number; variant: string; modifiers: string[] }[]) =>
+    request<Bill>(`/bills/${id}/items`, 'PUT', { version, reason, items }),
+  adjustBillBalance: (id: ID, version: number, reason: string, method: string, reference: string, confirmed: boolean) =>
+    request<Bill>(`/bills/${id}/adjustment`, 'POST', { version, reason, method, reference, confirmed }),
   reprintBill: (id: ID, reason: string) => request<PrintJob>(`/bills/${id}/reprint`, 'POST', { reason }),
   printBillPreview: (id: ID, reason: string) => request<PrintJob>(`/bills/${id}/print-preview`, 'POST', { reason }),
   claimLocalPrint: (outletId: ID) => request<{ jobs: ClaimedJob[] }>(`/printing/local/claim${query({ outletId })}`, 'POST', {}),

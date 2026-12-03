@@ -369,6 +369,13 @@ internal sealed class BackgroundPrintWorker
                 Pair("Paid",currency+" "+FormatAmount(Text(payload,"total")));
                 foreach (var payment in paymentRows.EnumerateArray()) Pair(Text(payment,"method"),currency+" "+FormatAmount(Text(payment,"amount")));
             }
+            var adjustmentRows=Get(payload,"adjustments");
+            if (adjustmentRows.ValueKind==JsonValueKind.Array)
+                foreach (var adjustment in adjustmentRows.EnumerateArray())
+                {
+                    decimal delta=ToDecimal(Text(adjustment,"delta"));
+                    if (delta!=0) Pair(delta>0?"Additional collection":"Refund",currency+" "+FormatAmount(Math.Abs(delta)));
+                }
             if (Text(payload,"cashTendered") is { Length: > 0 } tender && ToDecimal(tender)>0) Pair("Cash tendered",currency+" "+FormatAmount(tender));
             if (Text(payload,"change") is { Length: > 0 } change && ToDecimal(change)>0) Pair("Change",currency+" "+FormatAmount(change));
             Divider();

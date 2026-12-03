@@ -146,8 +146,8 @@ public class PrintingService {
         return jobs.get(0);
     }
     Map<String,Object> currentBillReceipt(Actor a,UUID outlet,UUID bill) {
-        var corrected=db.list("select * from print_jobs where tenant_id=? and outlet_id=? and document_type='BILL' and reference_id=? and payload->>'title'='CORRECTED RECEIPT' order by (payload->>'billVersion')::integer desc, id limit 1",a.tenantId(),outlet,bill);
-        return corrected.isEmpty() ? original(a,outlet,"BILL",bill) : corrected.getFirst();
+        var latest=db.list("select * from print_jobs where tenant_id=? and outlet_id=? and document_type='BILL' and reference_id=? and (original_job_id is null or payload->>'title'='CORRECTED RECEIPT') order by created_at desc,id desc limit 1",a.tenantId(),outlet,bill);
+        return latest.isEmpty() ? original(a,outlet,"BILL",bill) : latest.getFirst();
     }
 
     void supersedePendingBillReceipts(Actor a,UUID outlet,UUID bill,String reason) {

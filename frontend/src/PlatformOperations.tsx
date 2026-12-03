@@ -7,6 +7,9 @@ type Account = { id: string; username: string; name: string; role: string; activ
 type Entry = { id: string; action: string; restaurant: string | null; operator_email: string; reason: string; changed_at: string };
 type Details = { name: string; address: string; phone: string; tax_number: string; branch_count: number; outlet_count: number; user_count: number };
 type Contact = { email: string; phone: string };
+type ResetCounts = { from: string; to: string; orders: number; bills: number; payments: number; kots: number; printJobs: number; reset?: boolean; message?: string };
+
+function todayDate() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
 
 function useData<T>(initial: T) {
   const [value, setValue] = useState(initial);
@@ -145,8 +148,39 @@ export function PropertyDetails({ property, token, onClose, onSaved }: {
   property: Property; token: string; onClose: () => void; onSaved: () => Promise<void>;
 }) {
   const data = useData<Details | null>(null);
+  const transaction = useData<ResetCounts | null>(null);
+  const [from, setFrom] = useState(todayDate);
+  const [to, setTo] = useState(todayDate);
+  const [resetReason, setResetReason] = useState('');
+  const [confirmSlug, setConfirmSlug] = useState('');
+  const [numberReason, setNumberReason] = useState('');
+  const [numberConfirmSlug, setNumberConfirmSlug] = useState('');
+  const [numberBusy, setNumberBusy] = useState(false);
+  const [numberError, setNumberError] = useState<Error>();
+  const [numberMessage, setNumberMessage] = useState('');
   const path = '/tenants/' + property.id + '/profile';
   useEffect(() => { void data.run(async () => data.setValue(await platformRequest<Details>(path, token))); }, [token, path]);
+  async function previewTransactions(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void transaction.run(async () => transaction.setValue(await platformRequest<ResetCounts>(`/tenants/${property.id}/transactions/reset-preview?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, token)));
+  }
+  function resetTransactions(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (confirmSlug !== property.slug || !transaction.value || transaction.value.from !== from || transaction.value.to !== to) return;
+    void transaction.run(async () => {
+      const result = await platformRequest<ResetCounts>(`/tenants/${property.id}/transactions/reset`, token, 'POST', { from, to, reason: resetReason, confirmSlug });
+      transaction.setValue(result); setResetReason(''); setConfirmSlug('');
+    });
+  }
+  function resetNumbers(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (numberConfirmSlug !== property.slug) return;
+    setNumberBusy(true); setNumberError(undefined); setNumberMessage('');
+    void platformRequest<{ message: string }>(`/tenants/${property.id}/numbering/reset`, token, 'POST', { reason: numberReason, confirmSlug: numberConfirmSlug })
+      .then(result => { setNumberMessage(result.message); setNumberReason(''); setNumberConfirmSlug(''); })
+      .catch(error => setNumberError(error instanceof Error ? error : new Error('Could not reset numbering.')))
+      .finally(() => setNumberBusy(false));
+  }
   return <Modal title="Property details" subtitle={property.slug} onClose={onClose} noClose={data.busy} wide>
     <Feedback {...data} />{data.value && <form onSubmit={event => {
       event.preventDefault();
@@ -162,6 +196,40 @@ export function PropertyDetails({ property, token, onClose, onSaved }: {
       <Field label="Receipt address"><textarea name="address" defaultValue={data.value.address} maxLength={500} /></Field>
       <Button busy={data.busy}>Save property details</Button>
     </form>}
+    {data.value && <>
+      <section className="card platform-reset-section">
+        <h2>Start a new bill and KOT number series</h2>
+        <p>Next branch bill numbers and outlet KOT numbers will start at 1. Existing records and their numbers stay unchanged. This does not reset order numbers.</p>
+        {numberMessage && <p className="notice success" role="status">{numberMessage}</p>}
+        {numberError && <Feedback error={numberError} busy={numberBusy} />}
+        <form onSubmit={resetNumbers}>
+          <Field label="Reason"><input value={numberReason} onChange={event => setNumberReason(event.target.value)} required maxLength={400} /></Field>
+          <Field label="Confirm Property ID" hint={`Type ${property.slug} to confirm.`}><input value={numberConfirmSlug} onChange={event => setNumberConfirmSlug(event.target.value)} required autoComplete="off" /></Field>
+          <Button className="danger" busy={numberBusy} disabled={numberConfirmSlug !== property.slug}>Start new number series</Button>
+        </form>
+      </section>
+      <section className="card platform-reset-section">
+        <h2>Reset transactions for selected dates</h2>
+        <p>Permanently deletes orders created on these business dates, along with linked bills, payments, KOTs, and their print jobs. Restaurant setup, inventory, and audit history remain.</p>
+        <form onSubmit={previewTransactions}>
+          <div className="form-grid">
+            <Field label="Business date from"><input type="date" value={from} onChange={event => { setFrom(event.target.value); transaction.setValue(null); }} required /></Field>
+            <Field label="Business date to"><input type="date" value={to} min={from} onChange={event => { setTo(event.target.value); transaction.setValue(null); }} required /></Field>
+          </div>
+          <Button className="secondary" busy={transaction.busy} disabled={!from || !to || from > to}>Preview records</Button>
+        </form>
+        <Feedback error={transaction.error} busy={transaction.busy} />
+        {transaction.value && <>
+          <div className="platform-counts" role="status">Preview for {transaction.value.from} to {transaction.value.to}: {transaction.value.orders} orders · {transaction.value.bills} bills · {transaction.value.payments} payments · {transaction.value.kots} KOTs · {transaction.value.printJobs} print jobs</div>
+          {transaction.value.reset && <p className="notice success">The selected transactions were deleted. Setup, inventory, and audit history were preserved.</p>}
+          {!transaction.value.reset && <form onSubmit={resetTransactions}>
+            <Field label="Reason"><input value={resetReason} onChange={event => setResetReason(event.target.value)} required maxLength={400} /></Field>
+            <Field label="Confirm Property ID" hint={`Type ${property.slug} to confirm permanent deletion.`}><input value={confirmSlug} onChange={event => setConfirmSlug(event.target.value)} required autoComplete="off" /></Field>
+            <Button className="danger" busy={transaction.busy} disabled={confirmSlug !== property.slug || !resetReason.trim()}>Delete previewed transactions</Button>
+          </form>}
+        </>}
+      </section>
+    </>}
   </Modal>;
 }
 

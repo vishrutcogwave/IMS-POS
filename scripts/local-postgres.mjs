@@ -33,7 +33,7 @@ if (!(await exists(path.join(data, 'PG_VERSION')))) {
 const port = Number(new URL(env.DB_URL.replace(/^jdbc:/, '')).port || 5432);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid local DB port.');
 const status = spawnSync(path.join(bin, 'pg_ctl.exe'), ['-D', data, 'status'], { encoding: 'utf8', windowsHide: true });
-if (status.status !== 0) run('pg_ctl', ['-D', data, '-l', path.join(local, 'postgres.log'), '-o', `-p ${port} -h 127.0.0.1`, '-w', 'start']);
+if (status.status !== 0) run('pg_ctl', ['-D', data, '-l', path.join(local, `postgres-start-${process.pid}.log`), '-o', `-p ${port} -h 127.0.0.1`, '-w', 'start']);
 const options = { host: '127.0.0.1', port, user: env.POSTGRES_USER, password: env.POSTGRES_PASSWORD };
 const identifier = value => '"' + value.replaceAll('"', '""') + '"';
 const literal = value => "'" + value.replaceAll("'", "''") + "'";

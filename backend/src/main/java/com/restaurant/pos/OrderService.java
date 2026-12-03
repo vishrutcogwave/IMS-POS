@@ -207,9 +207,10 @@ public class OrderService {
         }
         var printJobs = new ArrayList<UUID>();
         for(Map.Entry<UUID,List<Map<String,Object>>> group:groups.entrySet()) {
-            UUID kot=UUID.randomUUID(); String number=support.number(a,outlet,"KOT");
-            db.update("insert into kots(id,tenant_id,outlet_id,order_id,printer_id,number,nc_department_id,nc_department_name,nc_reason) values(?,?,?,?,?,?,?,?,?)",
-                    kot,a.tenantId(),outlet,orderId,group.getKey(),number,departmentId,department,nonChargeable?ncReason:null);
+            UUID kot=UUID.randomUUID(); OperationsSupport.NumberedDocument allocated=support.kotNumber(a,outlet);
+            String number=allocated.number();
+            db.update("insert into kots(id,tenant_id,outlet_id,order_id,printer_id,number,number_series,nc_department_id,nc_department_name,nc_reason) values(?,?,?,?,?,?,?,?,?,?)",
+                    kot,a.tenantId(),outlet,orderId,group.getKey(),number,allocated.series(),departmentId,department,nonChargeable?ncReason:null);
             for(Map<String,Object> line:group.getValue()) {
                 db.update("insert into kot_items(id,tenant_id,kot_id,order_item_id,quantity,snapshot) values(?,?,?,?,?,?::jsonb)",UUID.randomUUID(),a.tenantId(),kot,id(line),line.get("quantity"),db.json(line));
                 if(nonChargeable) db.update("update order_items set sent_quantity=quantity,non_chargeable=true,unit_price=0,tax_rate=0 where tenant_id=? and order_id=? and id=? and not cancelled and sent_quantity=0",a.tenantId(),orderId,id(line));

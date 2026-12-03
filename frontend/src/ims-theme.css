@@ -56,6 +56,7 @@ input:focus, select:focus, textarea:focus, .search-box:focus-within { border-col
 .notice.info, .badge.preparing, .badge.claimed { background: #e8f1ec; color: #214d46; border-color: #b7d3c5; }
 .notice.success, .badge.available, .badge.paid, .badge.ready { background: #ecfdf5; color: #235a46; border-color: #bbf7d0; }
 .badge.open, .badge.pending, .badge.bill-pending, .badge.queued { background: #faeddc; color: #74351d; }
+.badge.editing { background: #fff4d6; color: #765512; border-color: #e9ca78; }
 .badge.cancelled, .badge.failed { background: #fef2f2; color: #991b1b; }
 .modal-backdrop { background: #231711a8; }
 .modal-actions, .section-divider, .shell-footer { border-color: var(--line); }

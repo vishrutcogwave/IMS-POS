@@ -15,7 +15,7 @@ class OperationsBillingSafetyTest {
         db=mock(TenantJdbc.class); support=mock(OperationsSupport.class); printing=mock(PrintingService.class);
         service=new BillingService(db,support,mock(OrderService.class),printing);
         actor=new Actor(UUID.randomUUID(),UUID.randomUUID(),"OWNER","Owner","owner@test.invalid"); billId=UUID.randomUUID(); orderId=UUID.randomUUID(); outlet=UUID.randomUUID();
-        bill=new LinkedHashMap<>(Map.of("id",billId.toString(),"order_id",orderId.toString(),"outlet_id",outlet.toString(),"status","OPEN","version",0,"total",new BigDecimal("100.00")));
+        bill=new LinkedHashMap<>(Map.of("id",billId.toString(),"number","BILL-1","order_id",orderId.toString(),"outlet_id",outlet.toString(),"status","OPEN","version",0,"total",new BigDecimal("100.00")));
         when(support.bill(actor,billId,true)).thenReturn(bill);
         when(support.order(actor,orderId,true)).thenReturn(Map.of("id",orderId.toString(),"outlet_id",outlet.toString(),"status","BILL_PENDING"));
         when(support.outlet(actor,outlet)).thenReturn(Map.of("payment_methods",List.of("CASH","CARD","UPI")));
@@ -52,5 +52,41 @@ class OperationsBillingSafetyTest {
         when(db.list(startsWith("select * from bills"),any(Object[].class))).thenReturn(List.of(bill,Map.of("status","OPEN")));
         assertEquals(409,assertThrows(ApiException.class,() -> service.modify(actor,billId,new OperationsDtos.ModifyBill(0,"Discount correction",BigDecimal.ONE))).status());
         verify(db,never()).update(anyString(),any(Object[].class));
+    }
+
+    @Test void additionalCollectionUsesPositiveBalanceAdjustment() {
+        paidBill(new BigDecimal("100.00"));
+        when(db.one(contains("as received"),any(Object[].class)))
+                .thenReturn(Map.of("received",new BigDecimal("72.00")))
+                .thenReturn(Map.of("received",new BigDecimal("100.00")));
+
+        var updated=service.adjustBalance(actor,billId,new OperationsDtos.BillAdjustment(0,"Added item","CASH","",true));
+
+        assertEquals(new BigDecimal("0.00"),updated.get("balance_due"));
+        verify(db).update(contains("insert into bill_adjustments"),any(),eq(actor.tenantId()),eq(outlet),eq(billId),
+                eq(new BigDecimal("28.00")),eq("CASH"),eq(""),eq("Added item"));
+    }
+
+    @Test void customerRefundUsesNegativeBalanceAdjustment() {
+        paidBill(new BigDecimal("72.00"));
+        when(db.one(contains("as received"),any(Object[].class)))
+                .thenReturn(Map.of("received",new BigDecimal("100.00")))
+                .thenReturn(Map.of("received",new BigDecimal("72.00")));
+
+        var updated=service.adjustBalance(actor,billId,new OperationsDtos.BillAdjustment(0,"Removed item","CASH","refund-1",true));
+
+        assertEquals(new BigDecimal("0.00"),updated.get("balance_due"));
+        verify(db).update(contains("insert into bill_adjustments"),any(),eq(actor.tenantId()),eq(outlet),eq(billId),
+                eq(new BigDecimal("-28.00")),eq("CASH"),eq("refund-1"),eq("Removed item"));
+    }
+
+    private void paidBill(BigDecimal total) {
+        bill.put("status","PAID"); bill.put("total",total);
+        when(support.bill(actor,billId,false)).thenReturn(bill);
+        when(support.order(actor,orderId,false)).thenReturn(Map.of("id",orderId.toString(),"outlet_id",outlet.toString(),"status","BILL_PENDING"));
+        when(support.outlet(actor,outlet)).thenReturn(Map.of("payment_methods",List.of("CASH","CARD","UPI"),"name","Test"));
+        when(db.list(anyString(),any(Object[].class))).thenReturn(List.of());
+        when(printing.currentBillReceipt(actor,outlet,billId)).thenReturn(Map.of("payload",Map.of()));
+        when(printing.receiptPrinters(actor,outlet)).thenReturn(List.of());
     }
 }

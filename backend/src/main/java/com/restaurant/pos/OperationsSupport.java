@@ -6,6 +6,7 @@ import java.util.*;
 
 @Component
 public class OperationsSupport {
+    record NumberedDocument(String number, int series) {}
     final TenantJdbc db;
     public OperationsSupport(TenantJdbc db) { this.db=db; }
     static UUID id(Object value) { return UUID.fromString(value.toString()); }
@@ -79,15 +80,24 @@ public class OperationsSupport {
         Map<String,Object> row=db.one("insert into document_counters(tenant_id,outlet_id,kind,value) values(?,?,?,1) on conflict(tenant_id,outlet_id,kind) do update set value=document_counters.value+1 where document_counters.tenant_id=? and document_counters.outlet_id=? returning value",a.tenantId(),outlet,kind,a.tenantId(),outlet);
         return kind+"-"+String.format(java.util.Locale.ROOT,"%06d",((Number)row.get("value")).longValue());
     }
-    String billNumber(Actor actor, UUID outlet, boolean nc) {
+    NumberedDocument kotNumber(Actor a, UUID outlet) {
+        db.outlet(a,outlet);
+        Map<String,Object> row=db.one("""
+            insert into document_counters(tenant_id,outlet_id,kind,value) values(?,?,'KOT',1)
+            on conflict(tenant_id,outlet_id,kind) do update set value=document_counters.value+1
+            returning value,generation
+            """,a.tenantId(),outlet);
+        return new NumberedDocument("KOT-"+String.format(java.util.Locale.ROOT,"%06d",((Number)row.get("value")).longValue()),integer(row.get("generation")));
+    }
+    NumberedDocument billNumber(Actor actor, UUID outlet, boolean nc) {
         UUID branch=id(db.one("select branch_id from outlets where tenant_id=? and id=? for share",actor.tenantId(),outlet).get("branch_id"));
         String kind=nc?"NC-BILL":"BILL";
         var row=db.one("""
             insert into branch_bill_counters(tenant_id,branch_id,kind,value) values(?,?,?,1)
             on conflict(tenant_id,branch_id,kind) do update set value=branch_bill_counters.value+1
-            returning value
+            returning value,generation
             """,actor.tenantId(),branch,kind);
-        return kind+"-"+row.get("value");
+        return new NumberedDocument(kind+"-"+row.get("value"),integer(row.get("generation")));
     }
 
     Map<String,Object> menu(Actor a,UUID outlet,UUID menuId) {

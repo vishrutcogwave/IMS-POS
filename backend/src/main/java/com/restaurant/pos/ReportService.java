@@ -61,10 +61,10 @@ public class ReportService {
         }
         String paid=" from bills b cross join scope s where b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id and b.status='PAID' and not b.non_chargeable and b.settled_at>=s.from_at and b.settled_at<s.to_at ";
         String itemPaid=" from bill_items i join bills b on b.tenant_id=i.tenant_id and b.id=i.bill_id cross join scope s where i.tenant_id=s.tenant_id and b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id and b.status='PAID' and not b.non_chargeable and coalesce((i.snapshot->>'non_chargeable')::boolean,false)=false and b.settled_at>=s.from_at and b.settled_at<s.to_at ";
-        String paymentRows=" from payments p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id "
+        String paymentRows=" from (select id,tenant_id,bill_id,method,amount,reference,reversed_at,created_at from payments union all select id,tenant_id,bill_id,method,delta as amount,reference,null::timestamptz as reversed_at,created_at from bill_adjustments) p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id "
                 +"join orders o on (o.tenant_id,o.outlet_id,o.id)=(b.tenant_id,b.outlet_id,b.order_id) "
                 +"left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id) cross join scope s "
-                +"where p.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id and b.status='PAID' and not b.non_chargeable "
+                +"where p.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id and p.reversed_at is null and b.status='PAID' and not b.non_chargeable "
                 +"and b.settled_at>=s.from_at and b.settled_at<s.to_at ";
         String itemMoney="sum((i.snapshot->>'subtotal')::numeric) as subtotal,sum((i.snapshot->>'discount')::numeric) as discount,sum((i.snapshot->>'tax')::numeric) as tax,sum((i.snapshot->>'total')::numeric) as total";
         String branchColumn=branchScoped ? "s.branch_name" : "null::text";
@@ -137,11 +137,15 @@ public class ReportService {
                            b.subtotal-b.discount+b.tax as total,
                            b.total-(b.subtotal-b.discount+b.tax) as rounding,b.total as grand,
                            coalesce((select jsonb_object_agg(pm.method,pm.amount) from
-                             (select p.method,sum(p.amount) as amount from payments p
-                              where p.tenant_id=b.tenant_id and p.bill_id=b.id group by p.method) pm),'{}'::jsonb) as payment_modes,
+                             (select amounts.method,sum(amounts.amount) as amount from (
+                                select p.method,p.amount from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null
+                                union all select a.method,a.delta as amount from bill_adjustments a where a.tenant_id=b.tenant_id and a.bill_id=b.id
+                              ) amounts group by amounts.method) pm),'{}'::jsonb) as payment_modes,
                            case when b.status='OPEN' then 'Bill Pending' else coalesce((
-                             select case when count(distinct p.method)>1 then 'Multiple' else min(p.method) end
-                             from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id),'Paid') end as status
+                             select case when count(distinct amounts.method)>1 then 'Multiple' else min(amounts.method) end from (
+                               select p.method from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null
+                               union all select a.method from bill_adjustments a where a.tenant_id=b.tenant_id and a.bill_id=b.id
+                             ) amounts),'Paid') end as status
                     from bills b join outlets o on (o.tenant_id,o.id)=(b.tenant_id,b.outlet_id)
                     cross join scope s
                     where b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id
@@ -173,6 +177,10 @@ public class ReportService {
                 sql="""
                     select method,sum(amount) as total from (
                       select p.method,p.amount from payments p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id
+                        join scope s on s.tenant_id=b.tenant_id and s.outlet_id=b.outlet_id
+                        where p.reversed_at is null and b.status='PAID' and not b.non_chargeable and b.settled_at>=s.from_at and b.settled_at<s.to_at
+                      union all
+                      select a.method,a.delta as amount from bill_adjustments a join bills b on b.tenant_id=a.tenant_id and b.id=a.bill_id
                         join scope s on s.tenant_id=b.tenant_id and s.outlet_id=b.outlet_id
                         where b.status='PAID' and not b.non_chargeable and b.settled_at>=s.from_at and b.settled_at<s.to_at
                       union all

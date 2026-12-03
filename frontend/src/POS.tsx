@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, ArrowRightLeft, Check, ChefHat, ChevronDown, CirclePlus, FilePenLine, Leaf, Minus, Plus, ReceiptText, Search, Send, Users, X } from 'lucide-react';
 import { api } from './api';
 import type { Catalog, Kot, MenuItem, Order, OrderItem } from './types';
@@ -214,14 +214,46 @@ function TransferDialog({ order, catalog, onClose, onSaved }: Omit<EditProps, 'o
   return <ReasonDialog title="Move to another table" text="The destination must be available in this outlet. The move is recorded in the audit trail." onClose={onClose} onConfirm={async reason => { if (!table) throw new Error('Choose a destination table.'); onSaved(await api.transfer(order.id, order.version, table, reason)); }}><Field label="Destination table"><select required value={table} onChange={e => setTable(e.target.value)}><option value="">Select table</option>{catalog.tables.filter(t => !t.active_order_id && t.id !== order.table_id).map(t => <option value={t.id} key={t.id}>{t.name}</option>)}</select></Field></ReasonDialog>;
 }
 function SplitDialog({ order, onClose, onSaved, onConflict }: EditProps) {
-  const format = useMoney(); const lines = order.items.filter(activeLine); const [count, setCount] = useState(1); const [allocation, setAllocation] = useState<Record<string, number[]>>(() => Object.fromEntries(lines.map(l => [l.id, [l.quantity]]))); const action = useAction(onConflict);
+  const format = useMoney(); const lines = order.items.filter(activeLine); const editingBill = order.bills?.find(bill => bill.status === 'EDITING'); const [count, setCount] = useState(1); const [allocation, setAllocation] = useState<Record<string, number[]>>(() => Object.fromEntries(lines.map(l => [l.id, [l.quantity]]))); const action = useAction(onConflict);
   const valid = lines.every(l => allocation[l.id].reduce((s, n) => s + n, 0) === l.quantity && allocation[l.id].every(n => Number.isFinite(n) && n >= 0 && Number.isInteger(n))) && Array.from({ length: count }, (_, i) => lines.some(l => allocation[l.id][i] > 0)).every(Boolean);
   const allNc = lines.length > 0 && lines.every(line => line.non_chargeable);
   const [ncBill, setNcBill] = useState(allNc);
-  return <Modal title="Create bill" subtitle="Create one bill, or allocate exact item quantities across separate bills. All active quantities must be assigned once." onClose={onClose} wide noClose={action.busy}><form onSubmit={e => { e.preventDefault(); if (!valid) return; void action.run(async () => { const groups = count === 1 ? undefined : Array.from({ length: count }, (_, i) => ({ items: lines.filter(l => allocation[l.id][i] > 0).map(l => ({ itemId: l.id, quantity: allocation[l.id][i] })) })); onSaved(await api.createBills(order.id, order.version, groups, ncBill && count === 1)); onClose(); }); }}><fieldset disabled={action.blocked}>{allNc && <div className="kot-send-options"><strong>Bill type</strong>
-  <label><input type="radio" name="bill-type" checked={ncBill} onChange={() => {
-    setNcBill(true); setCount(1); setAllocation(Object.fromEntries(lines.map(line => [line.id, [line.quantity]])));
-  }} /> NC bill (zero amount)</label>
-  <label><input type="radio" name="bill-type" checked={!ncBill} onChange={() => setNcBill(false)} /> Split NC items</label>
-</div>}<div className="split-heading"><Field label="Number of bills"><select value={count} disabled={ncBill} onChange={e => { const n = Number(e.target.value); setCount(n); setAllocation(Object.fromEntries(lines.map(l => [l.id, Array.from({ length: n }, (_, i) => i === 0 ? l.quantity : 0)]))); }}>{[1, 2, 3, 4, 5, 6].map(n => <option key={n} value={n}>{n === 1 ? 'One bill for the table' : `${n} separate bills`}</option>)}</select></Field><div className="split-total"><small>Order total</small><strong>{format(order.total)}</strong></div></div><div className="table-scroll"><table className="data-table split-table"><thead><tr><th>Dish</th><th>Ordered</th>{Array.from({ length: count }, (_, i) => <th key={i}>Bill {i + 1}</th>)}<th>Left</th></tr></thead><tbody>{lines.map(l => { const left = l.quantity - allocation[l.id].reduce((s, n) => s + n, 0); return <tr key={l.id}><td>{itemName(l)}{l.variant && <small>{l.variant}</small>}</td><td>{l.quantity}</td>{allocation[l.id].map((q, i) => <td key={i}><input aria-label={`${itemName(l)}, bill ${i + 1} quantity`} type="number" required min={0} max={l.quantity} step={1} value={q} onChange={e => setAllocation(a => ({ ...a, [l.id]: a[l.id].map((v, n) => n === i ? Number(e.target.value) : v) }))} /></td>)}<td className={left ? 'danger-text' : 'success-text'}>{left}</td></tr>; })}</tbody></table></div>{!valid && <div className="notice warning">Allocate every item exactly once, with at least one item in each bill.</div>}<p className="muted small-text">Discounts and taxes are allocated by the server, with rounding reconciled across bills. Billed orders cannot be edited without an authorized cancellation.</p></fieldset>{action.feedback}<div className="modal-actions"><Button type="button" className="subtle" onClick={onClose} disabled={action.busy}>Back to order</Button><Button busy={action.busy} disabled={action.blocked || !valid}>Create {count === 1 ? 'bill' : `${count} bills`} <ReceiptText size={17} /></Button></div></form></Modal>;
+   const submit = (event: FormEvent<HTMLFormElement>) => {
+     event.preventDefault();
+     if (!valid) return;
+     const groups = count === 1 ? undefined : Array.from({ length: count }, (_, i) => ({
+       items: lines.filter(line => allocation[line.id][i] > 0).map(line => ({ itemId: line.id, quantity: allocation[line.id][i] })),
+     }));
+     void action.run(async () => { onSaved(await api.createBills(order.id, order.version, groups, ncBill && count === 1)); onClose(); });
+   };
+   return <Modal title={editingBill ? `Update bill #${editingBill.bill_number}` : 'Create bill'}
+     subtitle={editingBill ? `Saving keeps bill #${editingBill.bill_number}.` : 'Create one bill, or allocate exact item quantities across separate bills.'}
+     onClose={onClose} wide noClose={action.busy}>
+     <form onSubmit={submit}>
+       <fieldset disabled={action.blocked}>
+         {allNc && <div className="kot-send-options"><strong>Bill type</strong>
+           <label><input type="radio" name="bill-type" checked={ncBill} onChange={() => { setNcBill(true); setCount(1); setAllocation(Object.fromEntries(lines.map(line => [line.id, [line.quantity]]))); }} /> NC bill (zero amount)</label>
+           <label><input type="radio" name="bill-type" checked={!ncBill} onChange={() => setNcBill(false)} /> Split NC items</label>
+         </div>}
+         <div className="split-heading">
+           <Field label="Number of bills"><select value={count} disabled={ncBill || !!editingBill} onChange={event => { const next = Number(event.target.value); setCount(next); setAllocation(Object.fromEntries(lines.map(line => [line.id, Array.from({ length: next }, (_, i) => i === 0 ? line.quantity : 0)]))); }}>
+             {[1, 2, 3, 4, 5, 6].map(value => <option key={value} value={value}>{value === 1 ? 'One bill for the table' : `${value} separate bills`}</option>)}
+           </select></Field>
+           <div className="split-total"><small>Order total</small><strong>{format(order.total)}</strong></div>
+         </div>
+         <div className="table-scroll"><table className="data-table split-table"><thead><tr><th>Dish</th><th>Ordered</th>{Array.from({ length: count }, (_, i) => <th key={i}>Bill {i + 1}</th>)}<th>Left</th></tr></thead>
+           <tbody>{lines.map(line => { const quantities = allocation[line.id] || [line.quantity]; const left = line.quantity - quantities.reduce((sum, value) => sum + value, 0); return <tr key={line.id}>
+             <td>{itemName(line)}{line.variant && <small>{line.variant}</small>}</td><td>{line.quantity}</td>
+             {quantities.map((quantity, i) => <td key={i}><input aria-label={`${itemName(line)}, bill ${i + 1} quantity`} type="number" required min={0} max={line.quantity} step={1} value={quantity} onChange={event => setAllocation(current => ({ ...current, [line.id]: (current[line.id] || [line.quantity]).map((value, index) => index === i ? Number(event.target.value) : value) }))} /></td>)}
+             <td className={left ? 'danger-text' : 'success-text'}>{left}</td></tr>; })}</tbody>
+         </table></div>
+         {!valid && <div className="notice warning">Allocate every item exactly once, with at least one item in each bill.</div>}
+         <p className="muted small-text">{editingBill ? `Saving updates bill #${editingBill.bill_number} with the same number and records the change in history.` : 'Discounts and taxes are allocated by the server, with rounding reconciled across bills.'}</p>
+       </fieldset>
+       {action.feedback}
+       <div className="modal-actions"><Button type="button" className="subtle" onClick={onClose} disabled={action.busy}>Back to order</Button>
+         <Button busy={action.busy} disabled={action.blocked || !valid}>{editingBill ? 'Save changes to bill #' + editingBill.bill_number : 'Create ' + (count === 1 ? 'bill' : count + ' bills')} <ReceiptText size={17} /></Button>
+       </div>
+     </form>
+   </Modal>;
 }
