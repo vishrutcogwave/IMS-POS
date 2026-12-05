@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ApiErrorDetails, Button, Field, Modal, ValidationIssues } from './ui';
+import { ApiErrorDetails, Button, Field, Modal, PaginatedRows, ValidationIssues } from './ui';
 import { platformRequest } from './Platform';
 
 export type Property = { id: string; name: string; slug: string };
@@ -75,14 +75,14 @@ export function Accounts({ properties, token }: { properties: Property[]; token:
     <Feedback {...data} />
     <div className="table-scroll"><table className="data-table">
       <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody>{rows.map(row => <tr key={row.id}><td>{row.name}</td><td>{row.username}</td><td>{row.role}</td>
+      <tbody><PaginatedRows rows={rows} columns={5} renderRow={row => <tr key={row.id}><td>{row.name}</td><td>{row.username}</td><td>{row.role}</td>
         <td><span className={'badge ' + (row.active ? 'available' : 'disabled')}>{row.active ? 'Active' : 'Disabled'}</span></td>
         <td className="platform-row-actions">
           <Button className="secondary" disabled={data.busy} onClick={() => { setOperation('username'); setTarget(row); }}>Manage</Button>
           <Button className="subtle" disabled={data.busy} onClick={() => void data.run(async () => {
             setHistory(await platformRequest<Entry[]>('/audit?tenant=' + property + '&subject=' + row.id, token));
           })}>History</Button>
-        </td></tr>)}</tbody>
+        </td></tr>} /></tbody>
     </table></div>
     {!rows.length && !data.busy && <p className="platform-empty">{property ? 'No matching accounts.' : 'Select a property to view its accounts.'}</p>}
     {target && <Modal title="Manage login account" subtitle={target.username} onClose={() => setTarget(undefined)} noClose={data.busy}>
@@ -109,9 +109,9 @@ export function Accounts({ properties, token }: { properties: Property[]; token:
 function AuditTable({ entries }: { entries: Entry[] }) {
   return <><div className="table-scroll"><table className="data-table">
     <thead><tr><th>Time</th><th>Property</th><th>Operator</th><th>Action</th><th>Reason</th></tr></thead>
-    <tbody>{entries.map(entry => <tr key={entry.id}><td>{new Date(entry.changed_at).toLocaleString()}</td>
+    <tbody><PaginatedRows rows={entries} columns={5} renderRow={entry => <tr key={entry.id}><td>{new Date(entry.changed_at).toLocaleString()}</td>
       <td>{entry.restaurant || 'Platform'}</td><td>{entry.operator_email}</td><td>{entry.action.replaceAll('_', ' ')}</td><td>{entry.reason}</td>
-    </tr>)}</tbody></table></div>{!entries.length && <p className="platform-empty">No matching events.</p>}</>;
+    </tr>} /></tbody></table></div>{!entries.length && <p className="platform-empty">No matching events.</p>}</>;
 }
 
 export function Audit({ properties, token }: { properties: Property[]; token: string }) {

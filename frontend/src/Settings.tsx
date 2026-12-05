@@ -3,8 +3,8 @@ import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, 
 import { api } from './api';
 import { MasterDelete } from './MasterDelete';
 import { StructureDelete } from './StructureDelete';
-import type { Branch, Category, MenuGroup, MenuItem, Outlet, Permission, PriceOption, Printer as PrinterEntity, RestaurantTable, Role, Settings, SetupEntity, SetupKind, Steward, User } from './types';
-import { Badge, Button, CheckField, Empty, Field, label, LoadError, Loading, Modal, number, PageHeader, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
+import type { Branch, Category, MenuGroup, MenuItem, Outlet, OutletNamedMaster, Permission, PriceOption, Printer as PrinterEntity, RestaurantTable, Role, Settings, SetupEntity, SetupKind, Steward, User } from './types';
+import { Badge, Button, CheckField, Empty, Field, label, LoadError, Loading, Modal, number, PageHeader, PaginatedRows, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
 import { ItemWorkbookActions, MenuMasterPage } from './MenuMasters';
 import { DayEndEmailSettingsPage } from './DayEndEmailSettings';
@@ -26,7 +26,7 @@ const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'team', title: 'Branch logins & permissions', Icon: Users },
   { id: 'business', title: 'Business', Icon: Store },
 ];
-const outletTabs: SettingsTab[] = ['tables', 'groups', 'categories', 'items', 'units', 'taxes', 'stewards', 'nc-departments'];
+const outletTabs: SettingsTab[] = ['tables', 'groups', 'categories', 'items', 'units', 'taxes', 'nc-departments'];
 const roleDescriptions: Record<Role, string> = {
   OWNER: 'All permissions, all outlets, including owner account management.',
   MANAGER: 'Can run the selected outlets, including permitted settings and reports. Only the property owner manages branch logins.',
@@ -40,6 +40,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
   const [edit, setEdit] = useState<{ kind: SetupKind; entity?: SetupEntity; categoryId?: string; groupId?: string } | null>(null); const [prices, setPrices] = useState(false); const [itemMaster, setItemMaster] = useState(false);
   const [itemCategory, setItemCategory] = useState('');
   const [groupId, setGroupId] = useState('');
+  const [stewardBranchId, setStewardBranchId] = useState('');
   const data = state.data;
   const selectedOutlet = data?.outlets.find(outlet => outlet.id === outletId); const scoped = <T extends { outlet_id: string },>(values: T[] = []) => values.filter(v => v.outlet_id === outletId);
   const groups = scoped(data?.groups);
@@ -76,13 +77,13 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
         <Button onClick={() => open('groups')}><Plus size={16} />Add group</Button></div>
       {groups.length ? <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Group</th><th>Categories</th><th>Actions</th></tr></thead>
-        <tbody>{groups.map((group: MenuGroup) => <tr key={group.id}>
+        <tbody><PaginatedRows rows={groups} columns={3} renderRow={(group: MenuGroup) => <tr key={group.id}>
           <td>{group.name}</td><td>{categories.filter(category => category.group_id === group.id).length}</td>
           <td><div className="heading-actions">
             <Button className="secondary" onClick={() => { setGroupId(group.id); setTab('categories'); }}>View categories</Button>
             {editButton('groups', group)}<MasterDelete kind="groups" id={group.id} outletId={outletId} name={group.name} onDeleted={saved} />
           </div></td>
-        </tr>)}</tbody>
+        </tr>} /></tbody>
       </table></div> : <Empty title="No groups yet" text="Add a group before creating categories." />}
     </section>}
     {tab === 'categories' && selectedOutlet && <section className="card">
@@ -94,14 +95,14 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
       </select></Field>}
       {groupCategories.length ? <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Category</th><th>Items</th><th>Actions</th></tr></thead>
-        <tbody>{groupCategories.map(category => <tr key={category.id}>
+        <tbody><PaginatedRows rows={groupCategories} columns={3} renderRow={category => <tr key={category.id}>
           <td><strong>{category.name}</strong></td>
           <td>{items.filter(item => item.category_id === category.id).length}</td>
           <td><div className="heading-actions">
             <Button className="secondary" onClick={() => { setItemCategory(category.id); setTab('items'); }}>View items</Button>
             {editButton('categories', category)}<MasterDelete kind="categories" id={category.id} outletId={outletId} name={category.name} onDeleted={saved} />
           </div></td>
-        </tr>)}</tbody>
+        </tr>} /></tbody>
       </table></div> : <Empty title="No categories yet" text="Create your first category before adding menu items." />}
     </section>}
     {tab === 'items' && selectedOutlet && <section className="card">
@@ -124,50 +125,87 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
         </select></Field>
         {items.some(item => item.category_id === selectedCategory.id) ? <div className="table-scroll"><table className="data-table">
           <thead><tr><th>Item</th><th>Price / tax</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>{items.filter(item => item.category_id === selectedCategory.id).map(item => <tr key={item.id}>
+          <tbody><PaginatedRows rows={items.filter(item => item.category_id === selectedCategory.id)} columns={4} renderRow={item => <tr key={item.id}>
             <td><strong><span className={item.vegetarian ? 'diet-mark' : 'diet-mark nonveg'}><i /></span> {item.name}</strong>
               <small>{item.variants?.length || 0} variants · {item.modifiers?.length || 0} extras</small></td>
             <td>{format(item.price)}<small>{number(item.tax_rate)}% tax</small></td>
             <td><Badge status={item.available ? 'AVAILABLE' : 'DISABLED'}>{item.available ? 'Available' : 'Hidden'}</Badge></td>
             <td><div className="heading-actions">{editButton('items', item)}<MasterDelete kind="items" id={item.id} outletId={outletId} name={item.name} onDeleted={saved} /></div></td>
-          </tr>)}</tbody>
+          </tr>} /></tbody>
         </table></div> : <Empty title="No items in this category" text="Add an item to make it available for this outlet’s menu." />}
       </> : <Empty title="Create a category first" text="Items belong to a category in the selected outlet."
         action={<Button onClick={() => setTab('categories')}>Go to categories</Button>} />}
     </section>}
     {(tab === 'units' || tab === 'taxes') && selectedOutlet && <MenuMasterPage key={outletId + tab}
       kind={tab} outletId={outletId} units={scoped(data.units)} taxes={scoped(data.taxes)} onSaved={saved} />}
-    {tab === 'tables' && selectedOutlet && <section className="card"><div className="section-heading"><div><h2>Tables</h2><p>Tables for {selectedOutlet.name}</p></div><div className="heading-actions">{can('ORDER') && <Button className="secondary" onClick={() => navigate({ page: 'floor' })}>View tables</Button>}<Button onClick={() => open('tables')}><Plus size={16} />Add table</Button></div></div>{scoped(data.tables).length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Table name</th><th>Seats</th><th /></tr></thead><tbody>{scoped(data.tables).map(t => <tr key={t.id}><td><strong>{t.name}</strong></td><td>{t.seats}</td><td><div className="heading-actions">{editButton('tables', t)}<MasterDelete kind="tables" id={t.id} outletId={outletId} name={t.name} onDeleted={saved} /></div></td></tr>)}</tbody></table></div> : <Empty title="Give every guest a place" text="Create tables for the selected outlet." />}</section>}
-    {tab === 'team' && <section className="card"><div className="section-heading"><div><h2>Branch logins</h2><p>Each login has a role, one branch and explicitly assigned outlets.</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('users')}><Plus size={16} />Create branch login</Button>}</div><div className="notice info"><ShieldCheck size={20} /><span>New accounts receive an initial password that you share securely. No invitation email is sent. Editing access can revoke active sessions.</span></div>{data.users.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Team member</th><th>Role</th><th>Outlet access</th><th>Allowed actions</th><th>Status</th><th /></tr></thead><tbody>{data.users.map(u => <tr key={u.id}><td><strong>{u.name}</strong><small>{u.email}</small></td><td><Badge>{label(u.role)}</Badge></td><td>{u.role === 'OWNER' ? 'All outlets' : (u.outlet_ids || []).map(id => data.outlets.find(o => o.id === id)?.name || 'Assigned outlet').join(', ') || 'No outlets assigned'}</td><td>{(u.permitted_actions ?? data.rolePermissions[u.role]).filter(permission => permission !== 'PRINT').map(label).join(', ')}</td><td><Badge status={u.active === false ? 'DISABLED' : 'AVAILABLE'}>{u.active === false ? 'Inactive' : 'Active'}</Badge></td><td>{session.user.role === 'OWNER' ? editButton('users', u) : <span className="small-text muted">Owner only</span>}</td></tr>)}</tbody></table></div> : <Empty title="No team accounts available" text="Create a team member or verify your user-management permission." />}<div className="role-guide"><h3>Clear responsibilities</h3>{Object.entries(roleDescriptions).map(([role, description]) => <div key={role}><strong>{label(role)}</strong><p>{description}</p></div>)}</div></section>}
-    {(tab === 'stewards' || tab === 'nc-departments') && selectedOutlet && <NamedOutletMaster key={outletId + tab}
-      kind={tab} outletId={outletId} entries={scoped(tab === 'stewards' ? data.stewards : data.ncDepartments)} onSaved={saved} />}
+    {tab === 'tables' && selectedOutlet && <section className="card"><div className="section-heading"><div><h2>Tables</h2><p>Tables for {selectedOutlet.name}</p></div><div className="heading-actions">{can('ORDER') && <Button className="secondary" onClick={() => navigate({ page: 'floor' })}>View tables</Button>}<Button onClick={() => open('tables')}><Plus size={16} />Add table</Button></div></div>{scoped(data.tables).length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Table name</th><th>Seats</th><th /></tr></thead><tbody><PaginatedRows rows={scoped(data.tables)} columns={3} renderRow={t => <tr key={t.id}><td><strong>{t.name}</strong></td><td>{t.seats}</td><td><div className="heading-actions">{editButton('tables', t)}<MasterDelete kind="tables" id={t.id} outletId={outletId} name={t.name} onDeleted={saved} /></div></td></tr>} /></tbody></table></div> : <Empty title="Give every guest a place" text="Create tables for the selected outlet." />}</section>}
+    {tab === 'team' && <section className="card"><div className="section-heading"><div><h2>Branch logins</h2><p>Each login has a role, one branch and explicitly assigned outlets.</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('users')}><Plus size={16} />Create branch login</Button>}</div><div className="notice info"><ShieldCheck size={20} /><span>New accounts receive an initial password that you share securely. No invitation email is sent. Editing access can revoke active sessions.</span></div>{data.users.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Team member</th><th>Role</th><th>Outlet access</th><th>Allowed actions</th><th>Status</th><th /></tr></thead><tbody><PaginatedRows rows={data.users} columns={6} renderRow={u => <tr key={u.id}><td><strong>{u.name}</strong><small>{u.email}</small></td><td><Badge>{label(u.role)}</Badge></td><td>{u.role === 'OWNER' ? 'All outlets' : (u.outlet_ids || []).map(id => data.outlets.find(o => o.id === id)?.name || 'Assigned outlet').join(', ') || 'No outlets assigned'}</td><td>{(u.permitted_actions ?? data.rolePermissions[u.role]).filter(permission => permission !== 'PRINT').map(label).join(', ')}</td><td><Badge status={u.active === false ? 'DISABLED' : 'AVAILABLE'}>{u.active === false ? 'Inactive' : 'Active'}</Badge></td><td>{session.user.role === 'OWNER' ? editButton('users', u) : <span className="small-text muted">Owner only</span>}</td></tr>} /></tbody></table></div> : <Empty title="No team accounts available" text="Create a team member or verify your user-management permission." />}<div className="role-guide"><h3>Clear responsibilities</h3>{Object.entries(roleDescriptions).map(([role, description]) => <div key={role}><strong>{label(role)}</strong><p>{description}</p></div>)}</div></section>}
+    {tab === 'stewards' && <section className="card">
+      <div className="section-heading"><div><h2>Branch stewards</h2><p>Manage one steward list shared by every outlet in the branch.</p></div></div>
+      <Field label="Branch"><select value={stewardBranchId || selectedOutlet?.branch_id || ''} onChange={event => setStewardBranchId(event.target.value)}>
+        {data.branches.filter(branch => data.outlets.some(outlet => outlet.branch_id === branch.id)).map(branch => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+      </select></Field>
+      {(stewardBranchId || selectedOutlet?.branch_id) && <BranchStewards key={stewardBranchId || selectedOutlet?.branch_id} branchId={stewardBranchId || selectedOutlet?.branch_id || ''}
+        branchName={data.branches.find(branch => branch.id === (stewardBranchId || selectedOutlet?.branch_id))?.name || 'Selected branch'}
+        entries={data.stewards.filter(steward => steward.branch_id === (stewardBranchId || selectedOutlet?.branch_id))} onSaved={saved} />}
+    </section>}
+    {tab === 'nc-departments' && selectedOutlet && <NamedOutletMaster key={outletId + tab}
+      kind="nc-departments" outletId={outletId} entries={scoped(data.ncDepartments)} onSaved={saved} />}
     {prices && <OutletPriceDialog key={outletId} outletId={outletId} categories={scoped(data.categories)} items={scoped(data.items)} onClose={() => setPrices(false)} onSaved={saved} />}
     {itemMaster && <OutletItemMasterDialog key={outletId} outletId={outletId} categories={categories} items={items} onClose={() => setItemMaster(false)} onSaved={saved} />}
     {edit && <SetupDialog key={`${edit.kind}-${edit.entity?.id || 'new'}`} kind={edit.kind} entity={edit.entity} categoryId={edit.categoryId} groupId={edit.groupId} data={data} onClose={() => setEdit(null)} onSaved={setupSaved} />}
   </>}</div>;
 }
-function NamedOutletMaster({ kind, outletId, entries, onSaved }: {
-  kind: 'stewards' | 'nc-departments'; outletId: string; entries: Steward[]; onSaved: () => Promise<void>;
+function BranchStewards({ branchId, branchName, entries, onSaved }: {
+  branchId: string; branchName: string; entries: Steward[]; onSaved: () => Promise<void>;
 }) {
-  const singular = kind === 'stewards' ? 'steward' : 'NC department';
   const [editing, setEditing] = useState<Steward | 'new' | null>(null);
   const [name, setName] = useState('');
   const [active, setActive] = useState(true);
   const action = useAction();
   const open = (steward: Steward | 'new') => {
+    action.clear(); setEditing(steward); setName(steward === 'new' ? '' : steward.name); setActive(steward === 'new' || steward.active);
+  };
+  return <>
+    <div className="section-heading"><div><h3>{branchName} stewards</h3><p>These stewards can be assigned to tables in any outlet in this branch.</p></div><Button onClick={() => open('new')}><Plus size={16} />Add steward</Button></div>
+    {entries.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Name</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+      <PaginatedRows rows={entries} columns={3} renderRow={steward => <tr key={steward.id}><td>{steward.name}</td><td><Badge status={steward.active ? 'AVAILABLE' : 'DISABLED'}>{steward.active ? 'Active' : 'Inactive'}</Badge></td>
+        <td><div className="heading-actions"><button className="text-button" onClick={() => open(steward)}>Edit</button><MasterDelete kind="stewards" id={steward.id} branchId={branchId} name={steward.name} onDeleted={onSaved} /></div></td></tr>} />
+    </tbody></table></div> : <p className="muted">Add a steward once here; they will be available across the branch’s outlets.</p>}
+    {editing && <Modal title={(editing === 'new' ? 'Add' : 'Edit') + ' branch steward'} onClose={() => setEditing(null)} noClose={action.busy}>
+      <form onSubmit={event => { event.preventDefault(); void action.run(async () => {
+        await api.saveNamedMaster('stewards', { branchId, name: name.trim(), active }, editing === 'new' ? undefined : editing.id);
+        await onSaved(); setEditing(null);
+      }); }}>
+        <fieldset disabled={action.busy}><Field label="Steward name"><input name="name" value={name} onChange={event => setName(event.target.value)} maxLength={120} required /></Field><CheckField label="Active" checked={active} onChange={setActive} /></fieldset>
+        {action.feedback}<div className="modal-actions"><Button type="submit" busy={action.busy} disabled={!name.trim()}>Save steward</Button></div>
+      </form>
+    </Modal>}
+  </>;
+}
+
+function NamedOutletMaster({ kind, outletId, entries, onSaved }: {
+  kind: 'nc-departments'; outletId: string; entries: OutletNamedMaster[]; onSaved: () => Promise<void>;
+}) {
+  const singular = 'NC department';
+  const [editing, setEditing] = useState<OutletNamedMaster | 'new' | null>(null);
+  const [name, setName] = useState('');
+  const [active, setActive] = useState(true);
+  const action = useAction();
+  const open = (steward: OutletNamedMaster | 'new') => {
     action.clear();
     setEditing(steward);
     setName(steward === 'new' ? '' : steward.name);
     setActive(steward === 'new' || steward.active);
   };
   return <section className="card">
-    <div className="section-heading"><h2>{kind === 'stewards' ? 'Stewards' : 'NC Departments'}</h2><Button onClick={() => open('new')}><Plus size={16} />Add {singular}</Button></div>
+    <div className="section-heading"><h2>NC Departments</h2><Button onClick={() => open('new')}><Plus size={16} />Add {singular}</Button></div>
     {entries.length ? <div className="table-scroll"><table className="data-table">
       <thead><tr><th>Name</th><th>Status</th><th>Actions</th></tr></thead>
-      <tbody>{entries.map(steward => <tr key={steward.id}><td>{steward.name}</td>
+      <tbody><PaginatedRows rows={entries} columns={3} renderRow={steward => <tr key={steward.id}><td>{steward.name}</td>
         <td><Badge status={steward.active ? 'AVAILABLE' : 'DISABLED'}>{steward.active ? 'Active' : 'Inactive'}</Badge></td>
-        <td><div className="heading-actions"><button className="text-button" onClick={() => open(steward)}>Edit</button><MasterDelete kind={kind} id={steward.id} outletId={outletId} name={steward.name} onDeleted={onSaved} /></div></td></tr>)}</tbody>
-    </table></div> : <p className="muted">{kind === 'stewards' ? 'Add the stewards who can be selected when opening a table.' : 'Add a department to select it when sending an NC KOT.'}</p>}
+        <td><div className="heading-actions"><button className="text-button" onClick={() => open(steward)}>Edit</button><MasterDelete kind={kind} id={steward.id} outletId={outletId} name={steward.name} onDeleted={onSaved} /></div></td></tr>} /></tbody>
+    </table></div> : <p className="muted">Add a department to select it when sending an NC KOT.</p>}
     {editing && <Modal title={(editing === 'new' ? 'Add ' : 'Edit ') + singular} onClose={() => setEditing(null)} noClose={action.busy}>
       <form onSubmit={event => {
         event.preventDefault();
@@ -178,7 +216,7 @@ function NamedOutletMaster({ kind, outletId, entries, onSaved }: {
         });
       }}>
         <fieldset disabled={action.busy}>
-          <Field label={kind === 'stewards' ? 'Steward name' : 'Department name'}><input name="name" value={name} onChange={event => setName(event.target.value)} maxLength={120} required /></Field>
+          <Field label="Department name"><input name="name" value={name} onChange={event => setName(event.target.value)} maxLength={120} required /></Field>
           <CheckField label="Active" checked={active} onChange={setActive} />
         </fieldset>
         {action.feedback}
@@ -267,7 +305,7 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
     {tax ? <Field label="Tax rate (%)"><input readOnly value={tax.rate} /></Field>
       : text('taxRate', 'Tax rate (%)', { type: 'number', min: 0, max: 100, step: '0.01' })}</div><div className="form-grid">{toggle('available', 'Available for ordering')}{toggle('vegetarian', 'Vegetarian')}</div><PriceOptions title="Variants" hint="Absolute prices that replace the base price, e.g. Regular / Large." value={variants} onChange={setVariants} /><PriceOptions title="Modifiers" hint="Additive prices for extras, e.g. Extra cheese." value={modifiers} onChange={setModifiers} /></>}
     {kind === 'tables' && <div className="form-grid">{text('seats', 'Seats', { type: 'number', min: 1, max: 100, step: '1' })}</div>}
-    {kind === 'users' && <>{text('email', 'Email address', { type: 'email' })}{!entity && text('password', 'Initial password', { type: 'password', minLength: 12, hint: 'At least 12 characters. Share securely; no invitation email is sent.' })}<Field label="Role"><select aria-label="Role" value={role} onChange={event => { set('role', event.target.value); setPermissions(null); }}>
+    {kind === 'users' && <>{text('email', 'Email address', { type: 'email' })}{!entity && text('password', 'Initial password', { type: 'password', minLength: 8, hint: 'At least 8 characters. Share securely; no invitation email is sent.' })}<Field label="Role"><select aria-label="Role" value={role} onChange={event => { set('role', event.target.value); setPermissions(null); }}>
       {(Object.keys(roleDescriptions) as Role[]).filter(value => value !== 'OWNER' || configuredUser?.role === 'OWNER').map(value =>
         <option key={value} value={value}>{label(value)}</option>)}
     </select></Field>
@@ -284,7 +322,7 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
       <CheckField label="Customize this login’s permissions" checked={permissions !== null}
         onChange={checked => setPermissions(checked ? [...rolePermissions] : null)} />
       <div className="outlet-checkboxes">{rolePermissions.map(permission => <CheckField key={permission}
-        label={permission === 'USERS' ? 'View branch users' : permission === 'SUPPLIER_MANAGE' ? 'Manage suppliers' : ({PURCHASE:'Legacy purchase access',PURCHASE_VIEW:'View purchase orders',PURCHASE_CREATE:'Create purchase orders',PURCHASE_EDIT:'Edit draft purchase orders',PURCHASE_APPROVE:'Approve purchase orders',PURCHASE_RECEIVE:'Receive delivered stock',PURCHASE_RETURN:'Record supplier returns'} as Partial<Record<Permission,string>>)[permission] || label(permission)} disabled={permissions === null}
+        label={permission === 'USERS' ? 'View branch users' : permission === 'SUPPLIER_MANAGE' ? 'Manage suppliers' : ({QR_REQUESTS:'View and handle QR order requests',PURCHASE:'Legacy purchase access',PURCHASE_VIEW:'View purchase orders',PURCHASE_CREATE:'Create purchase orders',PURCHASE_EDIT:'Edit draft purchase orders',PURCHASE_APPROVE:'Approve purchase orders',PURCHASE_RECEIVE:'Receive delivered stock',PURCHASE_RETURN:'Record supplier returns'} as Partial<Record<Permission,string>>)[permission] || label(permission)} disabled={permissions === null}
         checked={(permissions ?? rolePermissions).includes(permission)} onChange={checked =>
           setPermissions(current => checked ? [...(current ?? []), permission] : (current ?? []).filter(value => value !== permission))} />)}</div>
     </>}{entity && toggle('active', 'Account is active')}</>}

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -49,6 +50,7 @@ public final class SessionFilter extends OncePerRequestFilter {
             String path = request.getRequestURI();
             boolean publicAuth = "POST".equals(request.getMethod())
                     && (path.equals("/api/auth/login") || path.equals("/api/auth/onboard"));
+            boolean publicQr = path.startsWith("/api/qr/public/");
             boolean printDevice = "POST".equals(request.getMethod()) && Set.of("/api/print-device/pair",
                     "/api/print-device/claim", "/api/print-device/start", "/api/print-device/result").contains(path);
             if (printDevice) {
@@ -56,12 +58,17 @@ public final class SessionFilter extends OncePerRequestFilter {
                 UUID pc = devices.authenticate(request.getHeader("Authorization"),path.endsWith("/pair"));
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(pc,null,List.of()));
-            } else if (!publicAuth && path.startsWith("/api/") && !path.startsWith("/api/platform/")) {
+            } else if (!publicAuth && !publicQr && path.startsWith("/api/") && !path.startsWith("/api/platform/")) {
                 String token = cookie(request);
                 AuthService.Session session = auth.resolve(token);
                 if (session == null) throw new ApiException(401, "Your session has expired. Sign in again.");
                 if (write && !AuthService.constantTime(session.csrfToken(), request.getHeader("X-CSRF-Token"))) {
                     throw new ApiException(403, "Invalid CSRF token. Refresh your session.");
+                }
+                if ("true".equalsIgnoreCase(request.getHeader("X-User-Activity"))
+                        && !path.equals("/api/auth/logout") && !path.equals("/api/auth/password")) {
+                    if (!auth.recordActivity(session)) throw new ApiException(401, "Your session has expired. Sign in again.");
+                    response.addHeader(HttpHeaders.SET_COOKIE, auth.refreshCookie(token));
                 }
                 request.setAttribute("csrfToken", session.csrfToken());
                 request.setAttribute("sessionHash", session.tokenHash());

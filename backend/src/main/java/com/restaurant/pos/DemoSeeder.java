@@ -21,7 +21,7 @@ public class DemoSeeder implements ApplicationRunner {
     public DemoSeeder(TenantJdbc db, PasswordEncoder passwords, @Value("${app.demo-password:}") String password) {
         this.db = db; this.passwords = passwords; this.password = password;
         try { AuthService.validatePassword(password); }
-        catch (ApiException ex) { throw new IllegalStateException("APP_SEED_DEMO requires DEMO_PASSWORD with at least 12 characters and at most 72 UTF-8 bytes."); }
+        catch (ApiException ex) { throw new IllegalStateException("APP_SEED_DEMO requires DEMO_PASSWORD with at least 8 characters and at most 72 UTF-8 bytes."); }
     }
     @Override public void run(ApplicationArguments args) {
         seed("saffron", "Saffron House", "Saffron Owner", "24 Garden Road, Bengaluru", false);

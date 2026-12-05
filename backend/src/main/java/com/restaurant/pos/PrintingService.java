@@ -123,7 +123,7 @@ public class PrintingService {
         if(order.get("table_id")!=null) table=text(db.one("select name from restaurant_tables where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outletId,id(order.get("table_id"))).get("name"));
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("title",title); result.put("reference",reference); result.put("outlet",outlet.get("name")); result.put("businessName",tenant.get("name"));
-        result.put("order",order.get("number")); result.put("table",table); result.put("serviceMode",order.get("service_mode")); result.put("customerName",order.get("customer_name"));
+        result.put("order",order.get("number")); result.put("table",table); result.put("serviceMode",order.get("service_mode")); result.put("customerName",order.get("customer_name")); result.put("customerPhone",order.get("customer_phone"));
         result.put("createdAt",Instant.now().toString()); result.put("timezone",outlet.get("timezone")); result.put("address",tenant.get("receipt_address")); result.put("taxNumber",tenant.get("tax_number"));
         result.put("phone",tenant.get("phone")); result.put("footer",tenant.get("receipt_footer")); result.put("currency",outlet.get("currency"));
         List<Map<String,Object>> printLines=new ArrayList<>();

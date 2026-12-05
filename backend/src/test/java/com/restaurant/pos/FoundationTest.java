@@ -72,6 +72,14 @@ class FoundationTest {
         assertNotEquals(first, AuthService.sha256(first));
         assertEquals(AuthService.sha256(first), AuthService.sha256(first));
     }
+    @Test void staffSessionCookieUsesTwelveHourIdleWindow() {
+        PasswordEncoder passwords = new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(4);
+        AuthService auth = new AuthService(null, passwords, "", false, 720);
+        String cookie = auth.refreshCookie(AuthService.randomToken());
+        assertTrue(cookie.contains("Max-Age=43200"));
+        assertTrue(cookie.contains("HttpOnly"));
+        assertTrue(cookie.contains("SameSite=Strict"));
+    }
     @Test void csrfComparisonRejectsMissingPrefixAndOversizedValues() {
         String csrf = AuthService.randomToken();
         assertTrue(AuthService.constantTime(csrf, csrf));

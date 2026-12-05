@@ -58,8 +58,9 @@ Both artifacts were built locally since the server has no Node.js or Maven insta
 
 **Backend JAR** was already built at:
 ```
-backend/target/hearth-pos-1.0.0.jar  (32 MB)
+backend/target/bill-flow-build/hearth-pos-1.0.0-exec.jar
 ```
+Use the `-exec.jar` artifact: the plain `hearth-pos-1.0.0.jar` is not the executable Spring Boot archive.
 Built using local tools in `.tools/`:
 - JDK: `.tools/jdk-21.0.13.1+2/`
 - Maven: `.tools/apache-maven-3.9.9/`
@@ -78,7 +79,7 @@ Run from local Windows PowerShell (not inside SSH):
 
 ```powershell
 # Upload backend JAR
-scp d:\POS\restaurant-pos-new\backend\target\hearth-pos-1.0.0.jar root@201.18.205.217:/tmp/hearth-pos.jar
+scp d:\POS\restaurant-pos-new\backend\target\bill-flow-build\hearth-pos-1.0.0-exec.jar root@201.18.205.217:/tmp/hearth-pos.jar
 
 # Upload frontend dist folder
 scp -r d:\POS\restaurant-pos-new\frontend\dist root@201.18.205.217:/tmp/pos-frontend-dist
@@ -128,14 +129,16 @@ chmod -R 755 /var/www/restaurant-pos
 
 ```bash
 sudo -u postgres psql -d restaurant_pos << 'SQL'
-CREATE USER pos_migrate WITH PASSWORD 'PosM1gr4te2026';
+CREATE USER pos_migrate WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
 GRANT ALL PRIVILEGES ON DATABASE restaurant_pos TO pos_migrate;
 GRANT ALL ON SCHEMA public TO pos_migrate;
-CREATE USER pos_app WITH NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD 'PosApp2026';
+CREATE USER pos_app WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
 GRANT CONNECT ON DATABASE restaurant_pos TO pos_app;
 GRANT USAGE ON SCHEMA public TO pos_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE pos_migrate IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO pos_app;
 ALTER DEFAULT PRIVILEGES FOR ROLE pos_migrate IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO pos_app;
+\password pos_migrate
+\password pos_app
 SQL
 ```
 
@@ -156,9 +159,9 @@ Created at `/etc/restaurant-pos.env` with permissions `640` (root:pos):
 ```env
 DB_URL=jdbc:postgresql://127.0.0.1:5432/restaurant_pos
 DB_USERNAME=pos_app
-DB_PASSWORD=PosApp2026
+DB_PASSWORD=<generated-runtime-password>
 DB_MIGRATION_USERNAME=pos_migrate
-DB_MIGRATION_PASSWORD=PosM1gr4te2026
+DB_MIGRATION_PASSWORD=<generated-migration-password>
 APP_ORIGIN=https://pos.hiremathwebstudio.in
 APP_COOKIE_SECURE=true
 APP_SEED_DEMO=false
@@ -166,11 +169,19 @@ APP_DOCS_ENABLED=false
 APP_ONBOARDING_KEY=<generated via openssl rand -base64 48>
 APP_PLATFORM_ADMIN_EMAIL=hvishrut5755@gmail.com
 APP_PLATFORM_ADMIN_PASSWORD=<generated via openssl rand -base64 32>
-SERVER_PORT=8082
+PORT=8082
+MAIL_HOST=smtp.gmail.com
+MAIL_PORT=587
+MAIL_USERNAME=<dedicated-sender-address>
+MAIL_PASSWORD=<new-app-password-or-provider-secret>
+MAIL_FROM=<dedicated-sender-address>
+MAIL_SMTP_AUTH=true
+MAIL_SMTP_STARTTLS=true
 ```
 
-> **Important:** `SERVER_PORT=8082` is required because port `8080` is already used by IMS.  
+> **Important:** `PORT=8082` is required because port `8080` is already used by IMS; Spring Boot reads `PORT`.
 > **Important:** `APP_PLATFORM_ADMIN_PASSWORD` must be **at least 32 characters** — the app enforces this and will crash on startup if shorter.
+> **Important:** Use a newly generated email credential. The SMTP app password previously shared in screenshots/chat must be revoked and replaced before deployment.
 
 Generate secrets:
 ```bash
@@ -326,7 +337,7 @@ cat /etc/restaurant-pos.env
 $env:JAVA_HOME = "d:\POS\restaurant-pos-new\.tools\jdk-21.0.13.1+2"
 $env:PATH = "$env:JAVA_HOME\bin;" + $env:PATH
 d:\POS\restaurant-pos-new\.tools\apache-maven-3.9.9\bin\mvn.cmd -f d:\POS\restaurant-pos-new\backend\pom.xml clean package -DskipTests
-scp d:\POS\restaurant-pos-new\backend\target\hearth-pos-1.0.0.jar root@201.18.205.217:/opt/restaurant-pos/backend/hearth-pos-1.0.0.jar
+scp d:\POS\restaurant-pos-new\backend\target\bill-flow-build\hearth-pos-1.0.0-exec.jar root@201.18.205.217:/opt/restaurant-pos/backend/hearth-pos-1.0.0.jar
 
 # Rebuild frontend (if frontend changed)
 npm --prefix d:\POS\restaurant-pos-new\frontend run build

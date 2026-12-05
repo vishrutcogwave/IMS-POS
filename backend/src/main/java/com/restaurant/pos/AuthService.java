@@ -24,7 +24,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class AuthService {
     public static final String COOKIE = "hearth_session";
-    private static final Duration LIFETIME = Duration.ofHours(12);
     private static final SecureRandom RANDOM = new SecureRandom();
     private final TenantJdbc db;
     private final PasswordEncoder passwords;
@@ -37,7 +36,7 @@ public class AuthService {
     public AuthService(TenantJdbc db, PasswordEncoder passwords,
             @Value("${app.onboarding-key:}") String onboardingKey,
             @Value("${app.cookie-secure:true}") boolean secureCookies,
-            @Value("${app.session-idle-minutes:30}") long idleMinutes) {
+            @Value("${app.session-idle-minutes:720}") long idleMinutes) {
         this.db = db; this.passwords = passwords; this.onboardingKey = onboardingKey;
         this.secureCookies = secureCookies;
         if (!onboardingKey.isEmpty() && onboardingKey.getBytes(StandardCharsets.UTF_8).length < 32) {
@@ -70,13 +69,13 @@ public class AuthService {
             Actor actor = new Actor(tenant, userId, user.get("role").toString(), user.get("name").toString(), email, Actor.storedPermissions(user.get("permitted_actions")));
             String token = randomToken(), csrf = randomToken();
             Instant now = Instant.now();
-            db.update("delete from auth_sessions where tenant_id=? and user_id=? and (expires_at<=? or created_at<=?)",
-                    tenant, userId, Timestamp.from(now), Timestamp.from(now.minus(LIFETIME)));
+            db.update("delete from auth_sessions where tenant_id=? and user_id=? and expires_at<=?",
+                    tenant, userId, Timestamp.from(now));
             // Bound concurrent sessions per user without affecting another tenant.
             db.update("delete from auth_sessions where tenant_id=? and user_id=? and id in (select id from auth_sessions where tenant_id=? and user_id=? order by created_at desc offset 9)", tenant, userId, tenant, userId);
             db.update("insert into auth_sessions(id,tenant_id,user_id,token_hash,csrf_token,expires_at) values (?,?,?,?,?,?)",
                     UUID.randomUUID(), tenant, userId, sha256(token), csrf, Timestamp.from(now.plus(inactivity)));
-            return new LoginResult(envelope(actor, csrf), sessionCookie(token, LIFETIME));
+            return new LoginResult(envelope(actor, csrf), sessionCookie(token, inactivity));
         });
         throttle.clear("identity:" + key);
         return result;
@@ -86,7 +85,7 @@ public class AuthService {
         if (token == null || !token.matches("[A-Za-z0-9_-]{43}")) return null;
         String hash = sha256(token);
         // The only unauthenticated session lookup is by the hash of an opaque 256-bit token.
-        List<Map<String, Object>> sessions = db.list("select tenant_id,user_id,csrf_token from auth_sessions where token_hash=? and expires_at>now() and created_at>now()-interval '12 hours'", hash);
+        List<Map<String, Object>> sessions = db.list("select tenant_id,user_id,csrf_token from auth_sessions where token_hash=? and expires_at>now()", hash);
         if (sessions.isEmpty()) return null;
         Map<String, Object> session = sessions.get(0);
         UUID tenant = UUID.fromString(session.get("tenant_id").toString());
@@ -98,12 +97,16 @@ public class AuthService {
                 return null;
             }
             requireSubscription(tenant);
-            int renewed = db.update("update auth_sessions set expires_at=least(created_at+interval '12 hours', now()+(? * interval '1 minute')) where token_hash=? and tenant_id=? and user_id=? and expires_at>now() and created_at>now()-interval '12 hours'",
-                    inactivity.toMinutes(), hash, tenant, user);
-            if (renewed != 1) return null;
             Map<String, Object> details = users.get(0);
             return new Session(new Actor(tenant, user, details.get("role").toString(), details.get("name").toString(), details.get("email").toString(), Actor.storedPermissions(details.get("permitted_actions"))), session.get("csrf_token").toString(), hash);
         });
+    }
+
+    public boolean recordActivity(Session session) {
+        Actor actor = session.actor();
+        return db.asTenant(actor.tenantId(), () -> db.update(
+                "update auth_sessions set expires_at=now()+(? * interval '1 minute') where token_hash=? and tenant_id=? and user_id=? and expires_at>now()",
+                inactivity.toMinutes(), session.tokenHash(), actor.tenantId(), actor.userId()) == 1);
     }
 
     private void requireSubscription(UUID tenant) {
@@ -129,7 +132,7 @@ public class AuthService {
         return db.tx(actor, () -> {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("user", Map.of("id", actor.userId(), "name", actor.name(), "email", actor.email(), "role", actor.role(), "permissions", actor.permissions()));
-            result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,inventory_enabled,kds_enabled from tenants where id=?", actor.tenantId()));
+            result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,inventory_enabled,kds_enabled,qr_ordering_enabled from tenants where id=?", actor.tenantId()));
             result.put("branches", accessibleBranches(actor));
             result.put("outlets", accessibleOutlets(actor));
             result.put("csrfToken", csrf);
@@ -191,16 +194,20 @@ public class AuthService {
     }
 
     UUID provision(AuthDtos.Onboard input, Integer maxBranches, Integer maxUsers, LocalDate startsOn, Instant expiresAt, boolean inventoryEnabled, boolean kdsEnabled) {
-        if (!passwordLength(input.password(), 12)) {
+        return provision(input, maxBranches, maxUsers, startsOn, expiresAt, inventoryEnabled, kdsEnabled, false);
+    }
+
+    UUID provision(AuthDtos.Onboard input, Integer maxBranches, Integer maxUsers, LocalDate startsOn, Instant expiresAt, boolean inventoryEnabled, boolean kdsEnabled, boolean qrOrderingEnabled) {
+        if (!passwordLength(input.password(), 8)) {
             throw new ApiException(400, "Check the password and try again.",
-                    Map.of("password", "Use at least 12 characters and no more than 72 UTF-8 bytes. Accented letters and emoji may use several bytes."));
+                    Map.of("password", "Use at least 8 characters and no more than 72 UTF-8 bytes. Accented letters and emoji may use several bytes."));
         }
         UUID tenant = UUID.randomUUID(), owner = UUID.randomUUID(), branch = UUID.randomUUID(), outlet = UUID.randomUUID();
         String passwordHash = passwords.encode(input.password());
         return db.asTenant(tenant, () -> {
-            if (db.update("insert into tenants(id,slug,name,subscription_max_branches,subscription_max_users,subscription_starts_on,subscription_expires_at,inventory_enabled,kds_enabled) values (?,?,?,?,?,?,?,?,?) on conflict (slug) do nothing",
+            if (db.update("insert into tenants(id,slug,name,subscription_max_branches,subscription_max_users,subscription_starts_on,subscription_expires_at,inventory_enabled,kds_enabled,qr_ordering_enabled) values (?,?,?,?,?,?,?,?,?,?) on conflict (slug) do nothing",
                     tenant, input.slug(), input.businessName().strip(), maxBranches, maxUsers, startsOn,
-                    expiresAt == null ? null : Timestamp.from(expiresAt), inventoryEnabled, kdsEnabled) == 0) {
+                    expiresAt == null ? null : Timestamp.from(expiresAt), inventoryEnabled, kdsEnabled, qrOrderingEnabled) == 0) {
                 throw new ApiException(409, "This Property ID is already in use.",
                         Map.of("slug", "Choose a different Property ID."));
             }
@@ -216,6 +223,7 @@ public class AuthService {
         });
     }
 
+    public String refreshCookie(String token) { return sessionCookie(token, inactivity); }
     public String clearCookie() { return sessionCookie("", Duration.ZERO); }
     private String sessionCookie(String value, Duration age) {
         return ResponseCookie.from(COOKIE, value).httpOnly(true).secure(secureCookies)
@@ -223,7 +231,7 @@ public class AuthService {
     }
     public static String normalizeEmail(String value) { return value.strip().toLowerCase(Locale.ROOT); }
     public static void validatePassword(String password) {
-        if (!passwordLength(password, 12)) throw new ApiException(400, "Password must contain at least 12 characters and at most 72 UTF-8 bytes.");
+        if (!passwordLength(password, 8)) throw new ApiException(400, "Password must contain at least 8 characters and at most 72 UTF-8 bytes.");
     }
     static boolean passwordLength(String password, int minimum) {
         return password != null && password.codePointCount(0, password.length()) >= minimum
@@ -248,12 +256,16 @@ public class AuthService {
     static final class LoginThrottle {
         private record Attempt(int count, long until) {}
         private final Map<String, Attempt> entries = new HashMap<>();
+        private long nextCleanupAt;
         synchronized void take(String key, int limit) {
             long now = System.currentTimeMillis();
             Attempt attempt = entries.get(key);
             if (attempt != null && attempt.until <= now) { entries.remove(key); attempt = null; }
             if (attempt == null) {
-                if (entries.size() >= 10000) entries.entrySet().removeIf(entry -> entry.getValue().until <= now);
+                if (entries.size() >= 10000 && now >= nextCleanupAt) {
+                    entries.entrySet().removeIf(entry -> entry.getValue().until <= now);
+                    nextCleanupAt = now + 1000;
+                }
                 if (entries.size() >= 10000) throw new ApiException(429, "Too many sign-in attempts. Try again in 15 minutes.");
                 attempt = new Attempt(0, now + Duration.ofMinutes(15).toMillis());
             }

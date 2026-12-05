@@ -10,7 +10,7 @@ public final class OperationsDtos {
     private OperationsDtos() {}
 
     public record CreateOrder(@NotNull UUID outletId, @NotBlank @Pattern(regexp="DINE_IN|TAKEAWAY|DELIVERY|ROOM_SERVICE") String serviceMode,
-            UUID tableId, @NotNull @Min(1) @Max(100) Integer covers, @Size(max=2000) String notes, @Size(max=120) String customerName, @Size(max=120) String waiterName, UUID stewardId) {}
+            UUID tableId, @NotNull @Min(1) @Max(100) Integer covers, @Size(max=2000) String notes, @Size(max=120) String customerName, @Size(max=120) String waiterName, UUID stewardId, Boolean newTableOrder) {}
     public record AddItem(@NotNull @Min(0) Integer version, @NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity,
             @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers, @Size(max=2000) String notes) {}
     public record EditOrder(@NotNull @Min(0) Integer version, @Size(max=2000) String notes, @Size(max=120) String customerName,

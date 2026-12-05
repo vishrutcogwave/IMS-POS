@@ -18,9 +18,10 @@ type Subscription = {
   is_demo: boolean;
   inventory_enabled: boolean;
   kds_enabled: boolean;
+  qr_ordering_enabled: boolean;
   access_status: string;
 };
-type History = { id: number; operator_email: string; changed_at: string; reason: string; new_value: Pick<Subscription, 'plan' | 'status' | 'inventory_enabled' | 'kds_enabled'> };
+type History = { id: number; operator_email: string; changed_at: string; reason: string; new_value: Pick<Subscription, 'plan' | 'status' | 'inventory_enabled' | 'kds_enabled' | 'qr_ordering_enabled'> };
 
 const indiaTimeZone = 'Asia/Kolkata';
 const indiaDateTime = new Intl.DateTimeFormat('en-GB', {
@@ -105,6 +106,7 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
       endsOn: fields.endsOn ? String(fields.endsOn).trim() : null,
       inventoryEnabled: fields.inventoryEnabled === 'on',
       kdsEnabled: fields.kdsEnabled === 'on',
+      qrOrderingEnabled: fields.qrOrderingEnabled === 'on',
     };
     void run(async () => {
       await platformRequest('/tenants', token, 'POST', payload);
@@ -149,6 +151,7 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
         maxUsers: form.get('maxUsers') ? Number(form.get('maxUsers')) : null,
         inventoryEnabled: form.get('inventoryEnabled') === 'on',
         kdsEnabled: form.get('kdsEnabled') === 'on',
+        qrOrderingEnabled: form.get('qrOrderingEnabled') === 'on',
         expiresAt: expiry && time
           ? expiry === previousExpiry.date && time === previousExpiry.time
             ? restaurant.expires_at
@@ -232,7 +235,7 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
             <Field label="Property ID" hint="Use 3–64 letters, numbers or hyphens. Start and end with a letter or number." error={error instanceof ApiError ? error.fieldErrors.slug : undefined}><input name="slug" required minLength={3} maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9\-]{1,62}[a-zA-Z0-9]" title="Use 3–64 letters, numbers or hyphens, starting and ending with a letter or number." /></Field>
             <Field label="Owner name" error={error instanceof ApiError ? error.fieldErrors.name : undefined}><input name="name" required maxLength={120} /></Field>
             <Field label="Owner email" error={error instanceof ApiError ? error.fieldErrors.email : undefined}><input name="email" type="email" required /></Field>
-            <Field label="Initial owner password" error={error instanceof ApiError ? error.fieldErrors.password : undefined}><input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={72} required /></Field>
+            <Field label="Initial owner password" error={error instanceof ApiError ? error.fieldErrors.password : undefined}><input name="password" type="password" autoComplete="new-password" minLength={8} maxLength={72} required /></Field>
             <Field label="Allowed branches" hint="Includes the main branch." error={error instanceof ApiError ? error.fieldErrors.maxBranches : undefined}>
               <input name="maxBranches" type="number" min={1} max={1000} step={1} required />
             </Field>
@@ -241,6 +244,7 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
             </Field>
             <label className="check-field platform-feature-toggle"><input name="inventoryEnabled" type="checkbox" /> Enable Inventory, Purchases & Consumption</label>
             <label className="check-field platform-feature-toggle"><input name="kdsEnabled" type="checkbox" /> Enable KDS (Kitchen & KOTs and Order Display)</label>
+            <label className="check-field platform-feature-toggle"><input name="qrOrderingEnabled" type="checkbox" /> Enable QR Table Ordering</label>
           </div>
           <div className="form-grid">
             <Field label="Subscription start date (IST)" error={error instanceof ApiError ? error.fieldErrors.startsOn : undefined}>
@@ -262,10 +266,10 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
           </select></Field>
         </div>
         <div className="table-scroll"><table className="data-table">
-          <thead><tr><th>Restaurant</th><th>Plan</th><th>Access</th><th>Inventory module</th><th>KDS module</th><th>Limits</th><th>Subscription dates</th><th>Action</th></tr></thead>
+          <thead><tr><th>Restaurant</th><th>Plan</th><th>Access</th><th>Inventory module</th><th>KDS module</th><th>QR ordering</th><th>Limits</th><th>Subscription dates</th><th>Action</th></tr></thead>
           <tbody>{visible.slice(currentPage * 10, (currentPage + 1) * 10).map(row => <tr key={row.id}>
             <td><strong>{row.name}</strong><small>{row.slug}{row.is_demo ? ' · Sample' : ''}</small></td><td>{row.plan}</td>
-            <td>{row.access_status}</td><td>{row.inventory_enabled ? 'Enabled' : 'Disabled'}</td><td>{row.kds_enabled ? 'Enabled' : 'Disabled'}</td><td>Branches: {row.max_branches ?? 'Unlimited'}<br />Users: {row.max_users ?? 'Unlimited'}</td><td><div>{row.starts_on ? 'Starts ' + row.starts_on : 'No start date'}</div>
+            <td>{row.access_status}</td><td>{row.inventory_enabled ? 'Enabled' : 'Disabled'}</td><td>{row.kds_enabled ? 'Enabled' : 'Disabled'}</td><td>{row.qr_ordering_enabled ? 'Enabled' : 'Disabled'}</td><td>Branches: {row.max_branches ?? 'Unlimited'}<br />Users: {row.max_users ?? 'Unlimited'}</td><td><div>{row.starts_on ? 'Starts ' + row.starts_on : 'No start date'}</div>
               <div>{row.expires_at ? 'Expires ' + indiaDateTime.format(new Date(row.expires_at)) + ' IST' : 'No expiry'}</div></td>
             <td className="platform-row-actions"><Button className="secondary" disabled={busy} onClick={() => show(row)}>Subscription</Button><Button className="subtle" disabled={busy} onClick={() => setDetails(row)}>Details</Button>
               <Button className="subtle" disabled={busy} onClick={() => { setError(undefined); setConfirmation(''); setDeleting(row); }}>Delete</Button></td>
@@ -292,6 +296,7 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
             <Field label="User limit"><input name="maxUsers" type="number" min={1} max={10000} defaultValue={selected.max_users ?? ''} placeholder="Unlimited" /></Field>
             <label className="check-field platform-feature-toggle"><input name="inventoryEnabled" type="checkbox" defaultChecked={selected.inventory_enabled} /> Enable Inventory, Purchases & Consumption</label>
             <label className="check-field platform-feature-toggle"><input name="kdsEnabled" type="checkbox" defaultChecked={selected.kds_enabled} /> Enable KDS (Kitchen & KOTs and Order Display)</label>
+            <label className="check-field platform-feature-toggle"><input name="qrOrderingEnabled" type="checkbox" defaultChecked={selected.qr_ordering_enabled} /> Enable QR Table Ordering</label>
             <Field label="Expiry date (IST)"><input name="expiry" type="date" defaultValue={indiaExpiryFields(selected.expires_at).date} /></Field>
             <Field label="Expiry time (IST)"><input name="time" type="time" defaultValue={indiaExpiryFields(selected.expires_at).time} required /></Field>
           </div>
@@ -301,7 +306,7 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
         <div className="section-divider" />
         <h2>Change history</h2>
         {history.length ? <ul>{history.map(entry => <li key={entry.id}>
-          <strong>{entry.new_value.plan} / {entry.new_value.status} · Inventory {entry.new_value.inventory_enabled ? 'enabled' : 'disabled'} · KDS {entry.new_value.kds_enabled ? 'enabled' : 'disabled'}</strong> {entry.reason}
+          <strong>{entry.new_value.plan} / {entry.new_value.status} · Inventory {entry.new_value.inventory_enabled ? 'enabled' : 'disabled'} · KDS {entry.new_value.kds_enabled ? 'enabled' : 'disabled'} · QR ordering {entry.new_value.qr_ordering_enabled ? 'enabled' : 'disabled'}</strong> {entry.reason}
           <p className="muted">{entry.operator_email} · {new Date(entry.changed_at).toLocaleString('en-IN', { timeZone: indiaTimeZone })} IST</p>
         </li>)}</ul> : <p className="muted">No changes recorded.</p>}
       </section>}

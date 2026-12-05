@@ -15,8 +15,9 @@ public class CatalogController {
     @GetMapping("/settings")
     public Map<String, Object> settings() { return catalog.settings(Actor.current()); }
     @DeleteMapping("/settings/masters/{kind}/{id}")
-    public Map<String, Object> deleteMaster(@PathVariable String kind, @PathVariable UUID id, @RequestParam UUID outletId) {
-        return catalog.deleteMaster(Actor.current(), kind, id, outletId);
+    public Map<String, Object> deleteMaster(@PathVariable String kind, @PathVariable UUID id,
+            @RequestParam(required=false) UUID outletId, @RequestParam(required=false) UUID branchId) {
+        return catalog.deleteMaster(Actor.current(), kind, id, outletId, branchId);
     }
     @DeleteMapping("/settings/branches/{id}")
     public Map<String, Object> deleteBranch(@PathVariable UUID id) { return catalog.deleteBranch(Actor.current(), id); }

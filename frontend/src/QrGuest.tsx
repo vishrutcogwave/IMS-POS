@@ -1,0 +1,209 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Minus, Plus, ReceiptText, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import { money } from './ui';
+
+type Item = {
+  id: string;
+  group_id: string;
+  group_name: string;
+  category_id: string;
+  category_name: string;
+  category_sort_order: number;
+  name: string;
+  description: string;
+  price: number | string;
+  available: boolean;
+  vegetarian: boolean;
+};
+type TableInfo = { table_name: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[] };
+type Cart = Record<string, number>;
+type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number }[] };
+type MenuCategory = { id: string; name: string; sortOrder: number; items: Item[] };
+type MenuGroup = { id: string; name: string; categories: MenuCategory[] };
+
+const call = async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
+  const response = await fetch('/api/qr/public/' + path, {
+    method,
+    credentials: 'include',
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = typeof data.message === 'string' ? data.message : `Request failed (${response.status}).`;
+    const requestId = typeof data.requestId === 'string' ? data.requestId : '';
+    throw new Error(requestId ? `${message} Reference ID: ${requestId}.` : message);
+  }
+  return data as T;
+};
+
+export default function QrGuestPage({ token }: { token: string }) {
+  const [table, setTable] = useState<TableInfo>();
+  const [name, setName] = useState('');
+  const [mobile, setMobile] = useState('');
+  const [signed, setSigned] = useState(false);
+  const [cart, setCart] = useState<Cart>({});
+  const [search, setSearch] = useState('');
+  const [selectedGroupId, setSelectedGroupId] = useState('');
+  const [selectedCategoryId, setSelectedCategoryId] = useState('');
+  const [requests, setRequests] = useState<GuestRequest[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const info = await call<TableInfo>(token);
+      setTable(info);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'This table link is unavailable.');
+    }
+  }, [token]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const refreshRequests = useCallback(async () => {
+    try {
+      setRequests(await call<GuestRequest[]>('requests'));
+    } catch {
+      // The guest has not entered their details yet.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!signed) return;
+    void refreshRequests();
+    const timer = setInterval(() => void refreshRequests(), 5000);
+    return () => clearInterval(timer);
+  }, [signed, refreshRequests]);
+
+  const menuGroups = useMemo<MenuGroup[]>(() => {
+    const query = search.trim().toLocaleLowerCase();
+    const groups = new Map<string, Map<string, MenuCategory>>();
+    for (const item of table?.items || []) {
+      const matches = !query || [item.name, item.description, item.category_name, item.group_name].some(value => value?.toLocaleLowerCase().includes(query));
+      if (!matches) continue;
+      if (!groups.has(item.group_id)) groups.set(item.group_id, new Map());
+      const categories = groups.get(item.group_id)!;
+      if (!categories.has(item.category_id)) categories.set(item.category_id, { id: item.category_id, name: item.category_name, sortOrder: Number(item.category_sort_order || 0), items: [] });
+      categories.get(item.category_id)!.items.push(item);
+    }
+    return [...groups.entries()].map(([groupId, categories]) => {
+      const items = [...categories.values()].map(category => ({
+        ...category,
+        items: category.items.sort((left, right) => left.name.localeCompare(right.name)),
+      })).sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name));
+      return { id: groupId, name: items[0]?.items[0]?.group_name || 'Menu', categories: items };
+    }).sort((left, right) => left.name.localeCompare(right.name));
+  }, [table?.items, search]);
+
+  const visibleGroups = useMemo(() => menuGroups
+    .filter(group => !selectedGroupId || group.id === selectedGroupId)
+    .map(group => ({ ...group, categories: group.categories.filter(category => !selectedCategoryId || category.id === selectedCategoryId) }))
+    .filter(group => group.categories.length > 0), [menuGroups, selectedGroupId, selectedCategoryId]);
+  const visibleDishCount = visibleGroups.reduce((count, group) => count + group.categories.reduce((sum, category) => sum + category.items.length, 0), 0);
+
+  const signIn = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await call(token + '/session', 'POST', { name, mobile });
+      setSigned(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not continue.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const quantity = Object.values(cart).reduce((sum, count) => sum + count, 0);
+  const cartItems = table?.items.filter(item => (cart[item.id] || 0) > 0) || [];
+  const total = table?.items.reduce((sum, item) => sum + (cart[item.id] || 0) * Number(item.price), 0) || 0;
+  const orderAccepted = requests.some(request => request.type === 'ORDER' && ['ACCEPTED', 'COMPLETED'].includes(request.status));
+  const billAlreadyRequested = requests.some(request => request.type === 'BILL' && ['PENDING', 'ACCEPTED', 'COMPLETED'].includes(request.status));
+  useEffect(() => { if (orderAccepted && quantity > 0) setCart({}); }, [orderAccepted, quantity]);
+  const changeQuantity = (itemId: string, delta: number) => setCart(current => ({ ...current, [itemId]: Math.max(0, (current[itemId] || 0) + delta) }));
+  const removeCartItem = (itemId: string) => setCart(current => { const next = { ...current }; delete next[itemId]; return next; });
+
+  const submitOrder = async () => {
+    if (!quantity) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await call<{ id: string }>('requests', 'POST', { type: 'ORDER', items: Object.entries(cart).filter(([, count]) => count > 0).map(([menuItemId, count]) => ({ menuItemId, quantity: count })) });
+      setCart({});
+      setNotice('Order sent to staff for acceptance. The kitchen will receive it after staff accepts and sends the KOT.');
+      await refreshRequests();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not send your order.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requestBill = async () => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await call('requests', 'POST', { type: 'BILL' });
+      setNotice('Bill requested. A staff member will prepare it and bring it to your table.');
+      await refreshRequests();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not request the bill.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!table && !error) return <div className="qr-guest-shell"><p>Opening table menu…</p></div>;
+  return <main className="qr-guest-shell">
+    <header className="qr-guest-header"><div className="qr-restaurant-mark" aria-hidden="true">{(table?.restaurant_name || 'R').slice(0, 1).toLocaleUpperCase()}</div><div className="qr-restaurant-copy"><span className="eyebrow">{table?.restaurant_name || 'RESTAURANT'}</span><h1>{table?.outlet_name || 'Menu'}</h1><p>Freshly prepared, just for you</p></div>{table && <span className="qr-table-pill">Table {table.table_name}</span>}</header>
+    {error && <div className="notice error" role="alert">{error}</div>}
+    {notice && <div className="notice success" role="status">{notice}</div>}
+    {!signed ? <form className="card qr-guest-card" onSubmit={event => void signIn(event)}>
+      <span className="eyebrow">YOUR TABLE, YOUR MENU</span><h2>Welcome</h2><p>Tell us who’s dining. Then explore the menu and send your order to our team.</p>
+      <label className="field"><span>Your name</span><input value={name} onChange={event => setName(event.target.value)} autoComplete="name" required maxLength={120} /></label>
+      <label className="field"><span>Mobile number</span><input value={mobile} onChange={event => setMobile(event.target.value)} inputMode="tel" autoComplete="tel" required minLength={7} maxLength={40} /></label>
+      <button className="button full" disabled={busy}>{busy ? 'Please wait…' : 'Continue to menu'}</button>
+    </form> : <>
+      <section className="qr-guest-card card">
+        <div className="qr-menu-title"><div><span className="eyebrow">MADE WITH CARE</span><h2>Explore the menu</h2><p>{orderAccepted ? 'Your order is accepted. You can now request your bill.' : 'Find a favourite or browse by category.'}</p></div>{orderAccepted && !billAlreadyRequested && <button className="button secondary qr-bill-button" onClick={() => void requestBill()} disabled={busy}><ReceiptText size={16} />Get the bill</button>}</div>
+        <label className="qr-menu-search"><Search size={18} /><input type="search" aria-label="Search menu" value={search} onChange={event => { setSearch(event.target.value); setSelectedGroupId(''); setSelectedCategoryId(''); }} placeholder="Search dishes, categories…" autoComplete="off" />{search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')}><X size={17} /></button>}</label>
+        {menuGroups.length > 0 && <p className="qr-menu-count">Showing {visibleDishCount} {visibleDishCount === 1 ? 'dish' : 'dishes'}</p>}
+        {menuGroups.length > 0 && <nav className="qr-menu-group-nav" aria-label="Menu groups">
+          <button type="button" className={!selectedGroupId ? 'active' : ''} aria-pressed={!selectedGroupId} onClick={() => { setSelectedGroupId(''); setSelectedCategoryId(''); }}>All groups</button>
+          {menuGroups.map(group => <button key={group.id} type="button" className={selectedGroupId === group.id ? 'active' : ''} aria-pressed={selectedGroupId === group.id} onClick={() => { setSelectedGroupId(group.id); setSelectedCategoryId(''); }}>{group.name}</button>)}
+        </nav>}
+        {menuGroups.length > 0 && <nav className="qr-menu-category-nav" aria-label="Menu categories">
+          <button type="button" className={!selectedCategoryId ? 'active' : ''} aria-pressed={!selectedCategoryId} onClick={() => setSelectedCategoryId('')}>All categories</button>
+          {menuGroups.filter(group => !selectedGroupId || group.id === selectedGroupId).flatMap(group => group.categories.map(category => <button key={category.id} type="button" className={selectedCategoryId === category.id ? 'active' : ''} aria-pressed={selectedCategoryId === category.id} onClick={() => setSelectedCategoryId(category.id)}>{category.name}</button>))}
+        </nav>}
+        {visibleGroups.length ? visibleGroups.map(group => <section className="qr-menu-group" id={`qr-menu-group-${group.id}`} key={group.id}>
+          <h3>{group.name}</h3>
+          {group.categories.map(category => <section className="qr-menu-category" id={`qr-menu-category-${category.id}`} key={category.id}>
+            <h4>{category.name}</h4>
+            {category.items.map(item => <article className="qr-menu-item" key={item.id}>
+              <div className="qr-menu-item-info"><div className="qr-diet-tag"><span className={`diet-mark ${item.vegetarian ? 'veg' : 'nonveg'}`} aria-hidden="true"><i /></span><span>{item.vegetarian ? 'Vegetarian' : 'Non-vegetarian'}</span></div><strong>{item.name}</strong>{item.description && <p>{item.description}</p>}
+                <div className="qr-menu-item-bottom"><b>{money(item.price, table?.currency || 'INR')}</b>{!orderAccepted && (item.available ? (cart[item.id] ? <div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(item.id, -1)}><Minus size={16} /></button><span aria-live="polite">{cart[item.id]}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, 1)}><Plus size={16} /></button></div> : <button type="button" className="qr-add-button" onClick={() => changeQuantity(item.id, 1)}><Plus size={16} />Add</button>) : <span className="qr-unavailable">Currently unavailable</span>)}</div>
+              </div>
+            </article>)}
+          </section>)}
+        </section>) : menuGroups.length ? <p className="qr-menu-no-results">No dishes are available in this section.</p> : table?.items.length ? <p className="qr-menu-no-results">No menu items match “{search}”. Try another name or category.</p> : <p>No menu items are available at this table yet.</p>}
+      </section>
+      {!orderAccepted && quantity > 0 && <section className="card qr-cart" aria-label="Your cart">
+        <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><ShoppingBag size={17} />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>Review before sending</span></div>
+        <div className="qr-cart-lines">{cartItems.map(item => <article className="qr-cart-item" key={item.id}>
+          <div className="qr-cart-item-copy"><strong>{item.name}</strong><span>{money(item.price, table?.currency || 'INR')} each</span></div>
+          <div className="qr-cart-item-actions"><div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(item.id, -1)}><Minus size={15} /></button><span>{cart[item.id]}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, 1)}><Plus size={15} /></button></div>
+            <strong>{money(Number(item.price) * (cart[item.id] || 0), table?.currency || 'INR')}</strong><button type="button" className="qr-remove-item" aria-label={`Remove ${item.name} from cart`} title={`Remove ${item.name}`} onClick={() => removeCartItem(item.id)}><Trash2 size={17} /></button></div>
+        </article>)}</div>
+        <div className="qr-cart-footer"><div><span>Subtotal</span><strong>{money(total, table?.currency || 'INR')}</strong></div><button className="button" onClick={() => void submitOrder()} disabled={busy}>{busy ? 'Sending your order…' : 'Send order to staff'}<span aria-hidden="true">→</span></button></div>
+      </section>}
+      <section className="card qr-guest-card"><div className="section-heading"><div><h2>Your requests</h2><p>Status updates automatically.</p></div></div>{requests.length ? requests.map(request => <article className="qr-request-status" key={request.id}><strong>{request.type === 'ORDER' ? 'Order' : 'Bill'} · {request.status}</strong>{request.items?.length > 0 && <span>{request.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</span>}{request.reason && <span>{request.reason}</span>}</article>) : <p>No requests submitted yet.</p>}</section>
+    </>}
+    <footer>Ordering requests go to restaurant staff. Payment is handled by staff at your table.</footer>
+  </main>;
+}

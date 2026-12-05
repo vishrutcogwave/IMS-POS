@@ -19,7 +19,7 @@ public final class CatalogDtos {
             @NotBlank @Size(max=80) String timezone) {}
     public record CreateUser(@NotBlank @Size(max=120) String name,
             @NotBlank @Email @Size(max=254) String email,
-            @NotBlank @Size(min=12,max=72) String password,
+            @NotBlank @Size(min=8,max=72) String password,
             @NotNull @Pattern(regexp="OWNER|MANAGER|CASHIER|WAITER|KITCHEN|ACCOUNTANT") String role,
             @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @Size(min=1,max=18) List<@NotBlank String> permissions) {}
     public record UpdateUser(@NotBlank @Size(max=120) String name,

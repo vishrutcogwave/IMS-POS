@@ -117,10 +117,14 @@ DB_MIGRATION_USERNAME=<migration-owner>
 DB_MIGRATION_PASSWORD=<migration-secret>
 APP_ORIGIN=https://<your-pos-host>
 APP_COOKIE_SECURE=true
+APP_SESSION_IDLE_MINUTES=720
 APP_SEED_DEMO=false
 APP_DOCS_ENABLED=false
 APP_ONBOARDING_KEY=<strong-controlled-onboarding-secret>
+APP_QR_LINK_ENCRYPTION_KEY=<stable-secret-at-least-32-characters>
 ```
+
+Keep `APP_QR_LINK_ENCRYPTION_KEY` private and unchanged after deployment. It encrypts active table QR links so staff can retrieve and print the same QR again. Changing or losing it prevents those links from being reprinted; existing public scans continue to use the separately stored token hashes.
 
 Use your platform's secret manager; `.env.example` contains placeholders only. Validate the PostgreSQL server certificate and hostname; do not use `sslmode=disable` for a remote database. Restrict network access to backend/migration hosts. Back up before applying migrations and test restoring backups. Flyway migrations apply at startup using the dedicated migration connection; coordinate startup/migration authorization for each production release.
 

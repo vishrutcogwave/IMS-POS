@@ -413,6 +413,41 @@ input:disabled, select:disabled { background: var(--linen); color: #756456; }
   .table-grid { gap: 9px; }
   .floor-table { min-width: 0; padding-inline: 9px; }
 }
+
+/* Keep form labels and controls aligned, then stack before phone columns get cramped. */
+.form-grid { align-items: start; row-gap: 16px; }
+.form-grid > .field { margin-bottom: 0; }
+
+@media (max-width: 520px) {
+  .form-grid, .cash-panel { grid-template-columns: minmax(0, 1fr); }
+  .modal-backdrop { padding: 12px; }
+  .modal { max-height: calc(100dvh - 24px); padding: 20px; }
+  .modal-heading { gap: 10px; margin-bottom: 18px; }
+  .modal-actions { align-items: stretch; }
+  .modal-actions > span:first-child { flex: 1 1 100%; max-width: none; margin-right: 0; }
+  .modal-actions > .button { flex: 1 1 calc(50% - 4px); white-space: normal; }
+}
+
+@media (max-width: 680px) {
+  .payment-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px;
+    align-items: start;
+  }
+  .payment-row > .field:nth-child(3) { grid-column: 1 / 3; grid-row: 2; }
+  .payment-row > .icon-button {
+    grid-column: 3;
+    grid-row: 1;
+    width: 36px;
+    min-width: 36px;
+    justify-self: center;
+  }
+}
+
+@media (max-width: 360px) {
+  .page, .pos-page { padding-inline: 12px; }
+  .modal { padding: 16px; }
+  .modal-actions > .button { flex-basis: 100%; }
+}
 .kot-send-options { margin: 0 0 12px; }
 .kot-send-options legend, .kot-send-options > strong { font-weight: 650; }
 .kot-send-options label:not(.field) { display: inline-flex; min-height: 40px; gap: 6px; align-items: center; margin-right: 12px; }

@@ -50,12 +50,55 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
   const a = await login(testStore.slug, testStore.email, password);
   const b = await login('coastal', 'owner@coastal.test');
   let outlet, secondOutlet, categoryA, categoryB, itemA, itemB, kitchen, drinks, receipt, secondReceipt, table, order, cashier, printUser;
+  await t.test('KDS feature stays disabled by default and can be enabled for the test tenant', async () => {
+    const defaultOutletId = a.data.outlets[0].id;
+    assert.equal((await request(a, `/kots?outletId=${defaultOutletId}`)).status, 403,
+      'new restaurants must not receive KDS unless the platform enables it');
+    const featureDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+    await featureDb.connect();
+    try {
+      await featureDb.query('update tenants set kds_enabled=true where id=$1', [a.data.tenant.id]);
+    } finally { await featureDb.end(); }
+    assert.equal((await request(a, `/kots?outletId=${defaultOutletId}`)).status, 200,
+      'KDS endpoints should become available after enabling the restaurant feature');
+  });
   await t.test('sessions require authentication, CSRF and correct origin', async () => {
     assert.equal((await request(null, '/auth/me')).status, 401);
     denied(await request(a, '/auth/profile', { name: 'Must not change' }, 'PATCH', { 'X-CSRF-Token': '' }), [403]);
     denied(await request(a, '/auth/profile', { name: 'Must not change' }, 'PATCH', { Origin: 'https://untrusted.invalid' }), [403]);
     assert.notEqual(a.data.tenant.id, b.data.tenant.id);
     assert.ok(a.data.outlets.every(x => !b.data.outlets.some(y => y.id === x.id)));
+  });
+  await t.test('staff sessions roll forward with activity and expire after 12 idle hours', async () => {
+    const rolling = await login(testStore.slug, testStore.email, password);
+    const rawToken = rolling.cookie.match(/hearth_session=([^;]+)/)?.[1];
+    assert.ok(rawToken);
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const db = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+    await db.connect();
+    try {
+      await db.query('begin');
+      await db.query("select set_config('app.tenant_id',$1,true)", [a.data.tenant.id]);
+      await db.query("update auth_sessions set created_at=now()-interval '13 hours', expires_at=now()+interval '1 minute' where tenant_id=$1 and token_hash=$2", [a.data.tenant.id, tokenHash]);
+      await db.query('commit');
+    } finally { await db.end(); }
+    const backgroundRequest = await request(rolling, '/auth/me');
+    assert.equal(backgroundRequest.status, 200, 'a session older than 12 hours remains valid until its idle expiry');
+    assert.equal(backgroundRequest.headers.get('set-cookie'), null, 'background API requests do not refresh the browser cookie');
+    const active = await request(rolling, '/auth/me', undefined, undefined, { 'X-User-Activity': 'true' });
+    assert.equal(active.status, 200, 'a session older than 12 hours must remain valid while the user is active');
+    assert.match(active.headers.get('set-cookie') || '', /Max-Age=43200/i, 'user activity refreshes the 12-hour browser cookie');
+    const verify = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+    await verify.connect();
+    try {
+      await verify.query('begin');
+      await verify.query("select set_config('app.tenant_id',$1,true)", [a.data.tenant.id]);
+      const renewed = await verify.query("select expires_at>now()+interval '11 hours 59 minutes' as active_window from auth_sessions where tenant_id=$1 and token_hash=$2", [a.data.tenant.id, tokenHash]);
+      assert.equal(renewed.rows[0]?.active_window, true, 'server-side expiry rolls forward after valid activity');
+      await verify.query("update auth_sessions set expires_at=now()-interval '1 second' where tenant_id=$1 and token_hash=$2", [a.data.tenant.id, tokenHash]);
+      await verify.query('commit');
+    } finally { await verify.end(); }
+    assert.equal((await request(rolling, '/auth/me')).status, 401, 'a session expires after 12 hours without activity');
   });
   await t.test('controlled onboarding, profile and password rotation revoke old sessions', async () => {
     const body = { businessName: `Onboarding ${suffix}`, slug: `verify-${suffix}`, name: 'New owner', email: `owner-${suffix}@example.test`, password };
@@ -310,8 +353,10 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     denied(await request(a, target + '/correct-payment', correction, 'POST', printPc), [409]);
     const refund = { version: corrected.version, reason: 'Guest requested refund', refundReference: 'QA-REFUND-REF', reopen: true };
     const reversed = await ok(a, target + '/reverse', refund);
-    assert.equal(reversed.status, 'CANCELLED');
-    assert.equal(reversed.payments[0].method, 'UPI');
+    // A paid bill reversed with reopen=true keeps its bill identity in EDITING
+    // so the order can be corrected and billed again under the same number.
+    assert.equal(reversed.status, 'EDITING');
+    assert.deepEqual(reversed.payments, [], 'reversed payments are excluded from active bill payments');
     assert.equal(reversed.reversal.refund_reference, refund.refundReference);
     const beforeDelete = await ok(a, '/catalog?outletId=' + secondOutlet.id);
     const removedPrinter = beforeDelete.printers.find(printer => printer.device_key === choices[0].alias);
@@ -405,10 +450,15 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.ok(printJobs.some(job => job.reference_id === nc.kots[0].id && job.payload.ncDepartment === 'Staff meals'));
   });
   await t.test('table session uniqueness and exact immutable item variants', async () => {
-    const steward = await ok(a, '/settings/stewards', { outletId: outlet.id, name: 'QA Waiter', active: true });
-    const inactive = await ok(a, '/settings/stewards', { outletId: outlet.id, name: 'Inactive QA Steward', active: false });
-    const other = await ok(a, '/settings/stewards', { outletId: secondOutlet.id, name: 'Other Outlet Steward', active: true });
-    denied(await request(b, '/settings/stewards', { outletId: outlet.id, name: 'Cross-tenant steward', active: true }));
+    const branchId = outlet.branch_id;
+    const steward = await ok(a, '/settings/stewards', { branchId, name: 'QA Waiter', active: true });
+    const inactive = await ok(a, '/settings/stewards', { branchId, name: 'Inactive QA Steward', active: false });
+    const sameBranchSteward = await ok(a, '/settings/stewards', { branchId, name: 'Shared Branch Steward', active: true });
+    const foreignBranch = await ok(a, '/settings/branches', { name: 'Foreign steward branch ' + suffix, address: '' });
+    await ok(a, '/settings/outlets', { branchId: foreignBranch.id, name: 'Foreign steward outlet ' + suffix,
+      serviceModes: ['DINE_IN'], paymentMethods: ['CASH'], currency: 'INR', timezone: 'Asia/Kolkata' });
+    const other = await ok(a, '/settings/stewards', { branchId: foreignBranch.id, name: 'Other Branch Steward', active: true });
+    denied(await request(b, '/settings/stewards', { branchId, name: 'Cross-tenant steward', active: true }));
     const draftTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Waiter-only ' + suffix, section: 'Dining', seats: 2 });
     const draftRequest = { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: draftTable.id, covers: 2, notes: '', customerName: '', stewardId: steward.id };
     let draft = await ok(a, '/orders', draftRequest);
@@ -427,7 +477,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     denied(await request(a, '/orders', { ...orderInput, stewardId: other.id }), [422]);
     assert.ok((await ok(a, '/catalog?outletId=' + outlet.id)).stewards.some(row => row.id === steward.id && row.active));
     order = await ok(a, '/orders', { ...orderInput, stewardId: steward.id });
-    await ok(a, '/settings/stewards/' + steward.id, { outletId: outlet.id, name: 'Renamed QA Steward', active: false }, 'PUT');
+    await ok(a, '/settings/stewards/' + steward.id, { branchId, name: 'Renamed QA Steward', active: false }, 'PUT');
     assert.equal((await ok(a, '/orders/' + order.id)).waiter_name, 'QA Waiter');
     assert.match(order.order_number, /^ORD-/);
     assert.equal(order.waiter_name, 'QA Waiter');
@@ -439,6 +489,10 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(order.status, 'OPEN');
     assert.equal((await ok(a, '/catalog?outletId=' + outlet.id)).tables.find(row => row.id === table.id).active_order_id, order.id);
     denied(await request(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: table.id, covers: 2, notes: '', customerName: '' }), [409]);
+    const sharedWaiterOrder = await ok(a, '/orders', { outletId: secondOutlet.id, serviceMode: 'DINE_IN',
+      tableId: (await ok(a, '/settings/tables', { outletId: secondOutlet.id, name: 'Shared waiter ' + suffix, section: 'Dining', seats: 2 })).id,
+      covers: 1, notes: '', customerName: '', stewardId: sameBranchSteward.id });
+    assert.equal(sharedWaiterOrder.waiter_name, 'Shared Branch Steward');
     const oldVersion = order.version;
     const itemLine = order.items.find(line => line.menu_item_id === itemA.id);
     order = await ok(a, `/orders/${order.id}/items/${itemLine.id}`, {

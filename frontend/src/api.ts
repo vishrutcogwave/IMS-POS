@@ -10,6 +10,13 @@ export class ApiError extends Error {
 }
 let csrfToken = '';
 let expired: (() => void) | undefined;
+let lastUserActivityAt = Date.now();
+if (typeof window !== 'undefined') {
+  const markUserActivity = () => { lastUserActivityAt = Date.now(); };
+  for (const event of ['pointerdown', 'keydown', 'touchstart', 'input', 'scroll']) {
+    window.addEventListener(event, markUserActivity, { capture: true, passive: true });
+  }
+}
 // Memory only. An identical mutation retains its key until a definitive response.
 const pendingKeys = new Map<string, string>();
 export function configureSession(token: string, onExpired?: () => void) { csrfToken = token; expired = onExpired; }
@@ -27,6 +34,7 @@ async function request<T>(path: string, method = 'GET', body?: unknown, extraHea
   const headers: Record<string, string> = { Accept: download ? 'text/csv' : 'application/json', ...extraHeaders };
 
   if (localPc) headers['X-Local-Print-PC'] = localPc;
+  if (Date.now() - lastUserActivityAt < 60_000) headers['X-User-Activity'] = 'true';
   if (write) headers['Content-Type'] = 'application/json';
   if (write) {
     if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
@@ -66,13 +74,13 @@ export const api = {
   password: (currentPassword: string, newPassword: string) => request<unknown>('/auth/password', 'POST', { currentPassword, newPassword }),
   catalog: (outletId: ID) => request<Catalog>(`/catalog${query({ outletId })}`),
   settings: () => request<Settings>('/settings'),
-  saveNamedMaster: (kind: 'stewards' | 'nc-departments', body: { outletId: ID; name: string; active: boolean }, id?: ID) =>
+  saveNamedMaster: (kind: 'stewards' | 'nc-departments', body: { outletId?: ID; branchId?: ID; name: string; active: boolean }, id?: ID) =>
     request<Steward>('/settings/' + kind + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body),
   business: (body: { name: string; receiptAddress: string; taxNumber: string; phone: string; receiptFooter: string }) => request<Tenant>('/settings/business', 'PATCH', body),
   saveMenuMaster: (kind: 'units' | 'taxes', body: { outletId: ID; name: string; rate?: number }, id?: ID) =>
     request<{ id: ID }>('/settings/menu-masters/' + kind + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body),
-  deleteMaster: (kind: string, id: ID, outletId: ID) =>
-    request<{ ok: boolean }>(`/settings/masters/${kind}/${id}${query({ outletId })}`, 'DELETE'),
+  deleteMaster: (kind: string, id: ID, outletId?: ID, branchId?: ID) =>
+    request<{ ok: boolean }>(`/settings/masters/${kind}/${id}${query({ outletId, branchId })}`, 'DELETE'),
   previewMenuImport: (outletId: ID, rows: MenuImportRow[]) =>
     request<MenuImportPreview>('/settings/items/import/preview', 'POST', { outletId, rows }),
   confirmMenuImport: (outletId: ID, rows: MenuImportRow[]) =>
@@ -90,6 +98,12 @@ export const api = {
     request<DayEndEmailSetting>(`/settings/branches/${branchId}/day-end-email`, 'PUT', { recipients, scheduled, sendTime }),
   sendDayEndEmail: (branchId: ID, startAt: string, endAt: string) =>
     request<{ status: 'SENT'; startAt: string; endAt: string; branchId: ID; branchName: string; recipients: string[] }>(`/reports/day-end/branches/${branchId}/send`, 'POST', { startAt, endAt }),
+  qrCodes: (outletId: ID) => request<any[]>(`/qr/codes${query({ outletId })}`),
+  qrCodeLink: (id: ID) => request<{ url: string }>(`/qr/codes/${id}/link`),
+  createQrCode: (outletId: ID, tableId: ID) => request<{ id: ID; tableId: ID; url: string }>('/qr/codes','POST',{ outletId,tableId }),
+  disableQrCode: (id: ID) => request<{ ok: boolean }>(`/qr/codes/${id}`,'DELETE'),
+  qrRequests: (outletId: ID) => request<any[]>(`/qr/requests${query({ outletId })}`),
+  handleQrRequest: (id: ID, action: 'ACCEPT'|'REJECT'|'COMPLETE', stewardId?: ID, reason?: string) => request<any>(`/qr/requests/${id}`,'POST',{action,stewardId,reason}),
   routes: (outletId: ID, routes: { categoryId: ID; printerId: ID }[]) => request<{ ok: boolean }>('/settings/routes', 'PUT', { outletId, routes }),
   orders: (outletId: ID) => request<Order[]>(`/orders${query({ outletId, status: 'active' })}`),
   order: (id: ID) => request<Order>(`/orders/${id}`),

@@ -16,8 +16,8 @@ public final class AuthDtos {
             @NotBlank @Pattern(regexp="[a-z0-9][a-z0-9-]{1,62}[a-z0-9]", message="Use 3–64 lowercase letters, numbers or hyphens. Start and end with a letter or number.") String slug,
             @NotBlank @Size(max=120) String name,
             @NotBlank @Email @Size(max=254) String email,
-            @NotBlank(message="Enter a password.") @Size(min=12,max=72,message="Use 12–72 characters.") String password) {}
+            @NotBlank(message="Enter a password.") @Size(min=8,max=72,message="Use 8–72 characters.") String password) {}
     public record Profile(@NotBlank @Size(max=120) String name) {}
     public record Password(@NotBlank @Size(max=72) String currentPassword,
-            @NotBlank @Size(min=12,max=72) String newPassword) {}
+            @NotBlank @Size(min=8,max=72) String newPassword) {}
 }

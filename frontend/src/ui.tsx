@@ -4,7 +4,7 @@ import { AlertCircle, ArrowLeft, Check, ChevronRight, CircleCheck, LoaderCircle,
 import { ApiError } from './api';
 import type { Amount, DateRange, OrderItem, Outlet, Permission, Session } from './types';
 
-export type Page = 'dashboard' | 'floor' | 'pos' | 'utility' | 'bills' | 'kitchen' | 'order-display' | 'reports' | 'settings' | 'printing' | 'inventory' | 'inventory-reports' | 'profile';
+export type Page = 'dashboard' | 'floor' | 'pos' | 'utility' | 'bills' | 'kitchen' | 'order-display' | 'reports' | 'settings' | 'printing' | 'inventory' | 'inventory-reports' | 'qr-requests' | 'profile';
 export interface Navigation { page: Page; orderId?: string; tableId?: string; billId?: string }
 export interface Workspace { session: Session; outletId: string; outlet?: Outlet; branchId: string; branchName: string; allBranches: boolean; can: (permission: Permission) => boolean; selectOutlet: (id: string) => void; navigate: (to: Navigation) => void; refreshSession: () => Promise<void>; signedOut: (message?: string) => void }
 export const WorkspaceContext = createContext<Workspace | null>(null);
@@ -71,6 +71,23 @@ export function LoadError({ error, retry }: { error: Error; retry: () => void })
 export function Empty({ title, text, action }: { title: string; text: string; action?: ReactNode }) { return <div className="empty"><span className="empty-icon"><UtensilsCrossed size={28} strokeWidth={1.4} /></span><h3>{title}</h3><p>{text}</p>{action}</div>; }
 export function Badge({ status, children }: { status?: string; children?: ReactNode }) { return <span className={`badge ${(status || '').toLowerCase().replaceAll('_', '-')}`}>{children || label(status || '')}</span>; }
 export function Button({ children, busy, className = '', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean }) { return <button {...props} className={`button ${className}`} disabled={props.disabled || busy}>{busy && <LoaderCircle size={16} className="spin" />}{children}</button>; }
+export function PaginatedRows<T>({ rows, columns, renderRow, pageSize = 10 }: {
+  rows: T[]; columns: number; renderRow: (row: T, index: number) => ReactNode; pageSize?: number;
+}) {
+  const [page, setPage] = useState(0);
+  const pageCount = Math.max(1, Math.ceil(rows.length / pageSize));
+  const currentPage = Math.min(page, pageCount - 1);
+  const start = currentPage * pageSize;
+  return <>
+    {rows.slice(start, start + pageSize).map((row, index) => renderRow(row, start + index))}
+    {rows.length > pageSize && <tr className="pagination-table-row"><td colSpan={columns}><div className="pagination-table-controls">
+      <span>Showing {start + 1}–{Math.min(start + pageSize, rows.length)} of {rows.length}</span>
+      <div><Button className="subtle" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button>
+        <span>Page {currentPage + 1} of {pageCount}</span>
+        <Button className="subtle" disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Next</Button></div>
+    </div></td></tr>}
+  </>;
+}
 const fieldNames: Record<string, string> = {
   slug: 'Property ID', tenantSlug: 'Property ID', businessName: 'Restaurant name',
   email: 'Email address', startsOn: 'Start date', expiresAt: 'Expiry date', maxBranches: 'Branch limit',

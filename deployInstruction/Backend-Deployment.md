@@ -102,6 +102,7 @@ APP_ORIGIN='https://pos.hiremathwebstudio.in'
 POS_HTTP_PORT=8181
 APP_PLATFORM_ADMIN_EMAIL='<your-administrator-email>'
 APP_PLATFORM_ADMIN_PASSWORD='<unique-generated-password>'
+APP_QR_LINK_ENCRYPTION_KEY='<stable-secret-at-least-32-characters>'
 ```
 
 If the URL uses `sslrootcert`, mount the actual CA bundle into the backend at the same container path. The following optional Compose override can be saved as `/etc/ims-pos/compose.tls.yaml`. Make the mounted CA readable by the backend container user, UID `10001`.
@@ -113,7 +114,7 @@ services:
       - /etc/ims-pos/postgres-ca.pem:/run/ims-pos/postgres-ca.pem:ro
 ```
 
-Use `-f /etc/ims-pos/compose.tls.yaml` after `-f compose.production.yaml` in the Compose commands in both guides when using this override. The production Compose file already enables secure cookies and disables demo seeding and public API docs. Leave `APP_ONBOARDING_KEY` unset when provisioning restaurants from Platform Administration.
+Use `-f /etc/ims-pos/compose.tls.yaml` after `-f compose.production.yaml` in the Compose commands in both guides when using this override. The production Compose file already enables secure cookies and disables demo seeding and public API docs. Leave `APP_ONBOARDING_KEY` unset when provisioning restaurants from Platform Administration. Keep `APP_QR_LINK_ENCRYPTION_KEY` stable and backed up; it allows staff to retrieve and print existing active table QR links.
 
 ## 3. Manually run the migrations before starting POS
 
@@ -137,7 +138,7 @@ ORDER BY installed_rank;
 SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;
 ```
 
-The first query should show `ims_pos` and `ims_pos_migrator`. On this release expect migrations 1 through 16 to be successful. The last query lists the actual tables, including `tenants`, `users`, `orders`, `bills`, and `print_jobs`. Resolve any failed migration before starting POS.
+The first query should show `ims_pos` and `ims_pos_migrator`. All migrations included in the checked-out release must be successful. This repository currently includes migrations through version 41; verify that version 41 is present and successful, and check the highest `V<number>__*.sql` file in the release if it has changed. The last query lists the actual tables, including `tenants`, `users`, `orders`, `bills`, and `print_jobs`. Resolve any failed migration before starting POS.
 
 ## 4. Start and check the backend
 

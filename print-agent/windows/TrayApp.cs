@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
 
 namespace RestaurantPos.PrintBridge;
 
@@ -6,6 +8,7 @@ public sealed class TrayApp : ApplicationContext
 {
     private readonly BridgeHost _host;
     private readonly NotifyIcon _notifyIcon;
+    private readonly Icon _trayIcon;
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _statusItem;
     private readonly ToolStripMenuItem _printerItem;
@@ -29,6 +32,7 @@ public sealed class TrayApp : ApplicationContext
         var originsItem = new ToolStripMenuItem("Edit allowed websites");
         var reloadItem = new ToolStripMenuItem("Reload settings");
         var logItem = new ToolStripMenuItem("Open log folder");
+        var uninstallItem = new ToolStripMenuItem("Uninstall POS Print Bridge...");
         var exitItem = new ToolStripMenuItem("Exit");
 
         showKeyItem.Click += (_, _) => ShowKeyForm();
@@ -52,6 +56,7 @@ public sealed class TrayApp : ApplicationContext
             ShowBalloon("Settings reloaded.");
         };
         logItem.Click += (_, _) => OpenFolder(BridgeConfig.DataFolder);
+        uninstallItem.Click += (_, _) => UninstallBridge();
         exitItem.Click += (_, _) => ExitBridge();
 
         _menu.Items.Add(_statusItem);
@@ -65,14 +70,16 @@ public sealed class TrayApp : ApplicationContext
         _menu.Items.Add(_autostartItem);
         _menu.Items.Add(originsItem);
         _menu.Items.Add(reloadItem);
+        _menu.Items.Add(uninstallItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(logItem);
         _menu.Items.Add(exitItem);
         _menu.Opening += (_, _) => RefreshMenu();
 
+        _trayIcon = LoadTrayIcon();
         _notifyIcon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = _trayIcon,
             Text = "POS Print Bridge",
             Visible = true,
             ContextMenuStrip = _menu,
@@ -93,6 +100,7 @@ public sealed class TrayApp : ApplicationContext
         {
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
+            _trayIcon.Dispose();
             _menu.Dispose();
             _keyForm?.Dispose();
         }
@@ -217,4 +225,51 @@ public sealed class TrayApp : ApplicationContext
         }
         ExitThread();
     }
+
+    private void UninstallBridge()
+    {
+        if (MessageBox.Show("Remove POS Print Bridge from this PC? Its saved bridge key and logs will be kept.",
+                "Uninstall POS Print Bridge", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        var uninstaller = Path.Combine(AppContext.BaseDirectory, "Uninstall.cmd");
+        if (!File.Exists(uninstaller))
+        {
+            MessageBox.Show("The uninstall helper is missing. Reinstall the latest POS Print Bridge package, then try again.",
+                "Uninstall POS Print Bridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = uninstaller, UseShellExecute = true });
+            ExitBridge();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Could not start the uninstaller: {ex.Message}", "Uninstall POS Print Bridge",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static Icon LoadTrayIcon()
+    {
+        try
+        {
+            var image = Path.Combine(AppContext.BaseDirectory, "PosPrintBridge.png");
+            if (File.Exists(image))
+            {
+                using var bitmap = new Bitmap(image);
+                var handle = bitmap.GetHicon();
+                try
+                {
+                    var temporary = Icon.FromHandle(handle);
+                    return (Icon)temporary.Clone();
+                }
+                finally { DestroyIcon(handle); }
+            }
+        }
+        catch (Exception ex) { Log.Write($"Could not load the POS tray icon: {ex.Message}"); }
+        return (Icon)SystemIcons.Application.Clone();
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr handle);
 }

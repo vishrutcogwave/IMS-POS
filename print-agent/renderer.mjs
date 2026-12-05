@@ -72,6 +72,7 @@ function renderBill(job, width) {
   if (p.waiterName) pushWrap('Steward: ' + p.waiterName);
   if (p.covers) pushWrap('Pax: ' + p.covers);
   if (p.customerName) pushWrap('Customer: ' + p.customerName);
+  if (p.customerPhone) pushWrap('Mobile: ' + p.customerPhone);
   if (p.originalReference) pushWrap('Original: ' + p.originalReference);
   if (p.reason || p.reprintReason) pushWrap('Reason: ' + (p.reason || p.reprintReason));
   rows.push(rule);
@@ -121,7 +122,6 @@ function renderBill(job, width) {
     const delta = Number(adjustment.delta || 0);
     if (delta) pair(delta > 0 ? 'Additional collection' : 'Refund', currency + ' ' + fixed(Math.abs(delta)));
   }
-  if (Number(p.cashTendered || 0) > 0) pair('Cash tendered', currency + ' ' + fixed(p.cashTendered));
   if (Number(p.change || 0) > 0) pair('Change', currency + ' ' + fixed(p.change));
   rows.push(rule, 'Amount in words');
   pushWrap(rupeeWords(p.total));

@@ -29,7 +29,7 @@ public class CatalogService {
     }
 
     public Map<String, Object> catalog(Actor actor, UUID outletId) {
-        if (!actor.can("ORDER") && !actor.can("BILL") && !actor.can("KITCHEN") && !actor.can("PRINT")) {
+        if (!actor.can("ORDER") && !actor.can("BILL") && !actor.can("KITCHEN") && !actor.can("PRINT") && !actor.can("QR_REQUESTS")) {
             throw new ApiException(403, "You do not have permission to view this catalog.");
         }
         return db.tx(actor, () -> catalogInside(actor, outletId));
@@ -38,14 +38,20 @@ public class CatalogService {
         db.outlet(actor, outletId);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ncDepartments", db.list("select id,outlet_id,name,active from nc_departments where tenant_id=? and outlet_id=? order by name,id", actor.tenantId(), outletId));
-        result.put("stewards", db.list("select id,outlet_id,name,active from stewards where tenant_id=? and outlet_id=? order by name,id", actor.tenantId(), outletId));
+        result.put("stewards", db.list("select s.id,s.branch_id,s.name,s.active from stewards s join outlets o on o.tenant_id=s.tenant_id and o.branch_id=s.branch_id where s.tenant_id=? and o.id=? order by s.name,s.id", actor.tenantId(), outletId));
         result.put("outlet", db.one("select o.*,b.name as branch_name from outlets o join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id where o.tenant_id=? and o.id=?", actor.tenantId(), outletId));
         result.put("groups", db.list("select id,outlet_id,name from menu_groups where tenant_id=? and outlet_id=? order by name,id", actor.tenantId(), outletId));
         result.put("categories", db.list("select * from categories where tenant_id=? and outlet_id=? order by sort_order,name", actor.tenantId(), outletId));
         result.put("items", db.list("select * from menu_items where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         result.put("units", db.list("select id,outlet_id,name from menu_units where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         result.put("taxes", db.list("select id,outlet_id,name,rate from menu_taxes where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
-        result.put("tables", db.list("select t.*,o.id as active_order_id,o.status as order_status from restaurant_tables t left join orders o on o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING') where t.tenant_id=? and t.outlet_id=? order by t.name", actor.tenantId(), outletId));
+        result.put("tables", db.list("""
+                select t.*,
+                  (select o.id from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING') order by o.created_at desc,o.id desc limit 1) as active_order_id,
+                  (select o.status from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING') order by o.created_at desc,o.id desc limit 1) as order_status,
+                  (select count(*) from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING')) as active_order_count
+                from restaurant_tables t where t.tenant_id=? and t.outlet_id=? order by t.name
+                """, actor.tenantId(), outletId));
         result.put("printers", db.list("select * from printers where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         result.put("routes", db.list("select r.*,c.name as category_name,p.name as printer_name from category_routes r join categories c on c.tenant_id=r.tenant_id and c.outlet_id=r.outlet_id and c.id=r.category_id join printers p on p.tenant_id=r.tenant_id and p.outlet_id=r.outlet_id and p.id=r.printer_id where r.tenant_id=? and r.outlet_id=? order by c.sort_order,c.name", actor.tenantId(), outletId));
         return result;
@@ -72,10 +78,11 @@ public class CatalogService {
                 rolePermissions.put(role, Actor.rolePermissions(role));
             }
             result.put("rolePermissions", rolePermissions);
-            for (String kind : List.of("groups", "categories", "items", "tables", "printers", "routes", "units", "taxes", "stewards", "ncDepartments")) result.put(kind, new ArrayList<Map<String, Object>>());
+            for (String kind : List.of("groups", "categories", "items", "tables", "printers", "routes", "units", "taxes", "ncDepartments")) result.put(kind, new ArrayList<Map<String, Object>>());
+            result.put("stewards", db.list("select s.id,s.branch_id,s.name,s.active from stewards s where s.tenant_id=? and exists (select 1 from outlets o where o.tenant_id=s.tenant_id and o.branch_id=s.branch_id) and (?='OWNER' or not exists (select 1 from outlets o where o.tenant_id=s.tenant_id and o.branch_id=s.branch_id and not exists (select 1 from user_outlets u where u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=?))) order by s.branch_id,s.name,s.id", actor.tenantId(), actor.role(), actor.userId()));
             for (Map<String, Object> outlet : outlets) {
                 Map<String, Object> catalog = catalogInside(actor, UUID.fromString(outlet.get("id").toString()));
-                for (String kind : List.of("groups", "categories", "items", "tables", "printers", "routes", "units", "taxes", "stewards", "ncDepartments")) {
+                for (String kind : List.of("groups", "categories", "items", "tables", "printers", "routes", "units", "taxes", "ncDepartments")) {
                     @SuppressWarnings("unchecked") List<Map<String, Object>> target = (List<Map<String, Object>>) result.get(kind);
                     @SuppressWarnings("unchecked") List<Map<String, Object>> rows = (List<Map<String, Object>>) catalog.get(kind);
                     target.addAll(rows);
@@ -132,10 +139,9 @@ public class CatalogService {
         });
     }
 
-    public Map<String, Object> deleteMaster(Actor actor, String kind, UUID id, UUID outletId) {
+    public Map<String, Object> deleteMaster(Actor actor, String kind, UUID id, UUID outletId, UUID branchId) {
         actor.require("SETTINGS");
         return db.tx(actor, () -> {
-            db.outlet(actor, outletId);
             String table = switch (kind) {
                 case "groups" -> "menu_groups";
                 case "categories" -> "categories";
@@ -147,10 +153,20 @@ public class CatalogService {
                 case "nc-departments" -> "nc_departments";
                 default -> throw new ApiException(404, "Master not found.");
             };
-            int removed = db.update("delete from " + table + " where tenant_id=? and outlet_id=? and id=?",
-                    actor.tenantId(), outletId, id);
-            if (removed == 0) throw new ApiException(404, "Master not found in this outlet.");
-            db.audit(actor, outletId, "MASTER_DELETE", table.toUpperCase(Locale.ROOT), id, "", Map.of());
+            int removed;
+            if ("stewards".equals(kind)) {
+                if (branchId == null) throw new ApiException(400, "Select a branch to manage this steward.");
+                db.one("select id from branches where tenant_id=? and id=?", actor.tenantId(), branchId);
+                if (!"OWNER".equals(actor.role()) && !db.list("select o.id from outlets o where o.tenant_id=? and o.branch_id=? and not exists (select 1 from user_outlets u where u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=?) limit 1", actor.tenantId(), branchId, actor.userId()).isEmpty())
+                    throw new ApiException(403, "Branch-wide stewards require access to every outlet in the branch.");
+                removed = db.update("delete from stewards where tenant_id=? and branch_id=? and id=?", actor.tenantId(), branchId, id);
+            } else {
+                if (outletId == null) throw new ApiException(400, "Select an outlet to manage this master.");
+                db.outlet(actor, outletId);
+                removed = db.update("delete from " + table + " where tenant_id=? and outlet_id=? and id=?", actor.tenantId(), outletId, id);
+            }
+            if (removed == 0) throw new ApiException(404, "Master not found in the selected scope.");
+            db.audit(actor, "stewards".equals(kind) ? null : outletId, "MASTER_DELETE", table.toUpperCase(Locale.ROOT), id, "", kind.equals("stewards") ? Map.of("branch_id", branchId) : Map.of());
             return Map.of("ok", true);
         });
     }
@@ -189,7 +205,6 @@ public class CatalogService {
             db.update("delete from printers where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("delete from menu_units where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("delete from menu_taxes where tenant_id=? and outlet_id=?", actor.tenantId(), id);
-            db.update("delete from stewards where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("delete from nc_departments where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("delete from document_counters where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("update audit_log set outlet_id=null where tenant_id=? and outlet_id=?", actor.tenantId(), id);

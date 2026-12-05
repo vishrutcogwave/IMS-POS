@@ -48,22 +48,33 @@ public class OrderService {
         return order;
     }
     public Map<String,Object> create(Actor a,OperationsDtos.CreateOrder request) {
+        return create(a,request,false);
+    }
+    Map<String,Object> createQrOrder(Actor a,OperationsDtos.CreateOrder request) {
+        return create(a,request,true);
+    }
+    void lockQrOutlet(Actor a,UUID outletId) {
+        support.outlet(a,outletId);
+        support.lockOutlet(a,outletId);
+    }
+    private Map<String,Object> create(Actor a,OperationsDtos.CreateOrder request,boolean allowOccupiedTable) {
+        boolean newTableOrder=allowOccupiedTable || Boolean.TRUE.equals(request.newTableOrder());
         Map<String,Object> outlet=support.outlet(a,request.outletId()); support.lockOutlet(a,request.outletId());
         if(!(outlet.get("service_modes") instanceof List<?> modes) || !modes.contains(request.serviceMode())) throw new ApiException(422,"Service mode is not enabled for this outlet");
         if("DINE_IN".equals(request.serviceMode())) {
             if(request.tableId()==null) throw new ApiException(422,"Dine-in orders require a table");
             db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),request.outletId(),request.tableId());
-            availableTable(a,request.outletId(),request.tableId(),null);
+            if(!newTableOrder) availableTable(a,request.outletId(),request.tableId(),null);
         } else if(request.tableId()!=null) throw new ApiException(422,"Only dine-in orders can occupy a table");
         String stewardName=text(request.waiterName()).strip();
         if(request.stewardId()!=null) {
-            var stewards=db.list("select name from stewards where tenant_id=? and outlet_id=? and id=? and active",
+            var stewards=db.list("select s.name from stewards s join outlets o on o.tenant_id=s.tenant_id and o.branch_id=s.branch_id where s.tenant_id=? and o.id=? and s.id=? and s.active",
                     a.tenantId(),request.outletId(),request.stewardId());
             if(stewards.isEmpty()) throw new ApiException(422,"Select an active steward for this outlet.",
-                    Map.of("stewardId","This steward is unavailable for the selected outlet."));
+                    Map.of("stewardId","This steward is unavailable for the selected branch."));
             stewardName=text(stewards.getFirst().get("name"));
         }
-        if(request.tableId()!=null) {
+        if(request.tableId()!=null && !newTableOrder) {
             List<Map<String,Object>> drafts=db.list("select id from orders where tenant_id=? and outlet_id=? and table_id=? and status='DRAFT' order by created_at,id limit 1 for update",a.tenantId(),request.outletId(),request.tableId());
             if(!drafts.isEmpty()) {
                 UUID draft=id(drafts.getFirst());
@@ -82,8 +93,14 @@ public class OrderService {
         if(occupants.stream().anyMatch(o -> !id(o).equals(except))) throw new ApiException(409,"Table already has an active order");
     }
     public Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request) {
+        return add(a,orderId,request,false);
+    }
+    Map<String,Object> addQrItem(Actor a,UUID orderId,OperationsDtos.AddItem request) {
+        return add(a,orderId,request,true);
+    }
+    private Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request,boolean allowOccupiedTable) {
         Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); open(order); UUID outlet=id(order.get("outlet_id"));
-        if("DRAFT".equals(order.get("status")) && order.get("table_id")!=null) {
+        if("DRAFT".equals(order.get("status")) && order.get("table_id")!=null && !allowOccupiedTable) {
             UUID table=id(order.get("table_id"));
             db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),outlet,table);
             availableTable(a,outlet,table,orderId);
@@ -227,6 +244,9 @@ public class OrderService {
             db.audit(a,outlet,nonChargeable?"NC_KOT_SEND":"KOT_SEND","KOT",kot,ncReason,
                     nonChargeable?Map.of("order_id",orderId,"number",number,"department",department,"departmentId",departmentId):Map.of("order_id",orderId,"number",number));
         }
+        // Once the accepted guest items have been sent to the kitchen, the QR
+        // request is fulfilled. Move it out of the active QR queue.
+        db.update("update qr_service_requests set status='COMPLETED',updated_at=now() where tenant_id=? and order_id=? and request_type='ORDER' and status='ACCEPTED'",a.tenantId(),orderId);
         if(nonChargeable) support.assertDiscount(a,order);
         support.bump(a,order);
         var result = detail(a,orderId);
@@ -423,6 +443,7 @@ public class OrderService {
         }
         db.update("update order_items set cancelled=true where tenant_id=? and order_id=?",a.tenantId(),orderId);
         db.update("update orders set status='CANCELLED',discount=0,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,orderId);
+        db.update("update qr_service_requests set status='REJECTED',reason=?,updated_at=now() where tenant_id=? and order_id=? and request_type='ORDER' and status in ('ACCEPTED','COMPLETED')",request.reason(),a.tenantId(),orderId);
         db.audit(a,outlet,"ORDER_CANCEL","ORDER",orderId,request.reason(),Map.of("number",order.get("number"),"table_id",text(order.get("table_id")))); return detail(a,orderId);
     }
     public Map<String,Object> reprintKot(Actor a,UUID kotId,String reason) {

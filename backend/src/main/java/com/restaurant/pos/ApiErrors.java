@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.sql.SQLException;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -103,12 +104,19 @@ public class ApiErrors {
     @ExceptionHandler(DataAccessException.class)
     ResponseEntity<?> database(DataAccessException ex, HttpServletRequest request) {
         // Driver messages may include SQL parameters; do not log them.
-        LOG.error("Database operation failed; requestId={}, category={}", request.getAttribute("requestId"), ex.getClass().getSimpleName());
+        LOG.error("Database operation failed; requestId={}, category={}, sqlState={}", request.getAttribute("requestId"), ex.getClass().getSimpleName(), sqlState(ex));
         return ResponseEntity.status(500).body(body(500, "The operation could not be completed.", request));
     }
     @ExceptionHandler(Exception.class)
     ResponseEntity<?> unexpected(Exception ex, HttpServletRequest request) {
         LOG.error("Request failed; requestId={}, category={}", request.getAttribute("requestId"), ex.getClass().getSimpleName());
         return ResponseEntity.status(500).body(body(500, "The operation could not be completed.", request));
+    }
+
+    private String sqlState(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql) return sql.getSQLState();
+        }
+        return "unavailable";
     }
 }

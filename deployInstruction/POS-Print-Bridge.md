@@ -38,4 +38,4 @@ The POS tab can be closed after pairing. The Windows user must stay signed in an
 
 If the PC is offline, the bridge resumes queued jobs on reconnect. KOT jobs expire after 20 minutes and bill jobs after 24 hours. Successful printer deliveries are retained when another printer needs a retry.
 
-If the bridge reports port 17779 in use, check whether the POS bridge is already running before launching another instance. To uninstall, exit the POS bridge from the notification area and run `Install.cmd -Uninstall` from the extracted folder.
+If the bridge reports port 17779 in use, check whether the POS bridge is already running before launching another instance. To uninstall, right-click the POS Print Bridge tray icon and choose **Uninstall POS Print Bridge**, use **Windows Settings → Apps → Installed apps**, or run `Install.cmd -Uninstall` from the extracted folder. The uninstaller removes the application and its startup entry, but keeps the pairing key and logs in Local AppData.

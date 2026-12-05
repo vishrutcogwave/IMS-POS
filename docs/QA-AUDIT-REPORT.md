@@ -66,7 +66,7 @@ record Provision(
     @NotBlank @Pattern(regexp="[a-z0-9][a-z0-9-]{1,62}[a-z0-9]") String slug,
     @NotBlank @Size(max=120) String name,
     @NotBlank @Email @Size(max=254) String email,
-    @NotBlank @Size(min=12,max=72) String password,
+    @NotBlank @Size(min=8,max=72) String password,
     @NotNull @Min(1) @Max(1000) Integer maxBranches,
     @NotNull @Min(1) @Max(10000) Integer maxUsers,
     LocalDate startsOn, LocalDate endsOn) {}

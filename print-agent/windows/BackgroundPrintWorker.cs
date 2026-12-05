@@ -284,6 +284,7 @@ internal sealed class BackgroundPrintWorker
         {
             string customer=Text(payload,"customerName");
             Labeled("Customer",customer.Length>0 ? customer : "Walk-in");
+            Labeled("Mobile",Text(payload,"customerPhone"));
             var paymentRows=Get(payload,"payments");
             if (paymentRows.ValueKind==JsonValueKind.Array)
             {
@@ -376,7 +377,6 @@ internal sealed class BackgroundPrintWorker
                     decimal delta=ToDecimal(Text(adjustment,"delta"));
                     if (delta!=0) Pair(delta>0?"Additional collection":"Refund",currency+" "+FormatAmount(Math.Abs(delta)));
                 }
-            if (Text(payload,"cashTendered") is { Length: > 0 } tender && ToDecimal(tender)>0) Pair("Cash tendered",currency+" "+FormatAmount(tender));
             if (Text(payload,"change") is { Length: > 0 } change && ToDecimal(change)>0) Pair("Change",currency+" "+FormatAmount(change));
             Divider();
             Add("Amount in words",true);

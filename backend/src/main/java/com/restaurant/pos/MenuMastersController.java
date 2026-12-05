@@ -24,6 +24,7 @@ public class MenuMastersController {
     record Master(@NotNull UUID outletId, @NotBlank @Size(max=80) String name,
                   @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal rate) {}
     record NamedMaster(@NotNull UUID outletId, @NotBlank @Size(max=120) String name, @NotNull Boolean active) {}
+    record BranchNamedMaster(@NotNull UUID branchId, @NotBlank @Size(max=120) String name, @NotNull Boolean active) {}
 
     @PostMapping("/nc-departments")
     Map<String,Object> createNcDepartment(@Valid @RequestBody NamedMaster value) {
@@ -36,13 +37,40 @@ public class MenuMastersController {
     }
 
     @PostMapping("/stewards")
-    Map<String,Object> createSteward(@Valid @RequestBody NamedMaster value) {
-        return saveNamedMaster(Actor.current(), null, value, "stewards", "STEWARD");
+    Map<String,Object> createSteward(@Valid @RequestBody BranchNamedMaster value) {
+        return saveSteward(Actor.current(), null, value);
     }
 
     @PutMapping("/stewards/{id}")
-    Map<String,Object> updateSteward(@PathVariable UUID id, @Valid @RequestBody NamedMaster value) {
-        return saveNamedMaster(Actor.current(), id, value, "stewards", "STEWARD");
+    Map<String,Object> updateSteward(@PathVariable UUID id, @Valid @RequestBody BranchNamedMaster value) {
+        return saveSteward(Actor.current(), id, value);
+    }
+
+    private Map<String,Object> saveSteward(Actor actor, UUID id, BranchNamedMaster value) {
+        actor.require("SETTINGS");
+        return db.tx(actor, () -> {
+            UUID branch = value.branchId();
+            db.one("select id from branches where tenant_id=? and id=?", actor.tenantId(), branch);
+            if (!"OWNER".equals(actor.role()) && !db.list("select o.id from outlets o where o.tenant_id=? and o.branch_id=? and not exists (select 1 from user_outlets u where u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=?) limit 1",
+                    actor.tenantId(), branch, actor.userId()).isEmpty()) {
+                throw new ApiException(403, "Branch-wide stewards require access to every outlet in the branch.");
+            }
+            UUID steward = id == null ? UUID.randomUUID() : id;
+            String name = value.name().strip();
+            boolean nameChanged = id == null || db.list("select id from stewards where tenant_id=? and branch_id=? and id=? and lower(name)=lower(?)",
+                    actor.tenantId(), branch, steward, name).isEmpty();
+            if (nameChanged && !db.list("select id from stewards where tenant_id=? and branch_id=? and lower(name)=lower(?) and id<>?",
+                    actor.tenantId(), branch, name, steward).isEmpty()) {
+                throw new ApiException(409, "This name is already used in the branch.", Map.of("name", "Enter a unique steward name."));
+            }
+            Map<String,Object> row = id == null
+                    ? db.one("insert into stewards(id,tenant_id,branch_id,name,active) values (?,?,?,?,?) returning id,branch_id,name,active",
+                            steward, actor.tenantId(), branch, name, value.active())
+                    : db.one("update stewards set name=?,active=? where tenant_id=? and branch_id=? and id=? returning id,branch_id,name,active",
+                            name, value.active(), actor.tenantId(), branch, id);
+            db.audit(actor, null, "STEWARD_" + (id == null ? "CREATE" : "UPDATE"), "STEWARD", steward, "", Map.of("branch_id", branch, "name", name));
+            return row;
+        });
     }
 
     private Map<String,Object> saveNamedMaster(Actor actor, UUID id, NamedMaster value, String table, String entity) {

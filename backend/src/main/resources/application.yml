@@ -48,8 +48,9 @@ app:
   origin: ${APP_ORIGIN:http://localhost:5173}
   mail-from: ${MAIL_FROM:}
   cookie-secure: ${APP_COOKIE_SECURE:true}
-  session-idle-minutes: ${APP_SESSION_IDLE_MINUTES:30}
+  session-idle-minutes: ${APP_SESSION_IDLE_MINUTES:720}
   onboarding-key: ${APP_ONBOARDING_KEY:}
+  qr-link-encryption-key: ${APP_QR_LINK_ENCRYPTION_KEY:${APP_ONBOARDING_KEY:}}
   api-docs-enabled: ${APP_API_DOCS_ENABLED:${APP_DOCS_ENABLED:false}}
   platform-admin-email: ${APP_PLATFORM_ADMIN_EMAIL:}
   platform-admin-password: ${APP_PLATFORM_ADMIN_PASSWORD:}

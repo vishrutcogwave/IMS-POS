@@ -33,6 +33,7 @@ public class SecurityConfig {
             .authorizeHttpRequests(access -> {
                 access.requestMatchers(HttpMethod.POST, "/api/auth/login", "/api/auth/onboard").permitAll();
                 access.requestMatchers("/api/platform/**").permitAll();
+                access.requestMatchers("/api/qr/public/**").permitAll();
                 if (docs) access.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                 access.requestMatchers("/api/**").authenticated().anyRequest().denyAll();
             })
