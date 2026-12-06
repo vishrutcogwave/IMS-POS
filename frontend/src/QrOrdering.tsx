@@ -281,6 +281,7 @@ export function QrRequestsPage() {
             {row.bill_numbers && <p className="qr-request-bills">Bills: {row.bill_numbers.split(',').map(number => `#${number}`).join(', ')}</p>}
           </div><div className="qr-request-badges">{needsAction && <span className="qr-action-needed"><span aria-hidden="true" />Action needed</span>}<span className={`badge ${displayedStatus.toLowerCase().replaceAll(' ', '-')}`}>{displayedStatus}</span></div></div>
           {row.items?.length > 0 && <ul>{row.items.map(item => <li key={item.id}>{item.quantity} × {item.name}{item.variant ? ` (${item.variant})` : ''}{item.modifiers?.length ? ` · ${item.modifiers.map(modifier => modifier.name).join(', ')}` : ''}{item.notes ? ` · ${item.notes}` : ''}</li>)}</ul>}
+          {row.status === 'ACCEPTED' && row.request_type === 'ORDER' && row.order_id && <p className="muted">Saved to the POS order. {row.has_unsent_kot ? 'KOT is still pending; reopen this request to send it.' : 'This request stays here until the linked bill is settled.'}</p>}
           {row.reason && <p>{row.reason}</p>}
           {row.status === 'PENDING' && <div className="heading-actions">
             {row.request_type === 'ORDER' && <Field label="Waiter"><select value={selectedStewards[row.id] || ''} onChange={event => setSelectedStewards(current => ({ ...current, [row.id]: event.target.value }))}>

@@ -211,7 +211,12 @@ public class QrOrderingController {
                 join restaurant_tables t on t.tenant_id=r.tenant_id and t.outlet_id=r.outlet_id and t.id=r.table_id
                 join qr_guest_sessions g on g.tenant_id=r.tenant_id and g.id=r.guest_session_id
                 where r.tenant_id=? and r.outlet_id=?
-                order by case r.status when 'PENDING' then 0 when 'ACCEPTED' then 1 else 2 end,r.updated_at desc,r.created_at desc
+                order by case
+                    when r.status='PENDING' then 0
+                    when r.status='ACCEPTED' and has_unsent_kot then 1
+                    when r.status='ACCEPTED' then 2
+                    else 3
+                  end,r.updated_at desc,r.created_at desc
                 limit 100
                 """,a.tenantId(),outletId); for(Map<String,Object> r:rows) r.put("items",db.list("select id,menu_item_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes from qr_request_lines where tenant_id=? and request_id=? order by id",a.tenantId(),UUID.fromString(String.valueOf(r.get("id"))))); return rows; });
     }
