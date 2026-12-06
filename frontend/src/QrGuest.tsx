@@ -121,8 +121,9 @@ export default function QrGuestPage({ token }: { token: string }) {
   const cartItems = table?.items.filter(item => (cart[item.id] || 0) > 0) || [];
   const total = table?.items.reduce((sum, item) => sum + (cart[item.id] || 0) * Number(item.price), 0) || 0;
   const orderAccepted = requests.some(request => request.type === 'ORDER' && ['ACCEPTED', 'COMPLETED'].includes(request.status));
-  const billAlreadyRequested = requests.some(request => request.type === 'BILL' && ['PENDING', 'ACCEPTED', 'COMPLETED'].includes(request.status));
-  useEffect(() => { if (orderAccepted && quantity > 0) setCart({}); }, [orderAccepted, quantity]);
+  const lastOrderRequestAt = Math.max(0, ...requests.filter(request => request.type === 'ORDER').map(request => Date.parse(request.created_at) || 0));
+  const lastCompletedBillRequestAt = Math.max(0, ...requests.filter(request => request.type === 'BILL' && request.status === 'COMPLETED').map(request => Date.parse(request.created_at) || 0));
+  const billAlreadyRequested = requests.some(request => request.type === 'BILL' && ['PENDING', 'ACCEPTED'].includes(request.status)) || lastCompletedBillRequestAt >= lastOrderRequestAt;
   const changeQuantity = (itemId: string, delta: number) => setCart(current => ({ ...current, [itemId]: Math.max(0, (current[itemId] || 0) + delta) }));
   const removeCartItem = (itemId: string) => setCart(current => { const next = { ...current }; delete next[itemId]; return next; });
 
@@ -170,7 +171,7 @@ export default function QrGuestPage({ token }: { token: string }) {
       <button className="button full" disabled={busy}>{busy ? 'Please wait…' : 'Continue to menu'}</button>
     </form> : <>
       <section className="qr-guest-card card">
-        <div className="qr-menu-title"><div><span className="eyebrow">MADE WITH CARE</span><h2>Explore the menu</h2><p>{orderAccepted ? 'Your order is accepted. You can now request your bill.' : 'Find a favourite or browse by category.'}</p></div>{orderAccepted && !billAlreadyRequested && <button className="button secondary qr-bill-button" onClick={() => void requestBill()} disabled={busy}><ReceiptText size={16} />Get the bill</button>}</div>
+        <div className="qr-menu-title"><div><span className="eyebrow">MADE WITH CARE</span><h2>Explore the menu</h2><p>{orderAccepted ? 'Your order is accepted. You can add more items anytime, or request your bill.' : 'Find a favourite or browse by category.'}</p></div>{orderAccepted && !billAlreadyRequested && <button className="button secondary qr-bill-button" onClick={() => void requestBill()} disabled={busy}><ReceiptText size={16} />Get the bill</button>}</div>
         <label className="qr-menu-search"><Search size={18} /><input type="search" aria-label="Search menu" value={search} onChange={event => { setSearch(event.target.value); setSelectedGroupId(''); setSelectedCategoryId(''); }} placeholder="Search dishes, categories…" autoComplete="off" />{search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')}><X size={17} /></button>}</label>
         {menuGroups.length > 0 && <p className="qr-menu-count">Showing {visibleDishCount} {visibleDishCount === 1 ? 'dish' : 'dishes'}</p>}
         {menuGroups.length > 0 && <nav className="qr-menu-group-nav" aria-label="Menu groups">
@@ -187,13 +188,13 @@ export default function QrGuestPage({ token }: { token: string }) {
             <h4>{category.name}</h4>
             {category.items.map(item => <article className="qr-menu-item" key={item.id}>
               <div className="qr-menu-item-info"><div className="qr-diet-tag"><span className={`diet-mark ${item.vegetarian ? 'veg' : 'nonveg'}`} aria-hidden="true"><i /></span><span>{item.vegetarian ? 'Vegetarian' : 'Non-vegetarian'}</span></div><strong>{item.name}</strong>{item.description && <p>{item.description}</p>}
-                <div className="qr-menu-item-bottom"><b>{money(item.price, table?.currency || 'INR')}</b>{!orderAccepted && (item.available ? (cart[item.id] ? <div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(item.id, -1)}><Minus size={16} /></button><span aria-live="polite">{cart[item.id]}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, 1)}><Plus size={16} /></button></div> : <button type="button" className="qr-add-button" onClick={() => changeQuantity(item.id, 1)}><Plus size={16} />Add</button>) : <span className="qr-unavailable">Currently unavailable</span>)}</div>
+                <div className="qr-menu-item-bottom"><b>{money(item.price, table?.currency || 'INR')}</b>{item.available ? (cart[item.id] ? <div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(item.id, -1)}><Minus size={16} /></button><span aria-live="polite">{cart[item.id]}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, 1)}><Plus size={16} /></button></div> : <button type="button" className="qr-add-button" onClick={() => changeQuantity(item.id, 1)}><Plus size={16} />Add</button>) : <span className="qr-unavailable">Currently unavailable</span>}</div>
               </div>
             </article>)}
           </section>)}
         </section>) : menuGroups.length ? <p className="qr-menu-no-results">No dishes are available in this section.</p> : table?.items.length ? <p className="qr-menu-no-results">No menu items match “{search}”. Try another name or category.</p> : <p>No menu items are available at this table yet.</p>}
       </section>
-      {!orderAccepted && quantity > 0 && <section className="card qr-cart" aria-label="Your cart">
+      {quantity > 0 && <section className="card qr-cart" aria-label="Your cart">
         <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><ShoppingBag size={17} />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>Review before sending</span></div>
         <div className="qr-cart-lines">{cartItems.map(item => <article className="qr-cart-item" key={item.id}>
           <div className="qr-cart-item-copy"><strong>{item.name}</strong><span>{money(item.price, table?.currency || 'INR')} each</span></div>

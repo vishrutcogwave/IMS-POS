@@ -128,19 +128,6 @@ public class QrOrderingController {
             if(!bill && (input.items()==null || input.items().isEmpty())) throw new ApiException(422,"Add at least one menu item before requesting an order.");
             if(bill && input.items()!=null && !input.items().isEmpty()) throw new ApiException(422,"A bill request cannot include menu items.");
             UUID guestSessionId=UUID.fromString(String.valueOf(g.get("id")));
-            if(!bill) {
-                Map<String,Object> existing=db.one("""
-                        select exists(
-                          select 1 from qr_service_requests r join outlets o on o.tenant_id=r.tenant_id and o.id=r.outlet_id
-                          join qr_guest_sessions prior on prior.tenant_id=r.tenant_id and prior.id=r.guest_session_id
-                          where r.tenant_id=? and r.outlet_id=? and r.table_id=? and r.request_type='ORDER'
-                            and r.status in ('ACCEPTED','COMPLETED')
-                            and regexp_replace(prior.mobile,'[^0-9]','','g')=regexp_replace(?,'[^0-9]','','g')
-                            and (r.created_at at time zone o.timezone)::date=(now() at time zone o.timezone)::date
-                        ) as already_ordered
-                        """,tenant,outlet,table,String.valueOf(g.get("mobile")));
-                if(Boolean.TRUE.equals(existing.get("already_ordered"))) throw new ApiException(409,"Your order has been accepted. Please request your bill from the menu.");
-            }
             db.update("insert into qr_service_requests(id,tenant_id,outlet_id,table_id,guest_session_id,request_type) values(?,?,?,?,?,?)",id,tenant,outlet,table,guestSessionId,input.type());
             if(!bill) for(RequestLine line:input.items()) {
                 Map<String,Object> item=db.one("select m.id,m.name,m.category_id,m.price,m.tax_rate,m.available,m.variants,m.modifiers from menu_items m where m.tenant_id=? and m.outlet_id=? and m.id=?",tenant,outlet,line.menuItemId());
