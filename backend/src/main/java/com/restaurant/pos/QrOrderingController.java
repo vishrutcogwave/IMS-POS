@@ -186,6 +186,10 @@ public class QrOrderingController {
                     """,a.tenantId(),outletId);
             List<Map<String,Object>> rows=db.list("""
                 select r.*,t.name as table_name,g.name as guest_name,g.mobile as guest_mobile,
+                  (r.request_type='ORDER' and r.status='ACCEPTED' and r.order_id is not null and exists(
+                    select 1 from order_items oi where oi.tenant_id=r.tenant_id and oi.order_id=r.order_id
+                      and not oi.cancelled and oi.sent_quantity<oi.quantity
+                  )) as has_unsent_kot,
                   (select b.id from bills b where b.tenant_id=r.tenant_id and b.order_id=coalesce(r.order_id,
                       (select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
                         where o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.table_id=r.table_id

@@ -44,10 +44,15 @@ public class InventoryService {
             requireEnabled(a);
             UUID itemId=id; boolean creating=itemId==null;
             String name = in.name().strip(), unit = in.baseUnit().strip();
+            lockInventoryName(a,name);
             if (creating) {
+                if(Boolean.TRUE.equals(db.jdbc().queryForObject("select exists(select 1 from inventory_items where tenant_id=? and lower(name)=lower(?))",Boolean.class,a.tenantId(),name)))
+                    throw new ApiException(409,"An inventory item with this name already exists. Refresh the stock list and select the existing item.");
                 itemId = UUID.randomUUID(); db.update("insert into inventory_items(tenant_id,id,name,base_unit,active) values(?,?,?,?,?)",a.tenantId(),itemId,name,unit,in.active());
             } else {
                 var existing=db.one("select id,base_unit from inventory_items where tenant_id=? and id=? for update",a.tenantId(),itemId);
+                if(Boolean.TRUE.equals(db.jdbc().queryForObject("select exists(select 1 from inventory_items where tenant_id=? and lower(name)=lower(?) and id<>?)",Boolean.class,a.tenantId(),name,itemId)))
+                    throw new ApiException(409,"An inventory item with this name already exists. Refresh the stock list and choose another name.");
                 if(!unit.equalsIgnoreCase(String.valueOf(existing.get("base_unit")))&&db.jdbc().queryForObject("select exists(select 1 from inventory_movements where tenant_id=? and inventory_item_id=? union all select 1 from inventory_recipe_lines where tenant_id=? and inventory_item_id=?)",Boolean.class,a.tenantId(),itemId,a.tenantId(),itemId)) throw new ApiException(409,"This item’s base unit is already used by stock or recipes. Create a new inventory item to use another unit.");
                 db.update("update inventory_items set name=?,base_unit=?,active=?,updated_at=now() where tenant_id=? and id=?",name,unit,in.active(),a.tenantId(),itemId);
             }
@@ -107,9 +112,14 @@ public class InventoryService {
         return db.tx(a,()->{
             requireEnabled(a); requireBranch(a,in.branchId()); UUID loc=location(a,in.branchId());
             Set<String> seen=new HashSet<>(); List<Map<String,Object>> imported=new ArrayList<>();
-            for(var row:in.rows()) {
+            // Import batches may overlap across users. Acquire item-row and stock locks
+            // in the same name order so concurrent batches cannot deadlock by locking
+            // the same set of ingredients in opposite CSV row order.
+            var orderedRows=in.rows().stream().sorted(Comparator.comparing(row -> row.name().strip().toLowerCase(Locale.ROOT))).toList();
+            for(var row:orderedRows) {
                 String name=row.name().strip(), unit=row.baseUnit().strip(); String key=name.toLowerCase(Locale.ROOT);
                 if(!seen.add(key)) throw new ApiException(422,"The import contains the item '"+name+"' more than once.");
+                lockInventoryName(a,name);
                 var existing=db.jdbc().query("select id,base_unit from inventory_items where tenant_id=? and lower(name)=lower(?) for update",rs->rs.next()?Map.of("id",rs.getObject(1),"base_unit",rs.getString(2)):null,a.tenantId(),name);
                 UUID item; boolean created=existing==null;
                 if(created){item=UUID.randomUUID();db.update("insert into inventory_items(tenant_id,id,name,base_unit,active) values(?,?,?,?,true)",a.tenantId(),item,name,unit);}
@@ -169,7 +179,7 @@ public class InventoryService {
             var c=db.one("select id,outlet_id,location_id,status from inventory_consumptions where tenant_id=? and id=? for update",a.tenantId(),id);
             UUID outlet=UUID.fromString(String.valueOf(c.get("outlet_id"))),branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),outlet).get("branch_id"))),loc=location(a,branch);
             db.outlet(a,outlet); if(!"POSTED".equals(c.get("status"))) throw new ApiException(409,"This consumption has already been undone.");
-            var lines=db.list("select inventory_item_id,quantity from inventory_consumption_lines where tenant_id=? and consumption_id=?",a.tenantId(),id);
+            var lines=db.list("select inventory_item_id,quantity from inventory_consumption_lines where tenant_id=? and consumption_id=? order by inventory_item_id",a.tenantId(),id);
             for(var line:lines){ UUID item=UUID.fromString(String.valueOf(line.get("inventory_item_id"))); BigDecimal qty=(BigDecimal)line.get("quantity"); lockStock(a,loc,item); movement(a,outlet,loc,item,"REVERSAL",qty,"CONSUMPTION_REVERSAL",id,in.reason()); }
             db.update("update inventory_consumptions set status='REVERSED',reversed_at=now(),reversal_reason=? where tenant_id=? and id=?",in.reason().strip(),a.tenantId(),id);
             db.audit(a,outlet,"INVENTORY_CONSUMPTION_UNDO","INVENTORY_CONSUMPTION",id,in.reason(),Map.of());
@@ -298,6 +308,7 @@ public class InventoryService {
         return branchLocation;
     }
     private void lockStock(Actor a,UUID location,UUID item){db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",a.tenantId()+":inventory:"+location+":"+item);}
+    private void lockInventoryName(Actor a,String name){db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",a.tenantId()+":inventory-name:"+name.strip().toLowerCase(Locale.ROOT));}
     private BigDecimal stock(Actor a,UUID location,UUID item){return db.jdbc().queryForObject("select coalesce(sum(quantity_delta),0) from inventory_movements where tenant_id=? and location_id=? and inventory_item_id=?",BigDecimal.class,a.tenantId(),location,item);}
     private void ensureAvailable(Actor a,UUID location,UUID item,BigDecimal delta){if(delta.signum()<0&&stock(a,location,item).compareTo(delta.negate())<0)throw new ApiException(409,"Not enough stock. Record a delivery or adjust stock count before posting this consumption.");}
     private UUID movement(Actor a,UUID outlet,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason){UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),outlet).get("branch_id")));return movement(a,outlet,location,item,type,delta,refType,ref,reason,BigDecimal.ZERO,branch);}

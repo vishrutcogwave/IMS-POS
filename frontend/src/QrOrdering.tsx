@@ -7,7 +7,7 @@ import { qrSvgData } from './qrCode';
 
 type OutletCatalog = { outlet: Outlet; catalog: Catalog };
 type Code = { id: ID; outlet_id: ID; outlet_name: string; table_id: ID; table_name: string; active: boolean; link_active: boolean; can_reprint: boolean };
-type Request = { id: ID; outlet_id: ID; outlet_name: string; order_id?: ID; bill_id?: ID; bill_numbers?: string; request_type: 'ORDER' | 'BILL'; status: string; table_name: string; guest_name: string; guest_mobile: string; created_at: string; reason: string; items: { id: ID; name: string; quantity: number; variant: string; notes: string; modifiers: { name: string }[] }[] };
+type Request = { id: ID; outlet_id: ID; outlet_name: string; order_id?: ID; bill_id?: ID; bill_numbers?: string; request_type: 'ORDER' | 'BILL'; status: string; has_unsent_kot?: boolean; table_name: string; guest_name: string; guest_mobile: string; created_at: string; reason: string; items: { id: ID; name: string; quantity: number; variant: string; notes: string; modifiers: { name: string }[] }[] };
 const ALL_OUTLETS = 'ALL';
 const sameRequests = (left: Request[], right: Request[]) => left.length === right.length && left.every((row, index) => JSON.stringify(row) === JSON.stringify(right[index]));
 const tableKey = (outletId: ID, tableId: ID) => `${outletId}|${tableId}`;
@@ -267,13 +267,19 @@ export function QrRequestsPage() {
       {requestSection === 'completed' && <div className="search-box qr-completed-search"><Search size={17} /><input aria-label="Search completed requests" value={completedSearch} onChange={event => setCompletedSearch(event.target.value)} placeholder="Bill number, guest, table…" /></div>}
       {(requestSection === 'requests' ? requestRows : filteredCompletedRows).length ? <div className="qr-request-list">{(requestSection === 'requests' ? requestRows : filteredCompletedRows).map(row => {
         const stewards = catalogForRequest(row)?.stewards.filter(steward => steward.active) || [];
-        const needsAction = requestSection === 'requests' && !['COMPLETED', 'REJECTED'].includes(row.status);
+        const needsAction = requestSection === 'requests' && (
+          (row.request_type === 'BILL' && !['COMPLETED', 'REJECTED'].includes(row.status)) ||
+          (row.request_type === 'ORDER' && row.status === 'ACCEPTED' && row.has_unsent_kot === true)
+        );
+        const displayedStatus = row.request_type === 'ORDER' && row.status === 'ACCEPTED' && row.has_unsent_kot === true
+          ? 'KOT pending'
+          : row.status;
         return <article className={`card qr-request-card${needsAction ? ' needs-action' : ''}`} key={row.id}>
           <div className="section-heading"><div>
             <h3>{row.request_type === 'ORDER' ? 'Order request' : 'Bill request'} · {row.table_name}</h3>
             {outletFilter === ALL_OUTLETS && <p>{row.outlet_name}</p>}<div className="qr-request-guest"><strong>Guest: {row.guest_name}</strong><a href={`tel:${row.guest_mobile}`}>{row.guest_mobile}</a><span>{new Date(row.created_at).toLocaleString()}</span></div>
             {row.bill_numbers && <p className="qr-request-bills">Bills: {row.bill_numbers.split(',').map(number => `#${number}`).join(', ')}</p>}
-          </div><div className="qr-request-badges">{needsAction && <span className="qr-action-needed"><span aria-hidden="true" />Action needed</span>}<span className={`badge ${row.status.toLowerCase()}`}>{row.status}</span></div></div>
+          </div><div className="qr-request-badges">{needsAction && <span className="qr-action-needed"><span aria-hidden="true" />Action needed</span>}<span className={`badge ${displayedStatus.toLowerCase().replaceAll(' ', '-')}`}>{displayedStatus}</span></div></div>
           {row.items?.length > 0 && <ul>{row.items.map(item => <li key={item.id}>{item.quantity} × {item.name}{item.variant ? ` (${item.variant})` : ''}{item.modifiers?.length ? ` · ${item.modifiers.map(modifier => modifier.name).join(', ')}` : ''}{item.notes ? ` · ${item.notes}` : ''}</li>)}</ul>}
           {row.reason && <p>{row.reason}</p>}
           {row.status === 'PENDING' && <div className="heading-actions">
