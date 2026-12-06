@@ -155,6 +155,16 @@ public class QrOrderingController {
         String mobile=String.valueOf(g.get("mobile"));
         return db.asTenant(tenant,()->{
             String timezone=String.valueOf(db.one("select timezone from outlets where tenant_id=? and id=?",tenant,outlet).get("timezone"));
+            db.update("""
+                    update qr_service_requests r set status='REJECTED',
+                      reason=coalesce((select nullif(l.reason,'') from audit_log l
+                        where l.tenant_id=r.tenant_id and l.action='ORDER_CANCEL' and l.entity_type='ORDER' and l.entity_id=r.order_id
+                        order by l.created_at desc,l.id desc limit 1),'This order was cancelled by restaurant staff.'),
+                      updated_at=now()
+                    from orders o
+                    where r.tenant_id=? and r.outlet_id=? and r.request_type='ORDER' and r.status in ('ACCEPTED','COMPLETED')
+                      and r.order_id=o.id and o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.status='CANCELLED'
+                    """,tenant,outlet);
             List<Map<String,Object>> result=db.list("""
                     select r.id,r.request_type as type,r.status,r.reason,r.created_at,r.updated_at
                     from qr_service_requests r
@@ -164,7 +174,7 @@ public class QrOrderingController {
                       and (r.created_at at time zone ?)::date=(now() at time zone ?)::date
                     order by r.created_at desc limit 20
                     """,tenant,outlet,table,mobile,timezone,timezone);
-            for(Map<String,Object> r:result) r.put("items",db.list("select name,quantity,variant,modifiers,notes from qr_request_lines where tenant_id=? and request_id=? order by id",tenant,UUID.fromString(String.valueOf(r.get("id")))));
+            for(Map<String,Object> r:result) r.put("items",db.list("select name,quantity,variant,modifiers,notes,declined_quantity,decline_reason from qr_request_lines where tenant_id=? and request_id=? order by id",tenant,UUID.fromString(String.valueOf(r.get("id")))));
             return result;
         });
     }
@@ -214,7 +224,7 @@ public class QrOrderingController {
                 order by case r.status when 'PENDING' then 0 when 'ACCEPTED' then 1 else 2 end,
                   has_unsent_kot desc,r.updated_at desc,r.created_at desc
                 limit 100
-                """,a.tenantId(),outletId); for(Map<String,Object> r:rows) r.put("items",db.list("select id,menu_item_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes from qr_request_lines where tenant_id=? and request_id=? order by id",a.tenantId(),UUID.fromString(String.valueOf(r.get("id"))))); return rows; });
+                """,a.tenantId(),outletId); for(Map<String,Object> r:rows) r.put("items",db.list("select id,menu_item_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes,declined_quantity,decline_reason from qr_request_lines where tenant_id=? and request_id=? order by id",a.tenantId(),UUID.fromString(String.valueOf(r.get("id"))))); return rows; });
     }
 
     @PostMapping("/requests/{id}")
@@ -266,7 +276,7 @@ public class QrOrderingController {
             for(Map<String,Object> line:lines) {
                 if(!"OPEN".equals(order.get("status")) && !"DRAFT".equals(order.get("status"))) throw new ApiException(409,"The table is already being billed. Finish that bill before accepting this request.");
                 var addRequest=new OperationsDtos.AddItem(((Number)order.get("version")).intValue(),UUID.fromString(String.valueOf(line.get("menu_item_id"))),((Number)line.get("quantity")).intValue(),String.valueOf(line.get("variant")),modifierNames(line.get("modifiers")),String.valueOf(line.get("notes")));
-                order=newGuestOrder?orders.addQrItem(a,UUID.fromString(String.valueOf(order.get("id"))),addRequest):orders.add(a,UUID.fromString(String.valueOf(order.get("id"))),addRequest);
+                order=orders.addQrItem(a,UUID.fromString(String.valueOf(order.get("id"))),addRequest,UUID.fromString(String.valueOf(line.get("id"))));
             }
             UUID orderId=UUID.fromString(String.valueOf(order.get("id")));
             db.update("update orders set customer_name=?,customer_phone=? where tenant_id=? and outlet_id=? and id=?",guest.get("name"),guest.get("mobile"),a.tenantId(),outlet,orderId);

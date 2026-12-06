@@ -93,12 +93,12 @@ public class OrderService {
         if(occupants.stream().anyMatch(o -> !id(o).equals(except))) throw new ApiException(409,"Table already has an active order");
     }
     public Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request) {
-        return add(a,orderId,request,false);
+        return add(a,orderId,request,false,null);
     }
-    Map<String,Object> addQrItem(Actor a,UUID orderId,OperationsDtos.AddItem request) {
-        return add(a,orderId,request,true);
+    Map<String,Object> addQrItem(Actor a,UUID orderId,OperationsDtos.AddItem request,UUID qrRequestLineId) {
+        return add(a,orderId,request,true,qrRequestLineId);
     }
-    private Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request,boolean allowOccupiedTable) {
+    private Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request,boolean allowOccupiedTable,UUID qrRequestLineId) {
         Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); open(order); UUID outlet=id(order.get("outlet_id"));
         if("DRAFT".equals(order.get("status")) && order.get("table_id")!=null && !allowOccupiedTable) {
             UUID table=id(order.get("table_id"));
@@ -118,7 +118,7 @@ public class OrderService {
             modifiers.add(Map.of("name",name,"price",extra));
         }
         price=OperationsMoney.money(price);
-        db.update("insert into order_items(id,tenant_id,order_id,menu_item_id,category_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes) values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?)",UUID.randomUUID(),a.tenantId(),orderId,request.menuItemId(),id(menu.get("category_id")),menu.get("name"),request.quantity(),price,menu.get("tax_rate"),variant,db.json(modifiers),text(request.notes()));
+        db.update("insert into order_items(id,tenant_id,order_id,menu_item_id,category_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes,qr_request_line_id) values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?)",UUID.randomUUID(),a.tenantId(),orderId,request.menuItemId(),id(menu.get("category_id")),menu.get("name"),request.quantity(),price,menu.get("tax_rate"),variant,db.json(modifiers),text(request.notes()),qrRequestLineId);
         if("DRAFT".equals(order.get("status"))) db.update("update orders set status='OPEN' where tenant_id=? and outlet_id=? and id=? and status='DRAFT'",a.tenantId(),outlet,orderId);
         support.assertDiscount(a,order); support.bump(a,order); return detail(a,orderId);
     }
@@ -151,6 +151,8 @@ public class OrderService {
         Map<String,Object> line=support.line(a,order,lineId);
         if(Boolean.TRUE.equals(line.get("cancelled"))) throw new ApiException(409,"Line is cancelled");
         boolean sent = integer(line.get("sent_quantity")) > 0;
+        boolean qrRequested = line.get("qr_request_line_id") != null;
+        if (qrRequested) reason(request.reason());
         if (sent) {
             a.require("CANCEL");
             reason(request.reason());
@@ -175,6 +177,7 @@ public class OrderService {
             } else {
                 var item = kotQuantity(removed.getFirst(), quantity);
                 printing.cancelKotJob(a,kot,request.reason(),List.of(object(item.get("snapshot"))),false);
+                markQrItemDeclined(a,line,quantity,request.reason());
                 db.update("update order_items set quantity=quantity-?,sent_quantity=sent_quantity-? where tenant_id=? and order_id=? and id=?",
                         quantity,quantity,a.tenantId(),orderId,lineId);
                 db.audit(a,outlet,"KOT_CANCEL","KOT",id(kot),request.reason(),Map.of(
@@ -183,9 +186,14 @@ public class OrderService {
             }
         } else {
             if (!a.can("CANCEL")) a.require("ORDER");
-            db.update("update order_items set cancelled=true where tenant_id=? and order_id=? and id=?",a.tenantId(),orderId,lineId);
+            int remaining=integer(line.get("quantity"));
+            int quantity=request.quantity()==null?remaining:request.quantity();
+            if(quantity<1 || quantity>remaining) throw new ApiException(422,"Enter a quantity between 1 and " + remaining + ".");
+            markQrItemDeclined(a,line,quantity,request.reason());
+            if(quantity==remaining) db.update("update order_items set cancelled=true where tenant_id=? and order_id=? and id=?",a.tenantId(),orderId,lineId);
+            else db.update("update order_items set quantity=quantity-? where tenant_id=? and order_id=? and id=?",quantity,a.tenantId(),orderId,lineId);
         }
-        finishItemRemoval(a,order,sent ? request.reason() : "Last item removed");
+        finishItemRemoval(a,order,(sent || qrRequested) ? request.reason() : "Last item removed");
         db.audit(a,id(order.get("outlet_id")),"ORDER_ITEM_CANCEL","ORDER_ITEM",lineId,text(request.reason()),Map.of("order_id",orderId,"line",line)); return detail(a,orderId);
     }
     public Map<String,Object> transfer(Actor a,UUID orderId,OperationsDtos.Transfer request) {
@@ -418,6 +426,8 @@ public class OrderService {
         printing.cancelKotJob(a,kot,reason,items.stream().map(item -> object(item.get("snapshot"))).toList(),entireOriginal);
         for (var item : items) {
             int quantity = integer(item.get("quantity"));
+            Map<String,Object> orderItem=support.line(a,order,id(item.get("order_item_id")));
+            markQrItemDeclined(a,orderItem,quantity,reason);
             db.update("""
                     update order_items
                     set cancelled=(quantity=?),
@@ -429,6 +439,23 @@ public class OrderService {
         if(close) db.update("update kots set status='CANCELLED',reason=?,updated_at=now() where tenant_id=? and outlet_id=? and order_id=? and id=?",reason,a.tenantId(),id(order.get("outlet_id")),id(order),id(kot));
         db.audit(a,id(order.get("outlet_id")),"KOT_CANCEL","KOT",id(kot),reason,Map.of("order_id",id(order),"number",kot.get("number"),"items",items,"wholeTicket",close,
                 "ncDepartment",text(kot.get("nc_department_name"))));
+    }
+    private void markQrItemDeclined(Actor a,Map<String,Object> orderItem,int quantity,String reason) {
+        Object qrLine=orderItem.get("qr_request_line_id");
+        if(qrLine==null) return;
+        reason(reason);
+        db.update("update qr_request_lines set declined_quantity=least(quantity,declined_quantity+?),decline_reason=? where tenant_id=? and id=?",
+                quantity,reason,a.tenantId(),qrLine);
+        db.update("""
+                update qr_service_requests r
+                set status='REJECTED',reason='All items in this QR order request were declined by staff.',updated_at=now()
+                where r.tenant_id=? and r.request_type='ORDER' and r.status='ACCEPTED'
+                  and r.id=(select request_id from qr_request_lines where tenant_id=? and id=?)
+                  and exists(select 1 from qr_request_lines line where line.tenant_id=r.tenant_id and line.request_id=r.id)
+                  and not exists(select 1 from qr_request_lines line
+                                 where line.tenant_id=r.tenant_id and line.request_id=r.id
+                                   and line.declined_quantity<line.quantity)
+                """,a.tenantId(),a.tenantId(),qrLine);
     }
     public Map<String,Object> cancel(Actor a,UUID orderId,OperationsDtos.Cancel request) {
         reason(request.reason()); Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); UUID outlet=id(order.get("outlet_id"));

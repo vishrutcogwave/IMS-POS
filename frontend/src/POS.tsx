@@ -4,7 +4,7 @@ import { api } from './api';
 import type { Catalog, Kot, MenuItem, Order, OrderItem } from './types';
 import { activeLine, Badge, Button, CheckField, Empty, Field, itemName, label, LoadError, Loading, Modal, number, PageHeader, ReasonDialog, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
-type OrderDialog = { type: 'item'; item: MenuItem } | { type: 'line'; line: OrderItem } | { type: 'cancel-line'; kotId: string; items: OrderItem[]; quantity: number } | { type: 'void-kot'; kot: Kot } | { type: 'create'; newTableOrder?: boolean } | { type: 'details' | 'transfer' | 'cancel' | 'bills' } | null;
+type OrderDialog = { type: 'item'; item: MenuItem } | { type: 'line'; line: OrderItem } | { type: 'remove-qr-line'; line: OrderItem } | { type: 'cancel-line'; kotId: string; items: OrderItem[]; quantity: number } | { type: 'void-kot'; kot: Kot } | { type: 'create'; newTableOrder?: boolean } | { type: 'details' | 'transfer' | 'cancel' | 'bills' } | null;
 function groupCartItems(items: OrderItem[]) {
   const groups = new Map<string, { items: OrderItem[]; quantity: number; total: number }>();
   for (const item of items) {
@@ -57,7 +57,8 @@ export function POSPage({ initialOrderId, initialTableId, initialNewTableOrder }
   function changeQuantity(current: Order, line: OrderItem, delta: number) {
     const quantity = number(line.quantity) + delta;
     void action.run(async () => {
-      if (quantity === 0) afterItemRemoval(await api.cancelItem(current.id, line.id, current.version));
+      if (delta < 0 && line.qr_request_line_id) { setVoidQuantity(-delta); setDialog({ type: 'remove-qr-line', line }); }
+      else if (quantity === 0) afterItemRemoval(await api.cancelItem(current.id, line.id, current.version));
       else update(await api.editItem(current.id, line.id, { version: current.version, quantity }));
     });
   }
@@ -142,6 +143,12 @@ export function POSPage({ initialOrderId, initialTableId, initialNewTableOrder }
     {dialog?.type === 'create' && catalog && initialTableId && <CreateOrderDialog catalog={catalog} tableId={initialTableId} newTableOrder={dialog.newTableOrder === true} onClose={() => navigate({ page: 'floor' })} onCreated={value => { update(value); close(); }} />}
     {dialog?.type === 'item' && order && <ItemDialog item={dialog.item} order={order} onClose={close} onSaved={update} onConflict={() => { detail.reload(); close(); }} />}
     {dialog?.type === 'line' && order && <LineDialog line={dialog.line} order={order} onClose={close} onSaved={update} onConflict={() => { detail.reload(); close(); }} />}
+    {dialog?.type === 'remove-qr-line' && order && <ReasonDialog title={'Decline ' + itemName(dialog.line) + '?'}
+      text="This removes the selected quantity from the POS order and shows the guest that it was declined, with your reason."
+      danger onClose={() => { close(); detail.reload(); }}
+      onConfirm={async reason => afterItemRemoval(await api.cancelItem(order.id, dialog.line.id, order.version, reason, voidQuantity))}>
+      <Field label="Quantity to decline"><input type="number" min={1} max={number(dialog.line.quantity)} step={1} value={voidQuantity || ''} onChange={event => setVoidQuantity(Number(event.target.value))} required /></Field>
+    </ReasonDialog>}
     {dialog?.type === 'cancel-line' && order && <ReasonDialog title={'Void ' + itemName(dialog.items[0])}
       text="Select the quantity to remove. A VOID KOT slip will print for that quantity." danger
       onClose={() => { close(); detail.reload(); }}
@@ -203,7 +210,7 @@ function ItemDialog({ item, order, onClose, onSaved, onConflict }: EditProps & {
 }
 function LineDialog({ line, order, onClose, onSaved, onConflict }: EditProps & { line: OrderItem }) {
   const [quantity, setQuantity] = useState(line.quantity); const [notes, setNotes] = useState(line.notes || ''); const action = useAction(onConflict);
-  return <Modal title={`Edit ${itemName(line)}`} subtitle="Only unsent lines can be edited. Instructions print on the kitchen ticket only." onClose={onClose} noClose={action.busy}><form onSubmit={e => { e.preventDefault(); void action.run(async () => { onSaved(await api.editItem(order.id, line.id, { version: order.version, quantity, notes })); onClose(); }); }}><fieldset disabled={action.blocked}><Field label="Quantity"><input type="number" required min={1} step={1} max={999} value={quantity} onChange={e => setQuantity(Number(e.target.value))} /></Field><Field label="Kitchen instructions"><textarea maxLength={2000} value={notes} placeholder="For example: extra spicy, serve cold, no onions" onChange={e => setNotes(e.target.value)} /></Field></fieldset>{action.feedback}<div className="modal-actions"><Button busy={action.busy} disabled={action.blocked}>Save changes</Button></div></form></Modal>;
+  return <Modal title={`Edit ${itemName(line)}`} subtitle="Only unsent lines can be edited. Instructions print on the kitchen ticket only." onClose={onClose} noClose={action.busy}><form onSubmit={e => { e.preventDefault(); void action.run(async () => { onSaved(await api.editItem(order.id, line.id, { version: order.version, quantity: line.qr_request_line_id ? line.quantity : quantity, notes })); onClose(); }); }}><fieldset disabled={action.blocked}>{line.qr_request_line_id ? <Field label="Quantity"><input type="number" value={line.quantity} readOnly /><small>Use the minus control on the order to decline a QR-requested quantity with a reason.</small></Field> : <Field label="Quantity"><input type="number" required min={1} step={1} max={999} value={quantity} onChange={e => setQuantity(Number(e.target.value))} /></Field>}<Field label="Kitchen instructions"><textarea maxLength={2000} value={notes} placeholder="For example: extra spicy, serve cold, no onions" onChange={e => setNotes(e.target.value)} /></Field></fieldset>{action.feedback}<div className="modal-actions"><Button busy={action.busy} disabled={action.blocked}>Save changes</Button></div></form></Modal>;
 }
 function DetailsDialog({ order, onClose, onSaved, onConflict }: EditProps) {
   const { can } = useWorkspace(); const [name, setName] = useState(order.customer_name || ''); const [notes, setNotes] = useState(order.notes || ''); const [discount, setDiscount] = useState(number(order.discount)); const action = useAction(onConflict);

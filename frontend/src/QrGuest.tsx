@@ -17,7 +17,7 @@ type Item = {
 };
 type TableInfo = { table_name: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[] };
 type Cart = Record<string, number>;
-type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number }[] };
+type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number; declined_quantity?: number; decline_reason?: string }[] };
 type MenuCategory = { id: string; name: string; sortOrder: number; items: Item[] };
 type MenuGroup = { id: string; name: string; categories: MenuCategory[] };
 
@@ -203,7 +203,7 @@ export default function QrGuestPage({ token }: { token: string }) {
         </article>)}</div>
         <div className="qr-cart-footer"><div><span>Subtotal</span><strong>{money(total, table?.currency || 'INR')}</strong></div><button className="button" onClick={() => void submitOrder()} disabled={busy}>{busy ? 'Sending your order…' : 'Send order to staff'}<span aria-hidden="true">→</span></button></div>
       </section>}
-      <section className="card qr-guest-card"><div className="section-heading"><div><h2>Your requests</h2><p>Status updates automatically.</p></div></div>{requests.length ? requests.map(request => <article className="qr-request-status" key={request.id}><strong>{request.type === 'ORDER' ? 'Order' : 'Bill'} · {request.status}</strong>{request.items?.length > 0 && <span>{request.items.map(item => `${item.quantity} × ${item.name}`).join(', ')}</span>}{request.reason && <span>{request.reason}</span>}</article>) : <p>No requests submitted yet.</p>}</section>
+      <section className="card qr-guest-card"><div className="section-heading"><div><h2>Your requests</h2><p>Status updates automatically.</p></div></div>{requests.length ? requests.map(request => <article className="qr-request-status" key={request.id}><strong>{request.type === 'ORDER' ? 'Order' : 'Bill'} · {request.status}</strong>{request.items?.length > 0 && <div className="qr-request-status-items">{request.items.map((item, index) => { const declined = Number(item.declined_quantity || 0); const accepted = Math.max(0, item.quantity - declined); return <div key={index}>{accepted > 0 && <span>{accepted} × {item.name} · Accepted</span>}{declined > 0 && <span className="declined">{declined} × {item.name} · Declined{item.decline_reason ? ` — ${item.decline_reason}` : ''}</span>}</div>; })}</div>}{request.reason && <span>{request.reason}</span>}</article>) : <p>No requests submitted yet.</p>}</section>
     </>}
     <footer>Ordering requests go to restaurant staff. Payment is handled by staff at your table.</footer>
   </main>;
