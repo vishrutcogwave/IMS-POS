@@ -443,9 +443,10 @@ public class OrderService {
     private void markQrItemDeclined(Actor a,Map<String,Object> orderItem,int quantity,String reason) {
         Object qrLine=orderItem.get("qr_request_line_id");
         if(qrLine==null) return;
+        UUID qrRequestLineId=id(qrLine);
         reason(reason);
         db.update("update qr_request_lines set declined_quantity=least(quantity,declined_quantity+?),decline_reason=? where tenant_id=? and id=?",
-                quantity,reason,a.tenantId(),qrLine);
+                quantity,reason,a.tenantId(),qrRequestLineId);
         db.update("""
                 update qr_service_requests r
                 set status='REJECTED',reason='All items in this QR order request were declined by staff.',updated_at=now()
@@ -455,7 +456,7 @@ public class OrderService {
                   and not exists(select 1 from qr_request_lines line
                                  where line.tenant_id=r.tenant_id and line.request_id=r.id
                                    and line.declined_quantity<line.quantity)
-                """,a.tenantId(),a.tenantId(),qrLine);
+                """,a.tenantId(),a.tenantId(),qrRequestLineId);
     }
     public Map<String,Object> cancel(Actor a,UUID orderId,OperationsDtos.Cancel request) {
         reason(request.reason()); Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); UUID outlet=id(order.get("outlet_id"));
