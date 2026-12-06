@@ -165,6 +165,7 @@ public class BillingService {
         for (var printer : printers) printJobs.add(id(printing.enqueue(a,outletId,id(printer),"BILL",billId,null,receipt,printAfterSettlement)));
         boolean allPaid=db.list("select id from bills where tenant_id=? and outlet_id=? and order_id=? and status='OPEN'",a.tenantId(),outletId,id(order)).isEmpty();
         db.update("update orders set status=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",allPaid?"SETTLED":"BILL_PENDING",a.tenantId(),outletId,id(order));
+        if(allPaid) db.update("update qr_service_requests set status='COMPLETED',updated_at=now() where tenant_id=? and outlet_id=? and order_id=? and status='ACCEPTED' and request_type in ('ORDER','BILL')",a.tenantId(),outletId,id(order));
         db.audit(a,outletId,"BILL_SETTLE","BILL",billId,"",Map.of("number",bill.get("number"),"order_id",id(order),"total",bill.get("total"),"payments",request.payments(),"cash_tendered",tender,"change",change,"table_id",text(order.get("table_id"))));
         var result = detail(a,billId);
         result.put("print_job_ids",printJobs);

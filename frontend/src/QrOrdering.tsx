@@ -7,7 +7,7 @@ import { qrSvgData } from './qrCode';
 
 type OutletCatalog = { outlet: Outlet; catalog: Catalog };
 type Code = { id: ID; outlet_id: ID; outlet_name: string; table_id: ID; table_name: string; active: boolean; link_active: boolean; can_reprint: boolean };
-type Request = { id: ID; outlet_id: ID; outlet_name: string; order_id?: ID; bill_numbers?: string; request_type: 'ORDER' | 'BILL'; status: string; table_name: string; guest_name: string; guest_mobile: string; created_at: string; reason: string; items: { id: ID; name: string; quantity: number; variant: string; notes: string; modifiers: { name: string }[] }[] };
+type Request = { id: ID; outlet_id: ID; outlet_name: string; order_id?: ID; bill_id?: ID; bill_numbers?: string; request_type: 'ORDER' | 'BILL'; status: string; table_name: string; guest_name: string; guest_mobile: string; created_at: string; reason: string; items: { id: ID; name: string; quantity: number; variant: string; notes: string; modifiers: { name: string }[] }[] };
 const ALL_OUTLETS = 'ALL';
 const sameRequests = (left: Request[], right: Request[]) => left.length === right.length && left.every((row, index) => JSON.stringify(row) === JSON.stringify(right[index]));
 const tableKey = (outletId: ID, tableId: ID) => `${outletId}|${tableId}`;
@@ -178,9 +178,10 @@ export function QrRequestsPage() {
           ? 'Request accepted.'
           : 'Request declined.';
       setNotice(result.message || fallbackMessage);
-      if (action === 'ACCEPT' && row.request_type === 'ORDER' && result.orderId && can('ORDER')) {
+      if (action === 'ACCEPT' && result.orderId) {
         selectOutlet(row.outlet_id);
-        navigate({ page: 'pos', orderId: result.orderId });
+        if (row.request_type === 'BILL' && result.billId && can('BILL')) navigate({ page: 'bills', billId: result.billId });
+        else if (can('ORDER')) navigate({ page: 'pos', orderId: result.orderId });
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not update the guest request.');
@@ -194,6 +195,11 @@ export function QrRequestsPage() {
     if (!row.order_id || !can('ORDER')) return;
     selectOutlet(row.outlet_id);
     navigate({ page: 'pos', orderId: row.order_id });
+  };
+  const openRequestedBill = (row: Request) => {
+    selectOutlet(row.outlet_id);
+    if (row.bill_id && can('BILL')) navigate({ page: 'bills', billId: row.bill_id });
+    else if (row.order_id && can('ORDER')) navigate({ page: 'pos', orderId: row.order_id });
   };
 
   if (loading) return <div className="page"><Loading text="Loading QR requests…" /></div>;
@@ -281,7 +287,7 @@ export function QrRequestsPage() {
             </> : <Button className="secondary" disabled={busy} onClick={() => setDecliningRequestId(row.id)}><X size={15} />Decline</Button>}
           </div>}
           {row.status === 'ACCEPTED' && row.request_type === 'ORDER' && row.order_id && can('ORDER') && <Button className="secondary" onClick={() => openOrder(row)}>Open order · send KOT</Button>}
-          {row.status === 'ACCEPTED' && row.request_type === 'BILL' && <Button className="secondary" disabled={busy} onClick={() => void doAction(row, 'COMPLETE')}>Mark completed</Button>}
+          {row.status === 'ACCEPTED' && row.request_type === 'BILL' && (can('BILL') || can('ORDER')) && <Button className="secondary" onClick={() => openRequestedBill(row)}>{row.bill_id && can('BILL') ? 'Open bill' : 'Open order to create bill'}</Button>}
         </article>;
       })}</div> : <Empty title={requestSection === 'completed' ? 'No completed requests yet' : 'No guest requests yet'} text={requestSection === 'completed' ? completedSearch ? 'No completed requests match that search.' : 'Completed and declined requests will appear here.' : 'New order and bill requests from the selected outlet scope will appear here.'} />}
     </section>}

@@ -197,16 +197,16 @@ public class QrOrderingController {
                     where r.tenant_id=? and r.outlet_id=? and r.request_type='ORDER' and r.status in ('ACCEPTED','COMPLETED')
                       and r.order_id=o.id and o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.status='CANCELLED'
                     """,a.tenantId(),outletId);
-            // Reconcile old accepted requests too: if every active line on the
-            // linked order already has a KOT, it no longer needs an active-queue action.
-            db.update("""
-                    update qr_service_requests r set status='COMPLETED',updated_at=now()
-                    where r.tenant_id=? and r.outlet_id=? and r.request_type='ORDER' and r.status='ACCEPTED' and r.order_id is not null
-                      and exists (select 1 from order_items oi where oi.tenant_id=r.tenant_id and oi.order_id=r.order_id and not oi.cancelled)
-                      and not exists (select 1 from order_items oi where oi.tenant_id=r.tenant_id and oi.order_id=r.order_id and not oi.cancelled and oi.sent_quantity<oi.quantity)
-                    """,a.tenantId(),outletId);
             List<Map<String,Object>> rows=db.list("""
                 select r.*,t.name as table_name,g.name as guest_name,g.mobile as guest_mobile,
+                  (select b.id from bills b where b.tenant_id=r.tenant_id and b.order_id=coalesce(r.order_id,
+                      (select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
+                        where o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.table_id=r.table_id
+                          and regexp_replace(coalesce(o.customer_phone,''),'[^0-9]','','g')=regexp_replace(g.mobile,'[^0-9]','','g')
+                          and o.created_at<=r.created_at
+                          and (o.created_at at time zone x.timezone)::date=(r.created_at at time zone x.timezone)::date
+                        order by o.created_at desc,o.id desc limit 1)) and b.status='OPEN'
+                    order by b.created_at desc,b.id desc limit 1) as bill_id,
                   (select string_agg(b.number, ', ' order by b.created_at,b.id)
                      from bills b
                     where b.tenant_id=r.tenant_id and b.order_id=coalesce(r.order_id,
@@ -233,7 +233,7 @@ public class QrOrderingController {
             String status=String.valueOf(r.get("status"));
             if(!"PENDING".equals(status) && !("COMPLETE".equals(input.action()) && "ACCEPTED".equals(status))) throw new ApiException(409,"This guest request was already handled. Refresh the queue.");
             if("REJECT".equals(input.action())) { db.update("update qr_service_requests set status='REJECTED',handled_by=?,reason=?,updated_at=now() where tenant_id=? and id=?",a.userId(),input.reason()==null?"":input.reason(),a.tenantId(),id); return Map.of("status","REJECTED"); }
-            if("COMPLETE".equals(input.action())) { db.update("update qr_service_requests set status='COMPLETED',handled_by=?,updated_at=now() where tenant_id=? and id=?",a.userId(),a.tenantId(),id); return Map.of("status","COMPLETED"); }
+            if("COMPLETE".equals(input.action())) throw new ApiException(409,"Guest requests are completed automatically after the linked order is fully settled.");
             if("BILL".equals(r.get("request_type"))) {
                 Map<String,Object> guest=db.one("select mobile from qr_guest_sessions where tenant_id=? and id=?",a.tenantId(),UUID.fromString(String.valueOf(r.get("guest_session_id"))));
                 List<Map<String,Object>> matchingOrders=db.list("""
@@ -243,9 +243,15 @@ public class QrOrderingController {
                           and (o.created_at at time zone x.timezone)::date=(now() at time zone x.timezone)::date
                         order by o.updated_at desc,o.created_at desc,o.id desc limit 1
                         """,a.tenantId(),outlet,table,String.valueOf(guest.get("mobile")));
-                UUID orderId=matchingOrders.isEmpty()?null:UUID.fromString(String.valueOf(matchingOrders.getFirst().get("id")));
+                if(matchingOrders.isEmpty()) throw new ApiException(409,"No active order was found for this guest today. Refresh the table and ask staff for help.");
+                UUID orderId=UUID.fromString(String.valueOf(matchingOrders.getFirst().get("id")));
                 db.update("update qr_service_requests set status='ACCEPTED',handled_by=?,order_id=?,updated_at=now() where tenant_id=? and id=?",a.userId(),orderId,a.tenantId(),id);
-                return Map.of("status","ACCEPTED","message","Bill requested. Use the normal POS bill flow for this table.");
+                List<Map<String,Object>> openBills=db.list("select id from bills where tenant_id=? and order_id=? and status='OPEN' order by created_at desc,id desc limit 1",a.tenantId(),orderId);
+                Map<String,Object> result=new LinkedHashMap<>();
+                result.put("status","ACCEPTED"); result.put("orderId",orderId);
+                result.put("message","Bill request accepted. The order is ready to bill and will complete after settlement.");
+                if(!openBills.isEmpty()) result.put("billId",openBills.getFirst().get("id"));
+                return result;
             }
             if(input.stewardId()==null) throw new ApiException(422,"Choose the waiter for this table before accepting the guest order.");
             UUID guestSessionId=UUID.fromString(String.valueOf(r.get("guest_session_id")));

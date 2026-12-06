@@ -17,7 +17,11 @@ export function qrMatrix(text:string):boolean[][]{
   const align=(cx:number,cy:number)=>{for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)set(cx+dx,cy+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1);};
   const positions=version===4?[6,26]:[6,30];for(const x of positions)for(const y of positions)if(!(x===6&&y===6)&&!(x===6&&y===size-7)&&!(x===size-7&&y===6))align(x,y);
   // Reserve the format-information cells and the fixed dark module.
-  for(let i=0;i<15;i++){const a=i<6?[8,i]:i<8?[8,i+1]:[8,14-i];const b=i<8?[size-1-i,8]:[14-i+size-15,8];set(a[0],a[1],false);set(b[0],b[1],false);}
+  for(let i=0;i<15;i++){
+    const a=i<6?[8,i]:i<8?[8,i+1]:i===8?[7,8]:[14-i,8];
+    const b=i<8?[size-1-i,8]:[8,size-15+i];
+    set(a[0],a[1],false);set(b[0],b[1],false);
+  }
   set(8,size-8,true);
   let bitIndex=0;for(let right=size-1;right>=1;right-=2){if(right===6)right--;for(let vert=0;vert<size;vert++){const y=((right+1)&2)===0?size-1-vert:vert;for(let j=0;j<2;j++){const x=right-j;if(fn[y][x])continue;let bit=bitIndex<codewords.length*8?((codewords[bitIndex>>>3]>>>(7-(bitIndex&7)))&1)!==0:false;bitIndex++;if((x+y)%2===0)bit=!bit;matrix[y][x]=bit;}}}
   const formatData=(1<<3)|0;let rem=formatData<<10;for(let i=14;i>=10;i--)if((rem>>>i)&1)rem^=0x537<<(i-10);const format=((formatData<<10)|rem)^0x5412;

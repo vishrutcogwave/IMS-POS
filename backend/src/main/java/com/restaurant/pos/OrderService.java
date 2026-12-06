@@ -244,9 +244,8 @@ public class OrderService {
             db.audit(a,outlet,nonChargeable?"NC_KOT_SEND":"KOT_SEND","KOT",kot,ncReason,
                     nonChargeable?Map.of("order_id",orderId,"number",number,"department",department,"departmentId",departmentId):Map.of("order_id",orderId,"number",number));
         }
-        // Once the accepted guest items have been sent to the kitchen, the QR
-        // request is fulfilled. Move it out of the active QR queue.
-        db.update("update qr_service_requests set status='COMPLETED',updated_at=now() where tenant_id=? and order_id=? and request_type='ORDER' and status='ACCEPTED'",a.tenantId(),orderId);
+        // Sending a KOT only starts kitchen preparation. Keep the guest request
+        // active until the linked order is fully settled.
         if(nonChargeable) support.assertDiscount(a,order);
         support.bump(a,order);
         var result = detail(a,orderId);
