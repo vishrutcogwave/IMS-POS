@@ -5,7 +5,7 @@ import { ApiError } from './api';
 import type { Amount, DateRange, OrderItem, Outlet, Permission, Session } from './types';
 
 export type Page = 'dashboard' | 'floor' | 'pos' | 'utility' | 'bills' | 'kitchen' | 'order-display' | 'reports' | 'settings' | 'printing' | 'inventory' | 'inventory-reports' | 'qr-requests' | 'profile';
-export interface Navigation { page: Page; orderId?: string; tableId?: string; billId?: string }
+export interface Navigation { page: Page; orderId?: string; tableId?: string; billId?: string; newTableOrder?: boolean }
 export interface Workspace { session: Session; outletId: string; outlet?: Outlet; branchId: string; branchName: string; allBranches: boolean; can: (permission: Permission) => boolean; selectOutlet: (id: string) => void; navigate: (to: Navigation) => void; refreshSession: () => Promise<void>; signedOut: (message?: string) => void }
 export const WorkspaceContext = createContext<Workspace | null>(null);
 export function useWorkspace() { const value = useContext(WorkspaceContext); if (!value) throw new Error('Workspace is unavailable'); return value; }

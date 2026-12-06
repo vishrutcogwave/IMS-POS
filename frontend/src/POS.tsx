@@ -22,12 +22,12 @@ function groupCartItems(items: OrderItem[]) {
   }
   return [...groups.entries()];
 }
-export function POSPage({ initialOrderId, initialTableId }: { initialOrderId?: string; initialTableId?: string }) {
+export function POSPage({ initialOrderId, initialTableId, initialNewTableOrder }: { initialOrderId?: string; initialTableId?: string; initialNewTableOrder?: boolean }) {
   const { outletId, outlet, can, navigate } = useWorkspace(); const format = useMoney();
   const cart = useRef<HTMLElement>(null);
   const [voidQuantity, setVoidQuantity] = useState(1);
   const [selected, setSelected] = useState(initialOrderId || '');
-  const [dialog, setDialog] = useState<OrderDialog>(initialTableId ? { type: 'create' } : null);
+  const [dialog, setDialog] = useState<OrderDialog>(initialTableId ? { type: 'create', newTableOrder: initialNewTableOrder } : null);
   const [group, setGroup] = useState('all');
   const [ncKot, setNcKot] = useState(false);
   const [ncDepartmentId, setNcDepartmentId] = useState('');

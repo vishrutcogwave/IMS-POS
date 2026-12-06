@@ -130,7 +130,7 @@ function WorkspaceApp() {
     switch (page) {
       case 'dashboard': return <DashboardPage />;
       case 'floor': return <TablesPage />;
-      case 'pos': return <POSPage key={`${outletId}-${location.orderId || ''}-${location.tableId || ''}`} initialOrderId={location.orderId} initialTableId={location.tableId} />;
+      case 'pos': return <POSPage key={`${outletId}-${location.orderId || ''}-${location.tableId || ''}-${location.newTableOrder ? 'new' : 'open'}`} initialOrderId={location.orderId} initialTableId={location.tableId} initialNewTableOrder={location.newTableOrder} />;
 
       case 'bills': return <BillsPage initialBillId={location.billId} />;
       case 'kitchen': return <KitchenPage />;
