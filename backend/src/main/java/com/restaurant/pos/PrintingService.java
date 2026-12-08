@@ -240,7 +240,12 @@ public class PrintingService {
         if (designatedPc(a,outlet) != null) return Map.of("jobs", List.of());
         if(!"KITCHEN".equals(a.role())) throw new ApiException(403,"Print claims require a dedicated KITCHEN account");
         List<Map<String,Object>> assignments=db.list("select outlet_id from user_outlets where tenant_id=? and user_id=?",a.tenantId(),a.userId());
-        boolean branchAgent = a.permissions().equals(List.of("PRINT"));
+        // A branch print bridge is provisioned as a KITCHEN login with only
+        // PRINT_JOBS explicitly granted. PRINT itself is injected by the KITCHEN
+        // role and remains unavailable as an owner-assigned permission.
+        boolean branchAgent = "KITCHEN".equals(a.role())
+                && a.permissions().contains("PRINT")
+                && a.permissions().stream().allMatch(permission -> "PRINT".equals(permission) || "PRINT_JOBS".equals(permission));
         if (branchAgent) {
             var branches = db.list("select distinct o.branch_id from user_outlets u join outlets o on o.tenant_id=u.tenant_id and o.id=u.outlet_id where u.tenant_id=? and u.user_id=?", a.tenantId(), a.userId());
             if (branches.size()!=1 || assignments.stream().noneMatch(row -> outlet.equals(id(row.get("outlet_id"))))) {

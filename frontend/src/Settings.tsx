@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer } from 'lucide-react';
+import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText } from 'lucide-react';
 import { api } from './api';
 import { MasterDelete } from './MasterDelete';
 import { StructureDelete } from './StructureDelete';
@@ -9,8 +9,9 @@ import { Badge, Button, CheckField, Empty, Field, label, LoadError, Loading, Mod
 import { ItemWorkbookActions, MenuMasterPage } from './MenuMasters';
 import { DayEndEmailSettingsPage } from './DayEndEmailSettings';
 import { PrintPoliciesPage } from './PrintPolicies';
+import { BillChargeMasters } from './BillChargeMasters';
 
-type SettingsTab = 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'tables' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies';
+type SettingsTab = 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies';
 const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'outlets', title: 'Branches & outlets', Icon: Building2 },
   { id: 'tables', title: 'Tables', Icon: MapPin },
@@ -19,6 +20,7 @@ const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'items', title: 'Items', Icon: UtensilsCrossed },
   { id: 'units', title: 'Units', Icon: Settings2 },
   { id: 'taxes', title: 'Taxes', Icon: FilePenLine },
+  { id: 'bill-charges', title: 'Extra charges', Icon: ReceiptText },
   { id: 'stewards', title: 'Stewards', Icon: Users },
   { id: 'nc-departments', title: 'NC Departments', Icon: Building2 },
   { id: 'print-policies', title: 'Print Rules', Icon: Printer },
@@ -26,7 +28,7 @@ const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'team', title: 'Branch logins & permissions', Icon: Users },
   { id: 'business', title: 'Business', Icon: Store },
 ];
-const outletTabs: SettingsTab[] = ['tables', 'groups', 'categories', 'items', 'units', 'taxes', 'nc-departments'];
+const outletTabs: SettingsTab[] = ['tables', 'groups', 'categories', 'items', 'units', 'taxes', 'bill-charges', 'nc-departments'];
 const roleDescriptions: Record<Role, string> = {
   OWNER: 'All permissions, all outlets, including owner account management.',
   MANAGER: 'Can run the selected outlets, including permitted settings and reports. Only the property owner manages branch logins.',
@@ -59,7 +61,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     if (!edit?.entity && id && edit?.kind === 'groups') { setGroupId(id); setTab('categories'); }
     if (!edit?.entity && id && edit?.kind === 'categories') { setItemCategory(id); setTab('items'); }
   };
-  if (!can('SETTINGS') || !['OWNER', 'MANAGER'].includes(session.user.role)) return <Empty title="Settings are restricted" text="Only owners and managers can manage restaurant configuration." />;
+  if (!can('SETTINGS')) return <Empty title="Settings are restricted" text="Your login does not have permission to manage restaurant configuration." />;
   return <div className="page"><PageHeader title="Masters" description="Manage branches, outlets, tables, menus, and staff." actions={<Refresh onClick={state.reload} busy={state.loading} />} /><div className="settings-tabs tabs">{tabs.filter(t => (t.id !== 'team' || can('USERS')) && (t.id !== 'day-end-email' || session.user.role === 'OWNER')).map(({ id, title, Icon }) => <button key={id} className={tab === id ? 'active' : ''} disabled={outletTabs.includes(id) && !outletId} onClick={() => setTab(id)}><Icon size={17} />{title}</button>)}</div>{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !data ? <Loading /> : data && <>
     {outletTabs.includes(tab) && selectedOutlet && <section className="card masters-outlet">
       <Field label="Setup outlet"><select aria-label="Setup outlet" value={outletId}
@@ -138,8 +140,9 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     </section>}
     {(tab === 'units' || tab === 'taxes') && selectedOutlet && <MenuMasterPage key={outletId + tab}
       kind={tab} outletId={outletId} units={scoped(data.units)} taxes={scoped(data.taxes)} onSaved={saved} />}
+    {tab === 'bill-charges' && selectedOutlet && <BillChargeMasters key={outletId} outletId={outletId} outletName={selectedOutlet.name} />}
     {tab === 'tables' && selectedOutlet && <section className="card"><div className="section-heading"><div><h2>Tables</h2><p>Tables for {selectedOutlet.name}</p></div><div className="heading-actions">{can('ORDER') && <Button className="secondary" onClick={() => navigate({ page: 'floor' })}>View tables</Button>}<Button onClick={() => open('tables')}><Plus size={16} />Add table</Button></div></div>{scoped(data.tables).length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Table name</th><th>Seats</th><th /></tr></thead><tbody><PaginatedRows rows={scoped(data.tables)} columns={3} renderRow={t => <tr key={t.id}><td><strong>{t.name}</strong></td><td>{t.seats}</td><td><div className="heading-actions">{editButton('tables', t)}<MasterDelete kind="tables" id={t.id} outletId={outletId} name={t.name} onDeleted={saved} /></div></td></tr>} /></tbody></table></div> : <Empty title="Give every guest a place" text="Create tables for the selected outlet." />}</section>}
-    {tab === 'team' && <section className="card"><div className="section-heading"><div><h2>Branch logins</h2><p>Each login has a role, one branch and explicitly assigned outlets.</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('users')}><Plus size={16} />Create branch login</Button>}</div><div className="notice info"><ShieldCheck size={20} /><span>New accounts receive an initial password that you share securely. No invitation email is sent. Editing access can revoke active sessions.</span></div>{data.users.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Team member</th><th>Role</th><th>Outlet access</th><th>Allowed actions</th><th>Status</th><th /></tr></thead><tbody><PaginatedRows rows={data.users} columns={6} renderRow={u => <tr key={u.id}><td><strong>{u.name}</strong><small>{u.email}</small></td><td><Badge>{label(u.role)}</Badge></td><td>{u.role === 'OWNER' ? 'All outlets' : (u.outlet_ids || []).map(id => data.outlets.find(o => o.id === id)?.name || 'Assigned outlet').join(', ') || 'No outlets assigned'}</td><td>{(u.permitted_actions ?? data.rolePermissions[u.role]).filter(permission => permission !== 'PRINT').map(label).join(', ')}</td><td><Badge status={u.active === false ? 'DISABLED' : 'AVAILABLE'}>{u.active === false ? 'Inactive' : 'Active'}</Badge></td><td>{session.user.role === 'OWNER' ? editButton('users', u) : <span className="small-text muted">Owner only</span>}</td></tr>} /></tbody></table></div> : <Empty title="No team accounts available" text="Create a team member or verify your user-management permission." />}<div className="role-guide"><h3>Clear responsibilities</h3>{Object.entries(roleDescriptions).map(([role, description]) => <div key={role}><strong>{label(role)}</strong><p>{description}</p></div>)}</div></section>}
+    {tab === 'team' && <section className="card"><div className="section-heading"><div><h2>Branch logins</h2><p>Each login has a role, one branch and explicitly assigned outlets.</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('users')}><Plus size={16} />Create branch login</Button>}</div><div className="notice info"><ShieldCheck size={20} /><span>New accounts receive an initial password that you share securely. No invitation email is sent. Editing access can revoke active sessions.</span></div>{data.users.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Team member</th><th>Role</th><th>Outlet access</th><th>Allowed actions</th><th>Discount limit</th><th>Status</th><th /></tr></thead><tbody><PaginatedRows rows={data.users} columns={7} renderRow={u => <tr key={u.id}><td><strong>{u.name}</strong><small>{u.email}</small></td><td><Badge>{label(u.role)}</Badge></td><td>{u.role === 'OWNER' ? 'All outlets' : (u.outlet_ids || []).map(id => data.outlets.find(o => o.id === id)?.name || 'Assigned outlet').join(', ') || 'No outlets assigned'}</td><td>{(u.permitted_actions ?? data.rolePermissions[u.role]).filter(permission => permission !== 'PRINT').map(label).join(', ')}</td><td>{u.role === 'OWNER' ? 'No limit' : `${Number(u.discount_limit_percent ?? 100)}%`}</td><td><Badge status={u.active === false ? 'DISABLED' : 'AVAILABLE'}>{u.active === false ? 'Inactive' : 'Active'}</Badge></td><td>{session.user.role === 'OWNER' ? editButton('users', u) : <span className="small-text muted">Owner only</span>}</td></tr>} /></tbody></table></div> : <Empty title="No team accounts available" text="Create a team member or verify your user-management permission." />}<div className="role-guide"><h3>Clear responsibilities</h3>{Object.entries(roleDescriptions).map(([role, description]) => <div key={role}><strong>{label(role)}</strong><p>{description}</p></div>)}</div></section>}
     {tab === 'stewards' && <section className="card">
       <div className="section-heading"><div><h2>Branch stewards</h2><p>Manage one steward list shared by every outlet in the branch.</p></div></div>
       <Field label="Branch"><select value={stewardBranchId || selectedOutlet?.branch_id || ''} onChange={event => setStewardBranchId(event.target.value)}>
@@ -239,7 +242,7 @@ function initialValues(kind: SetupKind, entity?: SetupEntity): FormValues {
   if (kind === 'categories') { const e = entity as Category | undefined; return { ...common, department: e?.department || 'Kitchen', groupId: e?.group_id || '', sortOrder: String(e?.sort_order ?? 0) }; }
   if (kind === 'items') { const e = entity as MenuItem | undefined; return { ...common, categoryId: e?.category_id || '', unitId: e?.unit_id || '', taxId: e?.tax_id || '', description: e?.description || '', price: String(e?.price ?? ''), taxRate: String(e?.tax_rate ?? 0), available: e?.available ?? true, vegetarian: e?.vegetarian ?? true }; }
   if (kind === 'tables') { const e = entity as RestaurantTable | undefined; return { ...common, section: e?.section || 'Tables', seats: String(e?.seats ?? 2) }; }
-  if (kind === 'users') { const e = entity as User | undefined; return { ...common, email: e?.email || '', password: '', role: e?.role || 'WAITER', active: e?.active ?? true }; }
+  if (kind === 'users') { const e = entity as User | undefined; return { ...common, email: e?.email || '', password: '', role: e?.role || 'WAITER', active: e?.active ?? true, discountLimitPercent: String(e?.discount_limit_percent ?? (e ? 100 : 0)) }; }
   const e = entity as PrinterEntity | undefined; return { ...common, deviceKey: e?.device_key || '', documentType: e?.document_type || 'KOT', paperWidth: String(e?.paper_width ?? 80), copies: String(e?.copies ?? 1), enabled: e?.enabled ?? true, isFallback: e?.is_fallback ?? false, isReceipt: e?.is_receipt ?? false, template: e?.template || 'STANDARD' };
 }
 function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved }: { kind: SetupKind; entity?: SetupEntity; categoryId?: string; groupId?: string; data: Settings; onClose: () => void; onSaved: (id?: string) => Promise<void> }) {
@@ -254,6 +257,8 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
   const [permissions, setPermissions] = useState<Permission[] | null>(configuredUser?.permitted_actions ?? null);
   const role = str('role') as Role;
   const rolePermissions = (data.rolePermissions[role] || []).filter(permission => permission !== 'PRINT');
+  const permissionCatalog = (data.permissionCatalog || []).filter(permission => permission !== 'PRINT');
+  const canDiscount = role !== 'OWNER' && permissionCatalog.includes('DISCOUNT') && (permissions ?? rolePermissions).includes('DISCOUNT');
   const assignedOutlets = data.outlets.filter(row => row.branch_id === branchId);
   const tax = data.taxes.find(entry => entry.outlet_id === outletId && entry.id === str('taxId'));
   const csv = (key: string) => [...new Set(str(key).split(',').map(s => s.trim().toUpperCase()).filter(Boolean))];
@@ -284,6 +289,7 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
         }
         if (permissions?.length === 0) throw new Error('Choose at least one allowed action for this login.');
         await api.saveSetup('users', { name, email: str('email'), role, outletIds: role === 'OWNER' ? (configuredUser?.outlet_ids || []) : access,
+          discountLimitPercent: canDiscount ? Number(str('discountLimitPercent')) : 0,
           ...(permissions && role !== 'OWNER' ? { permissions } : {}),
           ...(entity ? { active: bool('active') } : { password: str('password') }) }, entity?.id);
         break;
@@ -321,10 +327,12 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
       <h3>What this user can do</h3>
       <CheckField label="Customize this login’s permissions" checked={permissions !== null}
         onChange={checked => setPermissions(checked ? [...rolePermissions] : null)} />
-      <div className="outlet-checkboxes">{rolePermissions.map(permission => <CheckField key={permission}
+      <p className="small-text muted">Choose any supported permission for this login. The role is a label; these selections control access.</p>
+      <div className="outlet-checkboxes">{permissionCatalog.map(permission => <CheckField key={permission}
         label={permission === 'USERS' ? 'View branch users' : permission === 'SUPPLIER_MANAGE' ? 'Manage suppliers' : ({QR_REQUESTS:'View and handle QR order requests',PURCHASE:'Legacy purchase access',PURCHASE_VIEW:'View purchase orders',PURCHASE_CREATE:'Create purchase orders',PURCHASE_EDIT:'Edit draft purchase orders',PURCHASE_APPROVE:'Approve purchase orders',PURCHASE_RECEIVE:'Receive delivered stock',PURCHASE_RETURN:'Record supplier returns'} as Partial<Record<Permission,string>>)[permission] || label(permission)} disabled={permissions === null}
         checked={(permissions ?? rolePermissions).includes(permission)} onChange={checked =>
           setPermissions(current => checked ? [...(current ?? []), permission] : (current ?? []).filter(value => value !== permission))} />)}</div>
+      {canDiscount && <Field label="Maximum bill discount (%)" hint="Staff can apply up to this percentage of item subtotal. Owners can still approve a higher discount."><input type="number" min="0" max="100" step="0.01" required value={str('discountLimitPercent')} onChange={event => set('discountLimitPercent', event.target.value)} /></Field>}
     </>}{entity && toggle('active', 'Account is active')}</>}
     {kind === 'printers' && <><div className="form-grid">{text('deviceKey', 'Local device alias', { pattern: '[A-Za-z0-9_-]+', hint: 'A local alias such as kitchen or receipt. No host address or executable.' })}{select('documentType', 'Document type', [{ id: 'KOT', name: 'KOT printer' }, { id: 'BILL', name: 'Receipts' }, { id: 'BOTH', name: 'KOT and bill printer' }])}{select('paperWidth', 'Paper width', [{ id: '58', name: '58 mm' }, { id: '80', name: '80 mm' }])}{text('copies', 'Copies per job', { type: 'number', min: 1, max: 5, step: '1' })}</div>{text('template', 'Receipt / ticket template', { hint: 'Template identifier used by your local print agent, e.g. STANDARD.' })}<div className="form-grid">{toggle('enabled', 'Printer is enabled')}{toggle('isFallback', 'KOT fallback for unmapped categories')}{toggle('isReceipt', 'Print bills on this printer')}</div><div className="notice warning">An enabled receipt printer is required to settle a bill. Configuration alone does not connect or test a physical device; use the Print queue to queue a test.</div></>}
   </fieldset>{action.feedback}<div className="modal-actions"><Button type="button" className="subtle" onClick={onClose} disabled={action.busy}>Back</Button><Button busy={action.busy} disabled={action.blocked}><Save size={16} />{entity ? 'Save changes' : `Create ${singular[kind]}`}</Button></div></form></Modal>;

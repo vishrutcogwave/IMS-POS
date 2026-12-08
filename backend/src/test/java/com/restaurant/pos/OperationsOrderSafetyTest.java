@@ -77,6 +77,8 @@ class OperationsOrderSafetyTest {
     @Test void changedDiscountRequiresPermissionButSameDiscountDoesNot() {
         Actor cashier=new Actor(actor.tenantId(),actor.userId(),"CASHIER","Cashier","cashier@test.invalid");
         when(support.order(cashier,orderId,true)).thenReturn(order);
+        doAnswer(call -> { ((Actor) call.getArgument(0)).require("DISCOUNT"); return null; })
+                .when(support).assertDiscountIncrease(eq(cashier),any(BigDecimal.class),any(BigDecimal.class),any(BigDecimal.class));
         assertEquals(403,assertThrows(ApiException.class,() -> service.edit(cashier,orderId,new OperationsDtos.EditOrder(3,null,null,new BigDecimal("1.00")))).status());
         verify(db,never()).update(anyString(),any(Object[].class));
     }

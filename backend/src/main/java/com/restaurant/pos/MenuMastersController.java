@@ -23,8 +23,55 @@ public class MenuMastersController {
 
     record Master(@NotNull UUID outletId, @NotBlank @Size(max=80) String name,
                   @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal rate) {}
+    record BillChargeMaster(@NotNull UUID outletId, @NotBlank @Size(max=120) String name,
+                  @NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=10,fraction=2) BigDecimal amount, @NotNull Boolean active) {}
     record NamedMaster(@NotNull UUID outletId, @NotBlank @Size(max=120) String name, @NotNull Boolean active) {}
     record BranchNamedMaster(@NotNull UUID branchId, @NotBlank @Size(max=120) String name, @NotNull Boolean active) {}
+
+    @GetMapping("/bill-charges")
+    List<Map<String,Object>> billCharges(@RequestParam UUID outletId) {
+        Actor actor=Actor.current();
+        if(!actor.can("BILL") && !actor.can("SETTINGS")) throw new ApiException(403,"You do not have permission to view bill charge options.");
+        return db.tx(actor,()-> {
+            db.outlet(actor,outletId);
+            return db.list("select id,outlet_id,name,amount,active from bill_charge_masters where tenant_id=? and outlet_id=? order by active desc,name,id",actor.tenantId(),outletId);
+        });
+    }
+
+    @PostMapping("/bill-charges")
+    Map<String,Object> createBillCharge(@Valid @RequestBody BillChargeMaster value) { return saveBillCharge(Actor.current(),null,value); }
+
+    @PutMapping("/bill-charges/{id}")
+    Map<String,Object> updateBillCharge(@PathVariable UUID id,@Valid @RequestBody BillChargeMaster value) { return saveBillCharge(Actor.current(),id,value); }
+
+    @DeleteMapping("/bill-charges/{id}")
+    Map<String,Object> deleteBillCharge(@PathVariable UUID id,@RequestParam UUID outletId) {
+        Actor actor=Actor.current(); actor.require("SETTINGS");
+        return db.tx(actor,()-> {
+            db.outlet(actor,outletId);
+            Map<String,Object> master=db.one("select id,name from bill_charge_masters where tenant_id=? and outlet_id=? and id=? for update",actor.tenantId(),outletId,id);
+            boolean used=!db.list("select id from bills where tenant_id=? and outlet_id=? and extra_charges @> ?::jsonb limit 1",actor.tenantId(),outletId,db.json(List.of(Map.of("masterId",id.toString())))).isEmpty();
+            if(used) db.update("update bill_charge_masters set active=false,updated_at=now() where tenant_id=? and outlet_id=? and id=?",actor.tenantId(),outletId,id);
+            else db.update("delete from bill_charge_masters where tenant_id=? and outlet_id=? and id=?",actor.tenantId(),outletId,id);
+            db.audit(actor,outletId,"BILL_CHARGE_MASTER_DELETE","BILL_CHARGE_MASTER",id,"",Map.of("name",master.get("name"),"deactivated",used));
+            return Map.of("status",used?"DEACTIVATED":"DELETED");
+        });
+    }
+
+    private Map<String,Object> saveBillCharge(Actor actor,UUID id,BillChargeMaster value) {
+        actor.require("SETTINGS");
+        return db.tx(actor,()-> {
+            db.outlet(actor,value.outletId());
+            UUID masterId=id==null?UUID.randomUUID():id; String name=value.name().strip();
+            if(!db.list("select id from bill_charge_masters where tenant_id=? and outlet_id=? and lower(name)=lower(?) and id<>?",actor.tenantId(),value.outletId(),name,masterId).isEmpty())
+                throw new ApiException(409,"An extra charge with this name already exists in this outlet.",Map.of("name","Choose a unique charge name."));
+            Map<String,Object> row=id==null
+                ? db.one("insert into bill_charge_masters(id,tenant_id,outlet_id,name,amount,active) values(?,?,?,?,?,?) returning id,outlet_id,name,amount,active",masterId,actor.tenantId(),value.outletId(),name,value.amount(),value.active())
+                : db.one("update bill_charge_masters set name=?,amount=?,active=?,updated_at=now() where tenant_id=? and outlet_id=? and id=? returning id,outlet_id,name,amount,active",name,value.amount(),value.active(),actor.tenantId(),value.outletId(),id);
+            db.audit(actor,value.outletId(),id==null?"BILL_CHARGE_MASTER_CREATE":"BILL_CHARGE_MASTER_UPDATE","BILL_CHARGE_MASTER",masterId,"",row);
+            return row;
+        });
+    }
 
     @PostMapping("/nc-departments")
     Map<String,Object> createNcDepartment(@Valid @RequestBody NamedMaster value) {

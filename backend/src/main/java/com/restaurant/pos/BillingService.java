@@ -23,6 +23,42 @@ public class BillingService {
         for(Map<String,Object> row:rows) { Object billItemId=row.get("id"); Map<String,Object> snapshot=object(row.get("snapshot")); snapshot.remove("id"); snapshot.remove("quantity"); snapshot.remove("tenant_id"); row.putAll(snapshot); row.put("bill_item_id",billItemId); }
         return rows;
     }
+    private List<Map<String,Object>> resolveCharges(Actor a,UUID outlet,List<OperationsDtos.ExtraCharge> requested,List<Map<String,Object>> existing) {
+        if(requested==null) return existing==null?List.of():existing;
+        Map<String,Map<String,Object>> prior=new HashMap<>();
+        for(Map<String,Object> charge:existing==null?List.<Map<String,Object>>of():existing) prior.put(text(charge.get("masterId")),charge);
+        Set<UUID> unique=new HashSet<>(); List<Map<String,Object>> result=new ArrayList<>();
+        for(OperationsDtos.ExtraCharge selection:requested) {
+            UUID master=selection.masterId();
+            if(!unique.add(master)) throw new ApiException(422,"Select each extra charge only once.");
+            Map<String,Object> old=prior.get(master.toString());
+            if(old!=null) { result.add(old); continue; }
+            List<Map<String,Object>> rows=db.list("select id,name,amount from bill_charge_masters where tenant_id=? and outlet_id=? and id=? and active=true",a.tenantId(),outlet,master);
+            if(rows.isEmpty()) throw new ApiException(422,"An extra charge is unavailable in this outlet. Refresh the charge list and retry.");
+            Map<String,Object> row=rows.getFirst();
+            result.add(Map.of("masterId",master.toString(),"name",text(row.get("name")),"amount",OperationsMoney.amount(row.get("amount"))));
+        }
+        return result;
+    }
+    private BigDecimal discountAmount(String type,BigDecimal value,BigDecimal subtotal) {
+        if(value==null) return OperationsMoney.ZERO;
+        BigDecimal requested=OperationsMoney.money(value);
+        if("PERCENT".equals(type)) {
+            if(requested.compareTo(new BigDecimal("100"))>0) throw new ApiException(422,"Discount percentage must be between 0 and 100.");
+            return OperationsMoney.money(subtotal.multiply(requested).divide(new BigDecimal("100"),2,java.math.RoundingMode.HALF_UP));
+        }
+        if(requested.compareTo(subtotal)>0) throw new ApiException(422,"Discount exceeds the bill item subtotal.");
+        return requested;
+    }
+    private BigDecimal chargeTotal(List<Map<String,Object>> charges) {
+        return OperationsMoney.money(charges.stream().map(charge->OperationsMoney.amount(charge.get("amount"))).reduce(OperationsMoney.ZERO,BigDecimal::add));
+    }
+    private Map<String,Object> totalsWithCharges(List<Map<String,Object>> lines,List<Map<String,Object>> charges) {
+        Map<String,Object> totals=OperationsMoney.totals(lines); BigDecimal amount=chargeTotal(charges);
+        totals.put("subtotal",OperationsMoney.money(OperationsMoney.amount(totals.get("subtotal")).add(amount)));
+        totals.put("total",OperationsMoney.money(OperationsMoney.amount(totals.get("total")).add(amount)));
+        return totals;
+    }
     public Map<String,Object> detail(Actor a,UUID billId) {
         Map<String,Object> bill=new LinkedHashMap<>(support.bill(a,billId,false)); UUID outlet=id(bill.get("outlet_id"));
         bill.put("items",items(a,bill));
@@ -68,16 +104,23 @@ public class BillingService {
         if(lines.stream().anyMatch(l -> integer(l.get("quantity"))!=integer(l.get("sent_quantity")))) throw new ApiException(409,"Send every active item to the kitchen before creating bills");
         List<Map<String,Object>> snapshots=new ArrayList<>();
         for(Map<String,Object> line:lines) snapshots.add(support.snapshot(a,outlet,line));
-        List<Map<String,Object>> priced=OperationsMoney.price(snapshots,OperationsMoney.amount(order.get("discount")));
+        BigDecimal baseSubtotal=snapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
+        BigDecimal chosenDiscount=request.discountValue()==null?OperationsMoney.amount(order.get("discount")):discountAmount(request.discountType(),request.discountValue(),baseSubtotal);
+        support.assertDiscountIncrease(a,baseSubtotal,OperationsMoney.amount(order.get("discount")),chosenDiscount);
+        List<Map<String,Object>> priced=OperationsMoney.price(snapshots,chosenDiscount);
         if(request.ncBill() && (request.groups()!=null || lines.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable")))))
             throw new ApiException(422,"An NC bill requires a single bill containing only items sent on NC KOTs.");
+        if(request.groups()!=null && request.extraCharges()!=null && !request.extraCharges().isEmpty()) throw new ApiException(422,"Extra charges can be added only to a single bill, not split bills.");
+        if(request.ncBill() && request.extraCharges()!=null && !request.extraCharges().isEmpty()) throw new ApiException(422,"Extra charges cannot be added to a zero-amount NC bill.");
         List<List<Map<String,Object>>> groups=split(priced,request.groups());
         List<Map<String,Object>> receiptPrinters=printing.receiptPrinters(a,outlet);
         boolean printBeforePayment=printing.autoPrint(a,outlet,"bill_before_payment");
         List<UUID> previewJobIds=new ArrayList<>();
         for(List<Map<String,Object>> group:groups) {
             boolean nc=group.stream().allMatch(line -> Boolean.TRUE.equals(line.get("non_chargeable")));
-            Map<String,Object> totals=OperationsMoney.totals(group);
+            List<Map<String,Object>> oldCharges=editingBill==null?List.of():objects(editingBill.get("extra_charges"));
+            List<Map<String,Object>> charges=request.groups()==null?resolveCharges(a,outlet,request.extraCharges(),oldCharges):List.of();
+            Map<String,Object> totals=totalsWithCharges(group,charges);
             UUID bill=editingBill==null?UUID.randomUUID():id(editingBill);
             OperationsSupport.NumberedDocument allocated=editingBill==null?support.billNumber(a,outlet,nc):null;
             String number=editingBill==null?allocated.number():text(editingBill.get("number"));
@@ -86,18 +129,19 @@ public class BillingService {
                 Object beforeItems=items(a,editingBill).stream().map(row -> object(row.get("snapshot"))).toList();
                 Map<String,Object> before=Map.of("subtotal",editingBill.get("subtotal"),"discount",editingBill.get("discount"),"tax",editingBill.get("tax"),"total",editingBill.get("total"),"items",beforeItems);
                 db.update("delete from bill_items where tenant_id=? and bill_id=?",a.tenantId(),bill);
-                db.update("update bills set status='OPEN',subtotal=?,discount=?,tax=?,total=?,non_chargeable=?,version=version+1 where tenant_id=? and outlet_id=? and id=? and status='EDITING'",
-                        totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),nc,a.tenantId(),outlet,bill);
+                db.update("update bills set status='OPEN',subtotal=?,discount=?,tax=?,total=?,non_chargeable=?,extra_charges=?::jsonb,version=version+1 where tenant_id=? and outlet_id=? and id=? and status='EDITING'",
+                        totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),nc,db.json(charges),a.tenantId(),outlet,bill);
                 printing.supersedePendingBillPreviews(a,outlet,bill,"Superseded by updated bill preview");
                 db.audit(a,outlet,"BILL_MODIFY","BILL",bill,text(editingBill.get("reason")),Map.of("number",number,"phase","ITEMS_SAVED","before",before,
                         "after",Map.of("subtotal",totals.get("subtotal"),"discount",totals.get("discount"),"tax",totals.get("tax"),"total",totals.get("total"),"items",group)));
             } else {
-                db.update("insert into bills(id,tenant_id,outlet_id,order_id,number,number_series,subtotal,discount,tax,total,non_chargeable) values(?,?,?,?,?,?,?,?,?,?,?)",bill,a.tenantId(),outlet,orderId,number,numberSeries,totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),nc);
+                db.update("insert into bills(id,tenant_id,outlet_id,order_id,number,number_series,subtotal,discount,tax,total,non_chargeable,extra_charges) values(?,?,?,?,?,?,?,?,?,?,?,?::jsonb)",bill,a.tenantId(),outlet,orderId,number,numberSeries,totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),nc,db.json(charges));
                 db.audit(a,outlet,"BILL_CREATE","BILL",bill,"",Map.of("order_id",orderId,"number",number,"totals",totals));
             }
             for(Map<String,Object> line:group) db.update("insert into bill_items(id,tenant_id,bill_id,order_item_id,quantity,snapshot) values(?,?,?,?,?,?::jsonb)",UUID.randomUUID(),a.tenantId(),bill,id(line),line.get("quantity"),db.json(line));
             Map<String,Object> preview=printing.payload(a,order,nc?"NC BILL PREVIEW":"BILL PREVIEW",number,group);
             for(String key:List.of("subtotal","discount","tax","total")) preview.put(key,totals.get(key));
+            preview.put("extraCharges",charges);
             preview.put("billId",bill); preview.put("billStatus","UNPAID"); preview.put("payments",List.of());
             for(Map<String,Object> printer:receiptPrinters)
                 previewJobIds.add(id(printing.enqueue(a,outlet,id(printer),"BILL_PREVIEW",bill,null,preview,printBeforePayment)));
@@ -149,16 +193,36 @@ public class BillingService {
         UUID outletId=id(bill.get("outlet_id")); Map<String,Object> outlet=support.outlet(a,outletId);
         Map<String,Object> order=support.order(a,id(bill.get("order_id")),true);
         if(!"BILL_PENDING".equals(order.get("status"))) throw new ApiException(409,"Order is not awaiting payment");
-        PaymentAmounts amounts=validatePayments(bill,outlet,request);
+        List<Map<String,Object>> beforeCharges=objects(bill.get("extra_charges"));
+        List<Map<String,Object>> charges=resolveCharges(a,outletId,request.extraCharges(),beforeCharges);
+        if(Boolean.TRUE.equals(bill.get("non_chargeable")) && !charges.isEmpty()) throw new ApiException(422,"NC bills cannot include extra charges.");
+        List<Map<String,Object>> existingItems=items(a,bill);
+        List<Map<String,Object>> lineSnapshots=existingItems.stream().map(row->object(row.get("snapshot"))).toList();
+        BigDecimal itemsSubtotal=lineSnapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
+        BigDecimal requestedDiscount=request.discountValue()==null?OperationsMoney.amount(bill.get("discount")):discountAmount(request.discountType(),request.discountValue(),itemsSubtotal);
+        support.assertDiscountIncrease(a,itemsSubtotal,OperationsMoney.amount(bill.get("discount")),requestedDiscount);
+        List<Map<String,Object>> priced=OperationsMoney.price(lineSnapshots,requestedDiscount);
+        Map<String,Object> totals=totalsWithCharges(priced,charges);
+        Map<String,Object> settledBill=new LinkedHashMap<>(bill);
+        for(String key:List.of("subtotal","discount","tax","total")) settledBill.put(key,totals.get(key));
+        settledBill.put("extra_charges",charges);
+        PaymentAmounts amounts=validatePayments(settledBill,outlet,request);
         BigDecimal tender=amounts.tender(), change=amounts.change();
 
         // Validate receipt routing before any settlement or payment writes.
         List<Map<String,Object>> printers=printing.receiptPrinters(a,outletId);
         boolean printAfterSettlement=printing.autoPrint(a,outletId,"receipt_after_settlement");
-        List<Map<String,Object>> lineSnapshots=items(a,bill).stream().map(i -> object(i.get("snapshot"))).toList();
-        Map<String,Object> receipt=printing.payload(a,order,Boolean.TRUE.equals(bill.get("non_chargeable"))?"NC BILL":"RECEIPT",text(bill.get("number")),lineSnapshots);
-        for(String key:List.of("subtotal","discount","tax","total")) receipt.put(key,bill.get(key));
+        Map<String,Object> receipt=printing.payload(a,order,Boolean.TRUE.equals(bill.get("non_chargeable"))?"NC BILL":"RECEIPT",text(bill.get("number")),priced);
+        for(String key:List.of("subtotal","discount","tax","total")) receipt.put(key,totals.get(key));
+        receipt.put("extraCharges",charges);
         receipt.put("payments",request.payments()); receipt.put("cashTendered",tender); receipt.put("change",change); receipt.put("billId",billId);
+        for(int i=0;i<priced.size();i++) {
+            Map<String,Object> snapshot=object(existingItems.get(i).get("snapshot"));
+            for(String key:List.of("subtotal","discount","tax","total")) snapshot.put(key,priced.get(i).get(key));
+            db.update("update bill_items set snapshot=?::jsonb where tenant_id=? and bill_id=? and id=?",db.json(snapshot),a.tenantId(),billId,id(existingItems.get(i).get("bill_item_id")));
+        }
+        db.update("update bills set subtotal=?,discount=?,tax=?,total=?,extra_charges=?::jsonb where tenant_id=? and outlet_id=? and id=? and status='OPEN' and version=?",
+                totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),db.json(charges),a.tenantId(),outletId,billId,request.version());
         for(OperationsDtos.Payment payment:request.payments()) db.update("insert into payments(id,tenant_id,bill_id,method,amount,reference) values(?,?,?,?,?,?)",UUID.randomUUID(),a.tenantId(),billId,payment.method(),OperationsMoney.money(payment.amount()),text(payment.reference()));
         db.update("update bills set status='PAID',version=version+1,settled_at=now() where tenant_id=? and outlet_id=? and order_id=? and id=?",a.tenantId(),outletId,id(order),billId);
         var printJobs = new ArrayList<UUID>();
@@ -166,7 +230,7 @@ public class BillingService {
         boolean allPaid=db.list("select id from bills where tenant_id=? and outlet_id=? and order_id=? and status='OPEN'",a.tenantId(),outletId,id(order)).isEmpty();
         db.update("update orders set status=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",allPaid?"SETTLED":"BILL_PENDING",a.tenantId(),outletId,id(order));
         if(allPaid) db.update("update qr_service_requests set status='COMPLETED',updated_at=now() where tenant_id=? and outlet_id=? and order_id=? and status='ACCEPTED' and request_type in ('ORDER','BILL')",a.tenantId(),outletId,id(order));
-        db.audit(a,outletId,"BILL_SETTLE","BILL",billId,"",Map.of("number",bill.get("number"),"order_id",id(order),"total",bill.get("total"),"payments",request.payments(),"cash_tendered",tender,"change",change,"table_id",text(order.get("table_id"))));
+        db.audit(a,outletId,"BILL_SETTLE","BILL",billId,"",Map.of("number",bill.get("number"),"order_id",id(order),"total",totals.get("total"),"discount",totals.get("discount"),"extra_charges_before",beforeCharges,"extra_charges",charges,"payments",request.payments(),"cash_tendered",tender,"change",change,"table_id",text(order.get("table_id"))));
         var result = detail(a,billId);
         result.put("print_job_ids",printJobs);
         result.put("receipt_auto_printed",printAfterSettlement);
@@ -300,7 +364,9 @@ public class BillingService {
         if(siblings(a,bill).size()!=1) throw new ApiException(409,"Split bills must be cancelled together and regenerated before modifications");
         List<Map<String,Object>> rows=items(a,bill);
         List<Map<String,Object>> snapshots=rows.stream().map(row -> object(row.get("snapshot"))).toList();
-        List<Map<String,Object>> priced=OperationsMoney.price(snapshots,OperationsMoney.money(request.discount())); Map<String,Object> totals=OperationsMoney.totals(priced);
+        BigDecimal itemSubtotal=snapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
+        BigDecimal newDiscount=OperationsMoney.money(request.discount()); support.assertDiscountIncrease(a,itemSubtotal,OperationsMoney.amount(bill.get("discount")),newDiscount);
+        List<Map<String,Object>> priced=OperationsMoney.price(snapshots,newDiscount); Map<String,Object> totals=totalsWithCharges(priced,objects(bill.get("extra_charges")));
         for(int i=0;i<rows.size();i++) db.update("update bill_items set snapshot=?::jsonb where tenant_id=? and bill_id=? and id=?",db.json(priced.get(i)),a.tenantId(),billId,id(rows.get(i)));
         db.update("update bills set subtotal=?,discount=?,tax=?,total=?,reason=?,version=version+1 where tenant_id=? and outlet_id=? and id=?",totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),request.reason(),a.tenantId(),outlet,billId);
         db.update("update orders set discount=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.discount(),a.tenantId(),outlet,id(bill.get("order_id")));
@@ -358,7 +424,7 @@ public class BillingService {
             snapshots.add(snapshot); rowIds.add(rowId); orderItemIds.add(orderItem);
         }
         List<Map<String,Object>> priced=OperationsMoney.price(snapshots,OperationsMoney.amount(bill.get("discount")));
-        Map<String,Object> totals=OperationsMoney.totals(priced);
+        Map<String,Object> totals=totalsWithCharges(priced,objects(bill.get("extra_charges")));
         if(Boolean.TRUE.equals(bill.get("non_chargeable")) && priced.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable"))))
             throw new ApiException(422,"An NC bill can only contain non-chargeable items.");
         Map<String,Object> before=Map.of("subtotal",bill.get("subtotal"),"discount",bill.get("discount"),"tax",bill.get("tax"),"total",bill.get("total"),"items",beforeRows.stream().map(r -> r.get("snapshot")).toList());
@@ -406,6 +472,7 @@ public class BillingService {
         List<Map<String,Object>> lines=items(a,bill);
         Map<String,Object> receipt=printing.payload(a,order,"CORRECTED RECEIPT",text(bill.get("number")),lines);
         for(String key:List.of("subtotal","discount","tax","total")) receipt.put(key,bill.get(key));
+        receipt.put("extraCharges",objects(bill.get("extra_charges")));
         receipt.put("billId",billId); receipt.put("payments",bill.getOrDefault("payments",List.of())); receipt.put("adjustments",bill.getOrDefault("adjustments",List.of()));
         Map<String,Object> previousReceipt=object(printing.currentBillReceipt(a,outlet,billId).get("payload"));
         for(String key:List.of("cashTendered","change")) if(previousReceipt.containsKey(key)) receipt.put(key,previousReceipt.get(key));

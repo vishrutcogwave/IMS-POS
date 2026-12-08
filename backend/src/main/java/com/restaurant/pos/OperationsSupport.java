@@ -107,6 +107,14 @@ public class OperationsSupport {
     void assertDiscount(Actor a,Map<String,Object> order) {
         OperationsMoney.price(lines(a,order,true),OperationsMoney.amount(order.get("discount")));
     }
+    void assertDiscountIncrease(Actor a,BigDecimal subtotal,BigDecimal current,BigDecimal requested) {
+        if(requested.compareTo(current)<=0) return;
+        a.require("DISCOUNT");
+        if("OWNER".equals(a.role())) return;
+        BigDecimal limit=OperationsMoney.amount(db.one("select discount_limit_percent from users where tenant_id=? and id=?",a.tenantId(),a.userId()).get("discount_limit_percent"));
+        BigDecimal allowed=OperationsMoney.money(subtotal.multiply(limit).divide(new BigDecimal("100"),2,java.math.RoundingMode.HALF_UP));
+        if(requested.compareTo(allowed)>0) throw new ApiException(422,"This login can discount up to "+limit.stripTrailingZeros().toPlainString()+"% of item subtotal.",Map.of("discount","Reduce the discount to the limit allowed for this login."));
+    }
     Map<String,Object> snapshot(Actor a,UUID outlet,Map<String,Object> line) {
         Map<String,Object> copy=new LinkedHashMap<>(line);
         // Category names are captured before billing and never joined to the live menu in reports.

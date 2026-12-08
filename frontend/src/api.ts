@@ -1,5 +1,5 @@
 import { pcPrinting, type ClaimedJob, type PrintResult } from './pcPrinting';
-import type { AddItem, Bill, BillGroup, Catalog, CreateOrder, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, Tenant } from './types';
+import type { AddItem, Bill, BillChargeMaster, BillGroup, Catalog, CreateOrder, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, Tenant } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code = 'NETWORK_ERROR', public requestId?: string,
@@ -116,7 +116,7 @@ export const api = {
   cancelOrder: (id: ID, version: number, reason: string) => request<Order>(`/orders/${id}/cancel`, 'POST', versionReason(version, reason)),
   send: (id: ID, version: number, nc?: { ncDepartmentId: ID; ncReason: string }) =>
     request<Order>(`/orders/${id}/send`, 'POST', { version, ...nc }),
-  createBills: (id: ID, version: number, groups?: BillGroup[], ncBill = false) => request<Order>(`/orders/${id}/bills`, 'POST', { version, groups, ncBill }),
+  createBills: (id: ID, version: number, groups?: BillGroup[], ncBill = false, billing?: { discountType: 'AMOUNT' | 'PERCENT'; discountValue: number; extraChargeIds: ID[] }) => request<Order>(`/orders/${id}/bills`, 'POST', { version, groups, ncBill, ...(billing ? { discountType: billing.discountType, discountValue: billing.discountValue, extraCharges: billing.extraChargeIds.map(masterId => ({ masterId })) } : {}) }),
   kots: (outletId: ID) => request<Kot[]>(`/kots${query({ outletId })}`),
   kotStatus: (id: ID, status: string) => request<Kot>(`/kots/${id}/status`, 'POST', { status }),
   kotItemReady: (kotId: ID, kotItemId: ID) => request<Kot>(`/kots/${kotId}/items/${kotItemId}/ready`, 'POST', {}),
@@ -127,7 +127,10 @@ export const api = {
   reprintKot: (id: ID, reason: string) => request<PrintJob>(`/kots/${id}/reprint`, 'POST', { reason }),
   bills: (outletId: ID) => request<Bill[]>(`/bills${query({ outletId })}`),
   bill: (id: ID) => request<Bill>(`/bills/${id}`),
-  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number) => request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}) }),
+  billChargeMasters: (outletId: ID) => request<BillChargeMaster[]>(`/settings/bill-charges${query({ outletId })}`),
+  saveBillChargeMaster: (outletId: ID, body: { name: string; amount: number; active: boolean }, id?: ID) => request<BillChargeMaster>(`/settings/bill-charges${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', { outletId, ...body }),
+  deleteBillChargeMaster: (outletId: ID, id: ID) => request<{ status: 'DELETED' | 'DEACTIVATED' }>(`/settings/bill-charges/${id}${query({ outletId })}`, 'DELETE', {}),
+  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: { discountType: 'AMOUNT' | 'PERCENT'; discountValue: number; extraChargeIds: ID[] }) => request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? { discountType: billing.discountType, discountValue: billing.discountValue, extraCharges: billing.extraChargeIds.map(masterId => ({ masterId })) } : {}) }),
   correctBillPayment: (id: ID, version: number, payments: Payment[], reason: string, cashTendered?: number) =>
     request<Bill>(`/bills/${id}/correct-payment`, 'POST', { payment: { version, payments, cashTendered }, reason }),
   reverseBill: (id: ID, version: number, reason: string, refundReference: string, reopen: boolean) =>

@@ -165,7 +165,7 @@ export function POSPage({ initialOrderId, initialTableId, initialNewTableOrder }
         afterItemRemoval(await api.order(order.id));
       }} />}
     {dialog?.type === 'cancel' && order && <ReasonDialog title="Cancel this order?" text="Unpaid bills will be voided and kitchen cancellation jobs queued. Orders with paid bills cannot be cancelled." danger onClose={() => { close(); detail.reload(); }} onConfirm={async reason => update(await api.cancelOrder(order.id, order.version, reason))} />}
-    {dialog?.type === 'bills' && order && <SplitDialog order={order} onClose={close} onSaved={value => { update(value); navigate({ page: 'bills', billId: value.bills?.find(b => b.status !== 'CANCELLED')?.id }); }} onConflict={() => { detail.reload(); close(); }} />}
+    {dialog?.type === 'bills' && order && <SplitDialog order={order} catalog={catalog} onClose={close} onSaved={value => { update(value); navigate({ page: 'floor' }); }} onConflict={() => { detail.reload(); close(); }} />}
     {!outlet?.service_modes?.length && catalog && <div className="notice info">Configure this outlet's service modes in Settings before opening an order.</div>}
   </div>;
 }
@@ -220,18 +220,43 @@ function TransferDialog({ order, catalog, onClose, onSaved }: Omit<EditProps, 'o
   const [table, setTable] = useState('');
   return <ReasonDialog title="Move to another table" text="The destination must be available in this outlet. The move is recorded in the audit trail." onClose={onClose} onConfirm={async reason => { if (!table) throw new Error('Choose a destination table.'); onSaved(await api.transfer(order.id, order.version, table, reason)); }}><Field label="Destination table"><select required value={table} onChange={e => setTable(e.target.value)}><option value="">Select table</option>{catalog.tables.filter(t => !t.active_order_id && t.id !== order.table_id).map(t => <option value={t.id} key={t.id}>{t.name}</option>)}</select></Field></ReasonDialog>;
 }
-function SplitDialog({ order, onClose, onSaved, onConflict }: EditProps) {
-  const format = useMoney(); const lines = order.items.filter(activeLine); const editingBill = order.bills?.find(bill => bill.status === 'EDITING'); const [count, setCount] = useState(1); const [allocation, setAllocation] = useState<Record<string, number[]>>(() => Object.fromEntries(lines.map(l => [l.id, [l.quantity]]))); const action = useAction(onConflict);
-  const valid = lines.every(l => allocation[l.id].reduce((s, n) => s + n, 0) === l.quantity && allocation[l.id].every(n => Number.isFinite(n) && n >= 0 && Number.isInteger(n))) && Array.from({ length: count }, (_, i) => lines.some(l => allocation[l.id][i] > 0)).every(Boolean);
+function SplitDialog({ order, catalog, onClose, onSaved, onConflict }: EditProps & { catalog?: Catalog }) {
+  const format = useMoney(); const { outletId, can, session } = useWorkspace(); const chargeState = useLoad(() => api.billChargeMasters(outletId), [outletId]); const lines = order.items.filter(activeLine); const editingBill = order.bills?.find(bill => bill.status === 'EDITING'); const [count, setCount] = useState(1); const [allocation, setAllocation] = useState<Record<string, number[]>>(() => Object.fromEntries(lines.map(l => [l.id, [l.quantity]]))); const action = useAction(onConflict);
+  const [billingMode, setBillingMode] = useState<'ITEMS' | 'MENU_GROUP'>('ITEMS');
+  const [discountType, setDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT'); const [discountValue, setDiscountValue] = useState(String(editingBill?.discount ?? order.discount ?? 0)); const [chargeIds, setChargeIds] = useState<string[]>(() => editingBill?.extra_charges?.map(charge=>charge.masterId) ?? []); const [chargeToAdd, setChargeToAdd] = useState('');
+  const chargeMasters = (chargeState.data ?? []).filter(charge => charge.active);
+  const itemSubtotal = lines.reduce((sum,line)=>sum+number(line.unit_price)*line.quantity,0);
+  const discountLimit = session.user.role === 'OWNER' ? 100 : Number(session.user.discount_limit_percent ?? 100);
+  const discountAmountPreview = discountType === 'PERCENT' ? Math.round(itemSubtotal * 100 * Number(discountValue || 0) / 100) / 100 : Number(discountValue || 0);
+  const discountValid = discountAmountPreview <= Math.max(itemSubtotal*discountLimit/100,number(order.discount)) + 0.005;
+  const groupedLines = new Map<string, { id: string; name: string; items: OrderItem[] }>();
+  for (const line of lines) {
+    const menuItem = catalog?.items.find(item => item.id === line.menu_item_id);
+    const category = catalog?.categories.find(item => item.id === menuItem?.category_id);
+    const menuGroup = catalog?.groups?.find(item => item.id === category?.group_id);
+    const id = menuGroup?.id || '__unassigned__';
+    const bucket = groupedLines.get(id) || { id, name: menuGroup?.name || 'Unassigned group', items: [] };
+    bucket.items.push(line);
+    groupedLines.set(id, bucket);
+  }
+  const menuGroupOrder = new Map((catalog?.groups || []).map((menuGroup, index) => [menuGroup.id, index]));
+  const groupBills = [...groupedLines.values()].sort((left, right) =>
+    (menuGroupOrder.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (menuGroupOrder.get(right.id) ?? Number.MAX_SAFE_INTEGER));
+  const groupSplitValid = !!catalog && groupBills.length > 0 && groupBills.reduce((sum, group) => sum + group.items.reduce((quantity, line) => quantity + line.quantity, 0), 0) === lines.reduce((sum, line) => sum + line.quantity, 0);
+  const itemSplitValid = lines.every(l => (allocation[l.id] || []).reduce((s, n) => s + n, 0) === l.quantity && (allocation[l.id] || []).every(n => Number.isFinite(n) && n >= 0 && Number.isInteger(n))) && Array.from({ length: count }, (_, i) => lines.some(l => (allocation[l.id] || [])[i] > 0)).every(Boolean);
+  const valid = billingMode === 'MENU_GROUP' ? groupSplitValid : itemSplitValid;
   const allNc = lines.length > 0 && lines.every(line => line.non_chargeable);
   const [ncBill, setNcBill] = useState(allNc);
    const submit = (event: FormEvent<HTMLFormElement>) => {
      event.preventDefault();
      if (!valid) return;
-     const groups = count === 1 ? undefined : Array.from({ length: count }, (_, i) => ({
+     const groups = billingMode === 'MENU_GROUP' ? groupBills.map(group => ({
+       items: group.items.map(line => ({ itemId: line.id, quantity: line.quantity })),
+     })) : count === 1 ? undefined : Array.from({ length: count }, (_, i) => ({
        items: lines.filter(line => allocation[line.id][i] > 0).map(line => ({ itemId: line.id, quantity: allocation[line.id][i] })),
      }));
-     void action.run(async () => { onSaved(await api.createBills(order.id, order.version, groups, ncBill && count === 1)); onClose(); });
+     void action.run(async () => { onSaved(await api.createBills(order.id, order.version, groups, ncBill && count === 1,
+       { discountType, discountValue: Number(discountValue), extraChargeIds: !ncBill && count === 1 ? chargeIds : [] })); onClose(); });
    };
    return <Modal title={editingBill ? `Update bill #${editingBill.bill_number}` : 'Create bill'}
      subtitle={editingBill ? `Saving keeps bill #${editingBill.bill_number}.` : 'Create one bill, or allocate exact item quantities across separate bills.'}
@@ -242,24 +267,36 @@ function SplitDialog({ order, onClose, onSaved, onConflict }: EditProps) {
            <label><input type="radio" name="bill-type" checked={ncBill} onChange={() => { setNcBill(true); setCount(1); setAllocation(Object.fromEntries(lines.map(line => [line.id, [line.quantity]]))); }} /> NC bill (zero amount)</label>
            <label><input type="radio" name="bill-type" checked={!ncBill} onChange={() => setNcBill(false)} /> Split NC items</label>
          </div>}
-         <div className="split-heading">
+         {!editingBill && !allNc && <div className="tabs split-mode-tabs" aria-label="Bill split method">
+           <button type="button" className={billingMode === 'ITEMS' ? 'active' : ''} aria-pressed={billingMode === 'ITEMS'} onClick={() => setBillingMode('ITEMS')}>Split by items</button>
+           <button type="button" className={billingMode === 'MENU_GROUP' ? 'active' : ''} aria-pressed={billingMode === 'MENU_GROUP'} disabled={!catalog || chargeIds.length > 0} onClick={() => setBillingMode('MENU_GROUP')}>Group-wise bill</button>
+         </div>}
+         {billingMode === 'ITEMS' && <div className="split-heading">
            <Field label="Number of bills"><select value={count} disabled={ncBill || !!editingBill} onChange={event => { const next = Number(event.target.value); setCount(next); setAllocation(Object.fromEntries(lines.map(line => [line.id, Array.from({ length: next }, (_, i) => i === 0 ? line.quantity : 0)]))); }}>
              {[1, 2, 3, 4, 5, 6].map(value => <option key={value} value={value}>{value === 1 ? 'One bill for the table' : `${value} separate bills`}</option>)}
            </select></Field>
            <div className="split-total"><small>Order total</small><strong>{format(order.total)}</strong></div>
-         </div>
-         <div className="table-scroll"><table className="data-table split-table"><thead><tr><th>Dish</th><th>Ordered</th>{Array.from({ length: count }, (_, i) => <th key={i}>Bill {i + 1}</th>)}<th>Left</th></tr></thead>
+         </div>}
+         {billingMode === 'MENU_GROUP' && <section className="group-bill-preview"><div><h3>Group-wise bill preview</h3><p>One bill will be created for each group with items in this order. Empty groups are skipped.</p></div>{groupBills.length ? <ul>{groupBills.map(group => <li key={group.id}><div><strong>{group.name}</strong><span>{group.items.map(line => `${line.quantity} × ${itemName(line)}`).join(' · ')}</span></div><Badge>{group.items.length} {group.items.length === 1 ? 'item' : 'items'}</Badge></li>)}</ul> : <p className="muted">{catalog ? 'No menu groups could be matched to these items.' : 'Loading menu groups…'}</p>}<p className="small-text muted">Existing discount and tax will be allocated across these bills by the server. Extra charges are only available on a single bill.</p>{chargeIds.length > 0 && <p className="field-error" role="alert">Remove the selected extra charges before creating group-wise bills.</p>}</section>}
+         {billingMode === 'ITEMS' && !ncBill && count === 1 && <section className="bill-options-panel"><h3>Bill adjustments</h3>
+           {can('DISCOUNT') ? <div className="form-grid"><Field label="Discount type"><select value={discountType} onChange={event => setDiscountType(event.target.value as 'AMOUNT'|'PERCENT')}><option value="AMOUNT">Amount</option><option value="PERCENT">Percentage</option></select></Field><Field label={discountType === 'PERCENT' ? `Discount (%) · up to ${discountLimit}%` : 'Discount amount'}><input type="number" min="0" max={discountType === 'PERCENT' ? discountLimit : Math.max(itemSubtotal*discountLimit/100,number(order.discount))} step="0.01" value={discountValue} onChange={event => setDiscountValue(event.target.value)} /></Field></div> : <p className="small-text muted">Discount already applied to this order: {format(order.discount)}.</p>}
+           {!discountValid && <p className="field-error" role="alert">This login’s discount limit is {discountLimit}% of item subtotal.</p>}
+           <Field label="Add a preset extra charge"><div className="form-grid"><select aria-label="Choose extra charge" value={chargeToAdd} disabled={!chargeMasters.length} onChange={event => setChargeToAdd(event.target.value)}><option value="">{chargeState.loading ? 'Loading charges…' : chargeMasters.length ? 'Select charge' : 'No extra charges configured'}</option>{chargeMasters.filter(charge=>!chargeIds.includes(charge.id)).map(charge=><option key={charge.id} value={charge.id}>{charge.name} · {format(charge.amount)}</option>)}</select><Button type="button" className="secondary" disabled={!chargeToAdd} onClick={()=>{setChargeIds(ids=>[...ids,chargeToAdd]);setChargeToAdd('');}}>Add charge</Button></div></Field>
+           {!!chargeIds.length && <div className="selected-bill-charges">{chargeIds.map(id=>{const charge=chargeMasters.find(item=>item.id===id);return charge?<div key={id}><span>{charge.name}</span><strong>{format(charge.amount)}</strong><button type="button" className="text-button danger-text" onClick={()=>setChargeIds(ids=>ids.filter(value=>value!==id))}>Remove</button></div>:null})}</div>}
+           <p className="small-text muted">Charge options are maintained in Masters → Extra charges. Preset amounts are saved on the bill.</p>
+         </section>}
+         {billingMode === 'ITEMS' && <div className="table-scroll"><table className="data-table split-table"><thead><tr><th>Dish</th><th>Ordered</th>{Array.from({ length: count }, (_, i) => <th key={i}>Bill {i + 1}</th>)}<th>Left</th></tr></thead>
            <tbody>{lines.map(line => { const quantities = allocation[line.id] || [line.quantity]; const left = line.quantity - quantities.reduce((sum, value) => sum + value, 0); return <tr key={line.id}>
              <td>{itemName(line)}{line.variant && <small>{line.variant}</small>}</td><td>{line.quantity}</td>
              {quantities.map((quantity, i) => <td key={i}><input aria-label={`${itemName(line)}, bill ${i + 1} quantity`} type="number" required min={0} max={line.quantity} step={1} value={quantity} onChange={event => setAllocation(current => ({ ...current, [line.id]: (current[line.id] || [line.quantity]).map((value, index) => index === i ? Number(event.target.value) : value) }))} /></td>)}
              <td className={left ? 'danger-text' : 'success-text'}>{left}</td></tr>; })}</tbody>
-         </table></div>
+         </table></div>}
          {!valid && <div className="notice warning">Allocate every item exactly once, with at least one item in each bill.</div>}
          <p className="muted small-text">{editingBill ? `Saving updates bill #${editingBill.bill_number} with the same number and records the change in history.` : 'Discounts and taxes are allocated by the server, with rounding reconciled across bills.'}</p>
        </fieldset>
        {action.feedback}
        <div className="modal-actions"><Button type="button" className="subtle" onClick={onClose} disabled={action.busy}>Back to order</Button>
-         <Button busy={action.busy} disabled={action.blocked || !valid}>{editingBill ? 'Save changes to bill #' + editingBill.bill_number : 'Create ' + (count === 1 ? 'bill' : count + ' bills')} <ReceiptText size={17} /></Button>
+         <Button busy={action.busy} disabled={action.blocked || !valid || !discountValid || (billingMode === 'MENU_GROUP' && chargeIds.length > 0)}>{editingBill ? 'Save changes to bill #' + editingBill.bill_number : billingMode === 'MENU_GROUP' ? `Confirm & create ${groupBills.length} group ${groupBills.length === 1 ? 'bill' : 'bills'}` : 'Create ' + (count === 1 ? 'bill' : count + ' bills')} <ReceiptText size={17} /></Button>
        </div>
      </form>
    </Modal>;

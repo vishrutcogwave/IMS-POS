@@ -47,6 +47,18 @@ class FoundationTest {
         assertFalse(actor("ACCOUNTANT").can("BILL"));
         assertThrows(ApiException.class, () -> actor("ADMIN").require("SETTINGS"));
     }
+    @Test void customStaffPermissionsCanCrossRoleDefaultsWithoutGrantingOwnerOrPrintAgentAccess() {
+        Actor waiter = new Actor(UUID.randomUUID(), UUID.randomUUID(), "WAITER", "Alex", "alex@example.test",
+                List.of("INVENTORY", "PURCHASE_APPROVE", "SETTINGS", "ORDER", "NOT_A_PERMISSION"));
+        assertTrue(waiter.can("INVENTORY"));
+        assertTrue(waiter.can("PURCHASE_APPROVE"));
+        assertTrue(waiter.can("SETTINGS"));
+        assertTrue(waiter.can("ORDER"));
+        assertFalse(waiter.can("BILL"));
+        assertFalse(waiter.permissions().contains("NOT_A_PERMISSION"));
+        assertFalse(Actor.assignablePermissions().contains("PRINT"));
+        assertTrue(Actor.assignablePermissions().containsAll(List.of("INVENTORY_MANAGE", "PURCHASE_RETURN", "REPRINT_BILL")));
+    }
     @Test void currentRejectsAnonymousAndNonActorPrincipals() {
         assertThrows(ApiException.class, Actor::current);
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken("owner", null, List.of()));

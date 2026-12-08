@@ -21,11 +21,17 @@ public final class CatalogDtos {
             @NotBlank @Email @Size(max=254) String email,
             @NotBlank @Size(min=8,max=72) String password,
             @NotNull @Pattern(regexp="OWNER|MANAGER|CASHIER|WAITER|KITCHEN|ACCOUNTANT") String role,
-            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @Size(min=1,max=18) List<@NotBlank String> permissions) {}
+            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @Size(min=1,max=32) List<@NotBlank String> permissions,
+            @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent) {
+        public CreateUser(String name,String email,String password,String role,List<UUID> outletIds,List<String> permissions) { this(name,email,password,role,outletIds,permissions,null); }
+    }
     public record UpdateUser(@NotBlank @Size(max=120) String name,
             @NotBlank @Email @Size(max=254) String email,
             @NotNull @Pattern(regexp="OWNER|MANAGER|CASHIER|WAITER|KITCHEN|ACCOUNTANT") String role,
-            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @NotNull Boolean active, @Size(min=1,max=18) List<@NotBlank String> permissions) {}
+            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @NotNull Boolean active, @Size(min=1,max=32) List<@NotBlank String> permissions,
+            @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent) {
+        public UpdateUser(String name,String email,String role,List<UUID> outletIds,Boolean active,List<String> permissions) { this(name,email,role,outletIds,active,permissions,null); }
+    }
     public record PrintPolicy(@NotNull Boolean kotOnSend, @NotNull Boolean ncKotOnSend,
             @NotNull Boolean billBeforePayment, @NotNull Boolean receiptAfterSettlement) {}
     public record Group(@NotNull UUID outletId, @NotBlank @Size(max=100) String name) {}

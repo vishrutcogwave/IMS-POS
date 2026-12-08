@@ -116,7 +116,7 @@ function WorkspaceApp() {
   if (bootError && !session) return <div className="boot-screen"><div className="boot-brand"><Brand /></div><h2>Your workspace is taking a moment.</h2><p>{bootError}</p><Button onClick={() => void bootstrap()}>Reconnect to the server</Button></div>;
   if (platformToken) return <Platform token={platformToken} onSignOut={() => { updatePlatformToken(''); setMessage('You have signed out.'); }} />;
   if (!session) return <Auth onSession={acceptSession} onPlatformSession={updatePlatformToken} message={message} />;
-  const allowed = navigation.filter(n => (['kitchen','order-display'].includes(n.page) ? (can('KITCHEN') || can('REPRINT_KOT') || can('REPRINT_NC_KOT')) && session.tenant.kds_enabled : !n.permission || can(n.permission)) && (n.page !== 'settings' || ['OWNER', 'MANAGER'].includes(session.user.role)) && (!['inventory','inventory-reports'].includes(n.page) || session.tenant.inventory_enabled) && (n.page !== 'qr-requests' || session.tenant.qr_ordering_enabled));
+  const allowed = navigation.filter(n => (['kitchen','order-display'].includes(n.page) ? (can('KITCHEN') || can('REPRINT_KOT') || can('REPRINT_NC_KOT')) && session.tenant.kds_enabled : !n.permission || can(n.permission)) && (!['inventory','inventory-reports'].includes(n.page) || session.tenant.inventory_enabled) && (n.page !== 'qr-requests' || session.tenant.qr_ordering_enabled));
   const page = location.page === 'profile' || (location.page === 'pos' && can('ORDER') && !!(location.orderId || location.tableId)) || allowed.some(n => n.page === location.page) ? location.page : allowed[0]?.page || 'profile';
   const current = navigation.find(n => n.page === (page === 'pos' ? 'floor' : page)); const outlet = session.outlets.find(o => o.id === outletId); const branches = (session.branches?.length ? session.branches.map(branch => [branch.id, branch.name] as const) : [...new Map(session.outlets.map(o => [o.branch_id, o.branch_name || o.branch_id] as const)).entries()]); const allBranches = branchId === 'ALL' && session.user.role === 'OWNER'; const selectedBranchId = allBranches ? 'ALL' : branchId; const branchName = allBranches ? 'All branches' : branches.find(([id]) => id === branchId)?.[1] || 'Select branch';
   const navigate = (to: Navigation) => { setLocation(to); setMobileNav(false); setSearchOpen(false); };
@@ -132,7 +132,7 @@ function WorkspaceApp() {
       case 'floor': return <TablesPage />;
       case 'pos': return <POSPage key={`${outletId}-${location.orderId || ''}-${location.tableId || ''}-${location.newTableOrder ? 'new' : 'open'}`} initialOrderId={location.orderId} initialTableId={location.tableId} initialNewTableOrder={location.newTableOrder} />;
 
-      case 'bills': return <BillsPage initialBillId={location.billId} />;
+      case 'bills': return <BillsPage initialBillId={location.billId} initialSettle={location.settleBill} />;
       case 'kitchen': return <KitchenPage />;
       case 'order-display': return <OrderDisplayPage />;
       case 'qr-requests': return <QrRequestsPage />;

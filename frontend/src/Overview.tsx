@@ -22,7 +22,7 @@ export function DashboardPage() {
 }
 
 export function TablesPage() {
-  const { session, branchId, branchName, selectOutlet, navigate, can } = useWorkspace();
+  const { session, branchId, branchName, selectOutlet, navigate, can } = useWorkspace(); const format = useMoney();
   const branchOutlets = branchId === 'ALL'
     ? session.outlets
     : session.outlets.filter(outlet => outlet.branch_id === branchId);
@@ -69,7 +69,17 @@ export function TablesPage() {
         const runningOrders = table.active_order_count ?? (table.active_order_id ? 1 : 0);
         const resume = () => { selectOutlet(outlet.id); navigate({ page: 'pos', ...(table.active_order_id ? { orderId: table.active_order_id } : { tableId: table.id }) }); };
         const startAnother = () => { selectOutlet(outlet.id); navigate({ page: 'pos', tableId: table.id, newTableOrder: true }); };
-        return <article key={table.id} className={`floor-table ${runningOrders ? 'in-service' : ''}`}><div className="table-card-top"><span className={`status-dot ${runningOrders ? 'occupied' : 'available'}`} /></div><div className="table-diagram" aria-hidden="true"><span className="seat top" /><span className="seat left" /><span className="table-surface" /><span className="seat right" /><span className="seat bottom" /></div><strong className="table-name">{table.name}</strong><div className="table-card-bottom"><span><Users size={14} /> {table.seats} seats</span><Badge status={runningOrders ? table.order_status || 'OPEN' : 'AVAILABLE'}>{runningOrders > 0 ? `${runningOrders} ${runningOrders === 1 ? 'order' : 'orders'} running` : undefined}</Badge></div><div className="floor-table-actions"><button className="table-action" onClick={resume}>{runningOrders ? table.order_status === 'BILL_PENDING' ? 'Resume latest · settle bill' : `Resume latest${runningOrders > 1 ? ` of ${runningOrders}` : ''}` : 'Seat your guests'} <ArrowRight size={15} /></button>{runningOrders > 0 && <button className="table-new-order" onClick={startAnother}><Plus size={14} />Start new order</button>}</div></article>;
+        const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
+        return <article key={table.id} className={`floor-table ${runningOrders ? 'in-service' : ''}`}>
+          <button type="button" className="floor-table-main" onClick={resume} aria-label={runningOrders ? `Resume latest order at ${table.name}` : `Seat guests at ${table.name}`}>
+            <div className="table-card-top"><span className={`status-dot ${runningOrders ? 'occupied' : 'available'}`} /></div>
+            <div className="table-diagram" aria-hidden="true"><span className="seat top" /><span className="seat left" /><span className="table-surface" /><span className="seat right" /><span className="seat bottom" /></div>
+            <strong className="table-name">{table.name}</strong>
+            <div className="table-card-bottom"><span><Users size={14} /> {table.seats} seats</span><Badge status={runningOrders ? table.order_status || 'OPEN' : 'AVAILABLE'}>{runningOrders > 0 ? `${runningOrders} ${runningOrders === 1 ? 'order' : 'orders'} running` : undefined}</Badge></div>
+          </button>
+          <div className="floor-table-actions"><button className="table-action" onClick={resume}>{runningOrders ? table.order_status === 'BILL_PENDING' ? 'Resume latest · settle bill' : `Resume latest${runningOrders > 1 ? ` of ${runningOrders}` : ''}` : 'Seat your guests'} <ArrowRight size={15} /></button>{runningOrders > 0 && <button className="table-new-order" onClick={startAnother}><Plus size={14} />Start new order</button>}</div>
+          {pendingBills.length > 0 && <div className="floor-pending-bills" aria-label={`Unpaid bills at ${table.name}`}><span className="floor-pending-heading">Awaiting payment</span><div>{pendingBills.map(bill => <button key={bill.id} type="button" className="floor-bill-chip" disabled={!can('BILL')} onClick={() => { selectOutlet(outlet.id); navigate({ page: 'bills', billId: bill.id, settleBill: true }); }} aria-label={`Settle bill ${bill.bill_number} for ${format(bill.balance_due)}`}>#{bill.bill_number}<strong>{format(bill.balance_due)}</strong></button>)}</div></div>}
+        </article>;
       })}</div> : <p className="muted branch-floor-empty">{search ? 'No table in this outlet matches your search.' : 'No tables configured for this outlet yet.'}</p>}</section>)}
       {!state.loading && !state.error && branchOutlets.length > 0 && displayedTables.length === 0 && search && <Empty title="No matching tables" text="Try another table name." />}
     </>}

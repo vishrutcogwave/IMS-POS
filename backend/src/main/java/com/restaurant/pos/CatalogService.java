@@ -45,13 +45,35 @@ public class CatalogService {
         result.put("items", db.list("select * from menu_items where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         result.put("units", db.list("select id,outlet_id,name from menu_units where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         result.put("taxes", db.list("select id,outlet_id,name,rate from menu_taxes where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
-        result.put("tables", db.list("""
+        List<Map<String, Object>> tables = db.list("""
                 select t.*,
                   (select o.id from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING') order by o.created_at desc,o.id desc limit 1) as active_order_id,
                   (select o.status from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING') order by o.created_at desc,o.id desc limit 1) as order_status,
                   (select count(*) from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING')) as active_order_count
                 from restaurant_tables t where t.tenant_id=? and t.outlet_id=? order by t.name
-                """, actor.tenantId(), outletId));
+                """, actor.tenantId(), outletId);
+        Map<String, List<Map<String, Object>>> pendingBillsByTable = new HashMap<>();
+        for (Map<String, Object> bill : db.list("""
+                select o.table_id, b.id, b.number as bill_number, b.status, b.total,
+                  b.total
+                    - coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)
+                    - coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) as balance_due
+                from bills b
+                join orders o on o.tenant_id=b.tenant_id and o.outlet_id=b.outlet_id and o.id=b.order_id
+                where b.tenant_id=? and b.outlet_id=? and o.table_id is not null
+                  and (b.status='OPEN' or (b.status='PAID' and
+                    b.total
+                      - coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)
+                      - coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) > 0.005))
+                order by o.table_id, b.created_at, b.number
+                """, actor.tenantId(), outletId)) {
+            Object tableId = bill.remove("table_id");
+            pendingBillsByTable.computeIfAbsent(String.valueOf(tableId), ignored -> new ArrayList<>()).add(bill);
+        }
+        for (Map<String, Object> table : tables) {
+            table.put("pending_bills", pendingBillsByTable.getOrDefault(String.valueOf(table.get("id")), List.of()));
+        }
+        result.put("tables", tables);
         result.put("printers", db.list("select * from printers where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         result.put("routes", db.list("select r.*,c.name as category_name,p.name as printer_name from category_routes r join categories c on c.tenant_id=r.tenant_id and c.outlet_id=r.outlet_id and c.id=r.category_id join printers p on p.tenant_id=r.tenant_id and p.outlet_id=r.outlet_id and p.id=r.printer_id where r.tenant_id=? and r.outlet_id=? order by c.sort_order,c.name", actor.tenantId(), outletId));
         return result;
@@ -78,6 +100,7 @@ public class CatalogService {
                 rolePermissions.put(role, Actor.rolePermissions(role));
             }
             result.put("rolePermissions", rolePermissions);
+            result.put("permissionCatalog", Actor.assignablePermissions());
             for (String kind : List.of("groups", "categories", "items", "tables", "printers", "routes", "units", "taxes", "ncDepartments")) result.put(kind, new ArrayList<Map<String, Object>>());
             result.put("stewards", db.list("select s.id,s.branch_id,s.name,s.active from stewards s where s.tenant_id=? and exists (select 1 from outlets o where o.tenant_id=s.tenant_id and o.branch_id=s.branch_id) and (?='OWNER' or not exists (select 1 from outlets o where o.tenant_id=s.tenant_id and o.branch_id=s.branch_id and not exists (select 1 from user_outlets u where u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=?))) order by s.branch_id,s.name,s.id", actor.tenantId(), actor.role(), actor.userId()));
             for (Map<String, Object> outlet : outlets) {
@@ -216,11 +239,11 @@ public class CatalogService {
     }
 
     private List<Map<String, Object>> visibleUsers(Actor actor) {
-        return db.list("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and (?='OWNER' or (u.role<>'OWNER' and exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id) and not exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id and not exists (select 1 from user_outlets mine where mine.tenant_id=x.tenant_id and mine.user_id=? and mine.outlet_id=x.outlet_id)))) order by u.name",
+        return db.list("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,u.discount_limit_percent,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and (?='OWNER' or (u.role<>'OWNER' and exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id) and not exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id and not exists (select 1 from user_outlets mine where mine.tenant_id=x.tenant_id and mine.user_id=? and mine.outlet_id=x.outlet_id)))) order by u.name",
                 actor.tenantId(), actor.role(), actor.userId());
     }
     private Map<String, Object> user(Actor actor, UUID id) {
-        return db.one("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and u.id=?", actor.tenantId(), id);
+        return db.one("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,u.discount_limit_percent,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and u.id=?", actor.tenantId(), id);
     }
 
     public Map<String, Object> business(Actor actor, CatalogDtos.Business input) {
@@ -363,8 +386,10 @@ public class CatalogService {
             }
             validateAssignments(actor, input.role(), input.outletIds(), input.permissions());
             UUID id = UUID.randomUUID();
-            db.update("insert into users(id,tenant_id,name,email,password_hash,role,permitted_actions) values (?,?,?,?,?,?,?::text[])",
-                    id, actor.tenantId(), input.name().strip(), AuthService.normalizeEmail(input.email()), hash, input.role(), input.permissions() == null ? null : textArray(input.permissions()));
+            BigDecimal discountLimit=input.discountLimitPercent()==null?new BigDecimal("100"):input.discountLimitPercent();
+            validateDiscountLimit(input.role(),input.permissions(),discountLimit);
+            db.update("insert into users(id,tenant_id,name,email,password_hash,role,permitted_actions,discount_limit_percent) values (?,?,?,?,?,?,?::text[],?)",
+                    id, actor.tenantId(), input.name().strip(), AuthService.normalizeEmail(input.email()), hash, input.role(), input.permissions() == null ? null : textArray(input.permissions()),discountLimit);
             assign(actor, id, input.outletIds());
             db.audit(actor, null, "USER_CREATE", "USER", id, "", Map.of("role", input.role(), "outletIds", input.outletIds()));
             return user(actor, id);
@@ -376,6 +401,8 @@ public class CatalogService {
             db.one("select id from tenants where id=? for update", actor.tenantId());
             Map<String, Object> before = db.one("select id,role,active from users where tenant_id=? and id=? for update", actor.tenantId(), id);
             validateAssignments(actor, input.role(), input.outletIds(), input.permissions());
+            BigDecimal discountLimit=input.discountLimitPercent()==null?new BigDecimal("100"):input.discountLimitPercent();
+            validateDiscountLimit(input.role(),input.permissions(),discountLimit);
             if ("OWNER".equals(input.role()) && !"OWNER".equals(before.get("role"))) {
                 throw new ApiException(422, "A branch login cannot be promoted to property owner.");
             }
@@ -389,8 +416,8 @@ public class CatalogService {
                 Number count = (Number) db.one("select count(*) as count from users where tenant_id=? and role='OWNER' and active=true", actor.tenantId()).get("count");
                 if (count.longValue() <= 1) throw new ApiException(409, "At least one active owner is required.");
             }
-            db.update("update users set name=?,email=?,role=?,active=?,permitted_actions=?::text[] where tenant_id=? and id=?",
-                    input.name().strip(), AuthService.normalizeEmail(input.email()), input.role(), input.active(), input.permissions() == null ? null : textArray(input.permissions()), actor.tenantId(), id);
+            db.update("update users set name=?,email=?,role=?,active=?,permitted_actions=?::text[],discount_limit_percent=? where tenant_id=? and id=?",
+                    input.name().strip(), AuthService.normalizeEmail(input.email()), input.role(), input.active(), input.permissions() == null ? null : textArray(input.permissions()), discountLimit, actor.tenantId(), id);
             db.update("delete from user_outlets where tenant_id=? and user_id=?", actor.tenantId(), id);
             assign(actor, id, input.outletIds());
             auth.revoke(actor.tenantId(), id);
@@ -399,9 +426,9 @@ public class CatalogService {
         });
     }
     private void validateAssignments(Actor actor, String role, List<UUID> outlets, List<String> permissions) {
-        if (permissions != null && ("OWNER".equals(role) || !Actor.rolePermissions(role).containsAll(permissions))) {
-            throw new ApiException(422, "Choose permissions allowed by the selected role.",
-                    Map.of("permissions", "A branch user can only use permissions from their selected role."));
+        if (permissions != null && ("OWNER".equals(role) || !Actor.assignablePermissions().containsAll(permissions))) {
+            throw new ApiException(422, "Choose supported permissions for this branch login.",
+                    Map.of("permissions", "Choose permissions from the available staff permission list. Owner access and the internal print-agent permission cannot be assigned."));
         }
         if (permissions != null) unique(permissions, "permissions");
         if ("OWNER".equals(role)) owner(actor);
@@ -415,6 +442,9 @@ public class CatalogService {
         if (!"OWNER".equals(role) && branches.size() > 1) {
             throw new ApiException(422, "Assign outlets from one branch.", Map.of("outletIds", "Choose outlets in the same branch."));
         }
+    }
+    private void validateDiscountLimit(String role,List<String> permissions,BigDecimal limit) {
+        if(limit.compareTo(BigDecimal.ZERO)<0 || limit.compareTo(new BigDecimal("100"))>0) throw new ApiException(422,"The discount limit must be from 0 to 100 percent.");
     }
     private void assign(Actor actor, UUID user, List<UUID> outlets) {
         for (UUID outlet : outlets) db.update("insert into user_outlets(tenant_id,user_id,outlet_id) values (?,?,?)", actor.tenantId(), user, outlet);

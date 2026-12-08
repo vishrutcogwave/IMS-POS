@@ -104,11 +104,15 @@ function renderBill(job, width) {
       if (item.modifiers?.length) pushWrap('   + ' + item.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', '));
     });
   }
+  const charges = Array.isArray(p.extraCharges) ? p.extraCharges : [];
+  const chargeTotal = charges.reduce((sum, charge) => sum + Number(charge.amount || 0), 0);
   const subtotal = Number(p.subtotal || 0);
+  const itemSubtotal = Math.max(0, subtotal - chargeTotal);
   const discount = Number(p.discount || 0);
   rows.push(rule);
-  pair('Items: ' + items.length + '  Qty: ' + items.reduce((sum, item) => sum + Number(item.quantity || 0), 0), 'Gross: ' + currency + ' ' + fixed(subtotal));
-  pair('Gross Amount', currency + ' ' + fixed(subtotal));
+  pair('Items: ' + items.length + '  Qty: ' + items.reduce((sum, item) => sum + Number(item.quantity || 0), 0), 'Gross: ' + currency + ' ' + fixed(itemSubtotal));
+  pair('Items subtotal', currency + ' ' + fixed(itemSubtotal));
+  for (const charge of charges) pair(clean(charge.name || 'Extra charge'), '+ ' + currency + ' ' + fixed(charge.amount));
   if (discount) pair('Discount', '- ' + currency + ' ' + fixed(discount));
   pair('Taxable Amount', currency + ' ' + fixed(subtotal - discount));
   pair('Tax', currency + ' ' + fixed(p.tax));

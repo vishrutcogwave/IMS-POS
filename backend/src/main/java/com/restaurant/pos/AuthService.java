@@ -91,7 +91,7 @@ public class AuthService {
         UUID tenant = UUID.fromString(session.get("tenant_id").toString());
         UUID user = UUID.fromString(session.get("user_id").toString());
         return db.asTenant(tenant, () -> {
-            List<Map<String, Object>> users = db.list("select name,email,role,permitted_actions from users where tenant_id=? and id=? and active=true", tenant, user);
+            List<Map<String, Object>> users = db.list("select name,email,role,permitted_actions,discount_limit_percent from users where tenant_id=? and id=? and active=true", tenant, user);
             if (users.isEmpty()) {
                 db.update("delete from auth_sessions where token_hash=? and tenant_id=? and user_id=?", hash, tenant, user);
                 return null;
@@ -131,7 +131,9 @@ public class AuthService {
     public Map<String, Object> envelope(Actor actor, String csrf) {
         return db.tx(actor, () -> {
             Map<String, Object> result = new LinkedHashMap<>();
-            result.put("user", Map.of("id", actor.userId(), "name", actor.name(), "email", actor.email(), "role", actor.role(), "permissions", actor.permissions()));
+            Map<String,Object> user=new LinkedHashMap<>(); user.put("id",actor.userId()); user.put("name",actor.name()); user.put("email",actor.email()); user.put("role",actor.role()); user.put("permissions",actor.permissions());
+            user.put("discount_limit_percent",db.one("select discount_limit_percent from users where tenant_id=? and id=?",actor.tenantId(),actor.userId()).get("discount_limit_percent"));
+            result.put("user", user);
             result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,inventory_enabled,kds_enabled,qr_ordering_enabled from tenants where id=?", actor.tenantId()));
             result.put("branches", accessibleBranches(actor));
             result.put("outlets", accessibleOutlets(actor));

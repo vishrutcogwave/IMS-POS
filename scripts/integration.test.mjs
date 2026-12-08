@@ -140,14 +140,24 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     outlet = await ok(a, '/settings/outlets', config);
     secondOutlet = await ok(a, '/settings/outlets', { ...config, name: `Restricted ${suffix}` });
     const group = await ok(a, '/settings/groups', { outletId: outlet.id, name: 'Food' });
+    const barGroup = await ok(a, '/settings/groups', { outletId: outlet.id, name: 'Bar' });
+    await ok(a, '/settings/groups', { outletId: outlet.id, name: 'Juice' });
     denied(await request(b, '/settings/groups', { outletId: outlet.id, name: 'Wrong property' }));
     denied(await request(a, '/settings/categories', { outletId: secondOutlet.id, groupId: group.id, name:'Wrong outlet', department:'Kitchen', sortOrder:0 }), [404]);
     categoryA = await ok(a, '/settings/categories', { outletId: outlet.id, groupId: group.id, name: 'Main kitchen', department: 'Hot kitchen', sortOrder: 1 });
     assert.equal(categoryA.group_id, group.id);
-    categoryB = await ok(a, '/settings/categories', { outletId: outlet.id, name: 'Beverages', department: 'Drinks', sortOrder: 2 });
+    categoryB = await ok(a, '/settings/categories', { outletId: outlet.id, groupId: barGroup.id, name: 'Beverages', department: 'Drinks', sortOrder: 2 });
     const item = { outletId: outlet.id, categoryId: categoryA.id, name: 'Test thali', description: '', price: 100, taxRate: 5, available: true, vegetarian: true, variants: [{ name: 'Large', price: 150 }], modifiers: [{ name: 'Extra rice', price: 20 }] };
     itemA = await ok(a, '/settings/items', item);
     itemB = await ok(a, '/settings/items', { ...item, categoryId: categoryB.id, name: 'Test lassi', price: 80, variants: [], modifiers: [] });
+    const billCharge = await ok(a, '/settings/bill-charges', { outletId: outlet.id, name: `Service charge ${suffix}`, amount: 50, active: true });
+    const billCharges = await ok(a, `/settings/bill-charges?outletId=${outlet.id}`);
+    assert.ok(billCharges.some(row => row.id === billCharge.id && row.active === true), 'authorized outlet charge list should load inside tenant scope');
+    const updatedBillCharge = await ok(a, `/settings/bill-charges/${billCharge.id}`, { outletId: outlet.id, name: `Service charge ${suffix}`, amount: 75, active: true }, 'PUT');
+    assert.equal(Number(updatedBillCharge.amount), 75);
+    const deletedBillCharge = await ok(a, `/settings/bill-charges/${billCharge.id}?outletId=${outlet.id}`, {}, 'DELETE');
+    assert.equal(deletedBillCharge.status, 'DELETED');
+    assert.deepEqual(await ok(a, `/settings/bill-charges?outletId=${outlet.id}`), []);
     table = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'T1', section: 'Dining', seats: 4 });
     const printer = { outletId: outlet.id, name: 'Kitchen', deviceKey: 'test-kitchen', documentType: 'KOT', paperWidth: 80, copies: 1, enabled: true, isFallback: false, isReceipt: false, template: 'STANDARD' };
     kitchen = await ok(a, '/settings/printers', printer);
@@ -175,7 +185,17 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const profile = { name: 'Branch manager test', email, role: 'MANAGER', outletIds: [outlet.id] };
     const create = { ...profile, password, permissions: ['DASHBOARD', 'ORDER'] };
     assert.equal((await request(a, '/settings/users', { ...create, outletIds: [outlet.id, otherBranch.id] })).status, 422);
-    assert.equal((await request(a, '/settings/users', { ...create, role: 'WAITER', permissions: ['BILL'] })).status, 422);
+    assert.equal((await request(a, '/settings/users', { ...create, role: 'WAITER', permissions: ['NOT_A_PERMISSION'] })).status, 422);
+    const crossRoleEmail = 'custom-waiter-' + suffix + '@saffron.test';
+    const customWaiter = await ok(a, '/settings/users', { ...profile, email: crossRoleEmail, role: 'WAITER', password,
+      permissions: ['BILL', 'INVENTORY', 'PURCHASE_APPROVE', 'REPRINT_BILL'] });
+    const crossRole = await login(testStore.slug, crossRoleEmail, password);
+    assert.ok(crossRole.data.user.permissions.includes('BILL'));
+    assert.ok(crossRole.data.user.permissions.includes('INVENTORY'));
+    assert.ok(crossRole.data.user.permissions.includes('PURCHASE_APPROVE'));
+    assert.ok(crossRole.data.user.permissions.includes('REPRINT_BILL'));
+    assert.equal(crossRole.data.user.permissions.includes('ORDER'), false);
+    assert.equal((await request(crossRole, '/orders?outletId=' + outlet.id)).status, 403);
     const created = await ok(a, '/settings/users', create);
     const manager = await login(testStore.slug, email, password);
     assert.deepEqual(manager.data.user.permissions, ['DASHBOARD', 'ORDER', 'PRINT']);
@@ -553,6 +573,8 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const tableStatus = (await ok(a, '/catalog?outletId=' + outlet.id)).tables.find(row => row.id === table.id);
     assert.equal(tableStatus.active_order_id, order.id);
     assert.equal(tableStatus.order_status, 'BILL_PENDING');
+    assert.deepEqual(tableStatus.pending_bills.map(bill => bill.id).sort(), order.bills.map(bill => bill.id).sort(), 'table catalog should list each outstanding split bill');
+    assert.ok(tableStatus.pending_bills.every(bill => bill.status === 'OPEN' && Number(bill.balance_due) > 0));
   });
   await t.test('settlement rejects imbalance, is exactly once, and releases table only after all splits', async () => {
     const first = await ok(a, `/bills/${order.bills[0].id}`);
@@ -583,6 +605,8 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const key = crypto.randomUUID();
     const paid = await ok(a, `/bills/${first.id}/settle`, body, 'POST', { 'Idempotency-Key': key });
     assert.equal(paid.status, 'PAID'); assert.equal(Number(paid.change), 20);
+    const afterFirstSettlement = (await ok(a, '/catalog?outletId=' + outlet.id)).tables.find(row => row.id === table.id);
+    assert.deepEqual(afterFirstSettlement.pending_bills.map(bill => bill.id), [order.bills[1].id], 'settled split bill should disappear while its sibling stays visible');
     const duplicate = await ok(a, `/bills/${first.id}/settle`, body, 'POST', { 'Idempotency-Key': key });
     assert.equal(duplicate.payments.length, paid.payments.length);
     assert.equal((await ok(a, `/orders/${order.id}`)).status, 'BILL_PENDING');
@@ -600,6 +624,23 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.ok(!catalog.tables.find(x => x.id === table.id).active_order_id);
     await ok(a, `/bills/${first.id}/reprint`, { reason: 'Verification receipt copy' });
     denied(await request(b, `/bills/${first.id}/reprint`, { reason: 'Cross-tenant copy' }));
+  });
+  await t.test('group-wise bill split creates only groups containing ordered items', async () => {
+    const groupTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Group split ' + suffix, section: 'Dining', seats: 4 });
+    let groupedOrder = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: groupTable.id, covers: 2, notes: '', customerName: '' });
+    groupedOrder = await ok(a, `/orders/${groupedOrder.id}/items`, { version: groupedOrder.version, menuItemId: itemA.id, quantity: 2, variant: '', modifiers: [], notes: '' });
+    groupedOrder = await ok(a, `/orders/${groupedOrder.id}/items`, { version: groupedOrder.version, menuItemId: itemB.id, quantity: 1, variant: '', modifiers: [], notes: '' });
+    groupedOrder = await ok(a, `/orders/${groupedOrder.id}/send`, { version: groupedOrder.version });
+    const foodLine = groupedOrder.items.find(line => line.menu_item_id === itemA.id);
+    const barLine = groupedOrder.items.find(line => line.menu_item_id === itemB.id);
+    groupedOrder = await ok(a, `/orders/${groupedOrder.id}/bills`, { version: groupedOrder.version, groups: [
+      { items: [{ itemId: foodLine.id, quantity: foodLine.quantity }] },
+      { items: [{ itemId: barLine.id, quantity: barLine.quantity }] },
+    ] });
+    assert.equal(groupedOrder.bills.length, 2, 'the configured but unused Juice group must not create a bill');
+    const groupedDetails = await Promise.all(groupedOrder.bills.map(bill => ok(a, `/bills/${bill.id}`)));
+    assert.deepEqual(groupedDetails.map(bill => bill.items.map(line => line.menu_item_id)), [[itemA.id], [itemB.id]]);
+    await ok(a, `/orders/${groupedOrder.id}/cancel`, { version: groupedOrder.version, reason: 'Automated group-split verification finished' });
   });
   await t.test('transfer, kitchen cancellation and unpaid bill modification preserve history', async () => {
     const target = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'T2', section: 'Dining', seats: 4 });
@@ -746,7 +787,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
 
     const email = 'branch-print-' + suffix + '@local.invalid';
     await ok(a, '/settings/users', { name: 'Branch print QA', email, password,
-      role: 'KITCHEN', outletIds: [outlet.id, secondOutlet.id], permissions: ['PRINT'] });
+      role: 'KITCHEN', outletIds: [outlet.id, secondOutlet.id], permissions: ['PRINT_JOBS'] });
     const bridge = await login(testStore.slug, email, password);
     const keys = [fallback.alias, 'win-' + '9'.repeat(32)];
     assert.equal((await ok(bridge, '/printing/claim', { outletId: outlet.id, deviceKeys: keys })).jobs.length, 0);

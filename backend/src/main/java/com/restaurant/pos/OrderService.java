@@ -78,13 +78,13 @@ public class OrderService {
             List<Map<String,Object>> drafts=db.list("select id from orders where tenant_id=? and outlet_id=? and table_id=? and status='DRAFT' order by created_at,id limit 1 for update",a.tenantId(),request.outletId(),request.tableId());
             if(!drafts.isEmpty()) {
                 UUID draft=id(drafts.getFirst());
-                db.update("update orders set covers=?,notes=?,customer_name=?,waiter_name=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.covers(),text(request.notes()),text(request.customerName()),stewardName,a.tenantId(),request.outletId(),draft);
+                db.update("update orders set covers=?,notes=?,customer_name=?,waiter_name=?,parallel_table_order=false,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.covers(),text(request.notes()),text(request.customerName()),stewardName,a.tenantId(),request.outletId(),draft);
                 db.audit(a,request.outletId(),"ORDER_DRAFT_UPDATE","ORDER",draft,"",Map.of("table_id",request.tableId().toString(),"waiter_name",stewardName));
                 return detail(a,draft);
             }
         }
         UUID order=UUID.randomUUID(); String number=support.number(a,request.outletId(),"ORD");
-        db.update("insert into orders(id,tenant_id,outlet_id,table_id,number,service_mode,covers,notes,customer_name,waiter_name,created_by,status) values(?,?,?,?,?,?,?,?,?,?,?,'DRAFT')",order,a.tenantId(),request.outletId(),request.tableId(),number,request.serviceMode(),request.covers(),text(request.notes()),text(request.customerName()),stewardName,a.userId());
+        db.update("insert into orders(id,tenant_id,outlet_id,table_id,number,service_mode,covers,notes,customer_name,waiter_name,created_by,status,parallel_table_order) values(?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?)",order,a.tenantId(),request.outletId(),request.tableId(),number,request.serviceMode(),request.covers(),text(request.notes()),text(request.customerName()),stewardName,a.userId(),newTableOrder);
         db.audit(a,request.outletId(),"ORDER_CREATE","ORDER",order,"",Map.of("number",number,"table_id",request.tableId()==null?"":request.tableId().toString()));
         return detail(a,order);
     }
@@ -100,7 +100,7 @@ public class OrderService {
     }
     private Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request,boolean allowOccupiedTable,UUID qrRequestLineId) {
         Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); open(order); UUID outlet=id(order.get("outlet_id"));
-        if("DRAFT".equals(order.get("status")) && order.get("table_id")!=null && !allowOccupiedTable) {
+        if("DRAFT".equals(order.get("status")) && order.get("table_id")!=null && !allowOccupiedTable && !Boolean.TRUE.equals(order.get("parallel_table_order"))) {
             UUID table=id(order.get("table_id"));
             db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),outlet,table);
             availableTable(a,outlet,table,orderId);
@@ -130,7 +130,10 @@ public class OrderService {
     public Map<String,Object> edit(Actor a,UUID orderId,OperationsDtos.EditOrder request) {
         Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); open(order);
         BigDecimal discount=OperationsMoney.amount(order.get("discount"));
-        if(request.discount()!=null && request.discount().compareTo(discount)!=0) { a.require("DISCOUNT"); discount=OperationsMoney.money(request.discount()); }
+        if(request.discount()!=null && request.discount().compareTo(discount)!=0) {
+            BigDecimal subtotal=support.lines(a,order,true).stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
+            discount=OperationsMoney.money(request.discount()); support.assertDiscountIncrease(a,subtotal,OperationsMoney.amount(order.get("discount")),discount);
+        }
         OperationsMoney.price(support.lines(a,order,true),discount);
         db.update("update orders set notes=?,customer_name=?,discount=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.notes()==null?order.get("notes"):request.notes(),request.customerName()==null?order.get("customer_name"):request.customerName(),discount,a.tenantId(),id(order.get("outlet_id")),orderId);
         if(discount.compareTo(OperationsMoney.amount(order.get("discount")))!=0) db.audit(a,id(order.get("outlet_id")),"ORDER_DISCOUNT","ORDER",orderId,"",Map.of("before",order.get("discount"),"after",discount));

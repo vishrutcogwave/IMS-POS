@@ -27,6 +27,10 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
             "KITCHEN", List.of("KITCHEN", "PRINT", "PRINT_JOBS", "REPRINT_KOT", "REPRINT_NC_KOT"),
             "ACCOUNTANT", List.of("DASHBOARD", "REPORT", "PRINT", "PRINT_JOBS", "PRINT_TEST", "PRINT_BILL", "REPRINT_BILL", "INVENTORY"));
 
+    /** Actions an owner may grant to a branch login, independent of its display role. */
+    private static final List<String> ASSIGNABLE_PERMISSIONS = java.util.stream.Stream.concat(
+            ADMIN.stream(), PRINT_ADMIN.stream()).filter(permission -> !"PRINT".equals(permission)).distinct().toList();
+
     private static List<String> withPrint(List<String> base) {
         var result = new java.util.ArrayList<>(base);
         result.addAll(PRINT_ADMIN);
@@ -43,10 +47,13 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
     }
 
     public static List<String> rolePermissions(String role) { return PERMISSIONS.getOrDefault(role, List.of()); }
+    public static List<String> assignablePermissions() { return ASSIGNABLE_PERMISSIONS; }
     public List<String> permissions() {
         List<String> defaults = rolePermissions(role);
         if (permittedActions == null) return defaults;
-        var result = new java.util.ArrayList<>(defaults.stream().filter(permittedActions::contains).toList());
+        // A custom list is the owner's explicit grant set and may cross role defaults.
+        // Ignore unknown values defensively in case old or manually edited rows exist.
+        var result = new java.util.ArrayList<>(ASSIGNABLE_PERMISSIONS.stream().filter(permittedActions::contains).toList());
         // PURCHASE was the earlier bundled permission. Keep existing custom logins working
         // until an owner explicitly replaces it with the granular purchase permissions.
         if (permittedActions.contains("PURCHASE")) {

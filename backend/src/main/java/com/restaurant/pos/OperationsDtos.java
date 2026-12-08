@@ -27,13 +27,22 @@ public final class OperationsDtos {
     public record Transfer(@NotNull @Min(0) Integer version, @NotNull UUID tableId, @NotBlank @Size(max=2000) String reason) {}
     public record BillPart(@NotNull UUID itemId, @NotNull @Min(1) @Max(999) Integer quantity) {}
     public record BillGroup(@NotEmpty @Size(max=500) List<@NotNull @Valid BillPart> items) {}
-    public record CreateBills(@NotNull @Min(0) Integer version, @Size(min=1,max=100) List<@NotNull @Valid BillGroup> groups, boolean ncBill) {
-        public CreateBills(Integer version, List<BillGroup> groups) { this(version,groups,false); }
+    public record ExtraCharge(@NotNull UUID masterId) {}
+    public record CreateBills(@NotNull @Min(0) Integer version, @Size(min=1,max=100) List<@NotNull @Valid BillGroup> groups, boolean ncBill,
+            @Pattern(regexp="AMOUNT|PERCENT") String discountType,
+            @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
+            @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges) {
+        public CreateBills(Integer version, List<BillGroup> groups) { this(version,groups,false,"AMOUNT",null,List.of()); }
     }
     public record Payment(@NotBlank @Size(max=30) String method, @NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=10,fraction=2) BigDecimal amount,
             @Size(max=160) String reference) {}
     public record Settle(@NotNull @Min(0) Integer version, @NotNull @Size(max=20) List<@NotNull @Valid Payment> payments,
-            @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal cashTendered) {}
+            @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal cashTendered,
+            @Pattern(regexp="AMOUNT|PERCENT") String discountType,
+            @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
+            @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges) {
+        public Settle(Integer version,List<Payment> payments,BigDecimal cashTendered) { this(version,payments,cashTendered,null,null,null); }
+    }
     public record CorrectPayment(@NotNull @Valid Settle payment, @NotBlank @Size(max=500) String reason) {}
     public record ReverseBill(@NotNull @Min(0) Integer version, @NotBlank @Size(max=500) String reason,
             @Size(max=160) String refundReference, boolean reopen) {}
