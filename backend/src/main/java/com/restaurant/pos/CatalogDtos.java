@@ -22,15 +22,21 @@ public final class CatalogDtos {
             @NotBlank @Size(min=8,max=72) String password,
             @NotNull @Pattern(regexp="OWNER|MANAGER|CASHIER|WAITER|KITCHEN|ACCOUNTANT") String role,
             @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @Size(min=1,max=32) List<@NotBlank String> permissions,
-            @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent) {
-        public CreateUser(String name,String email,String password,String role,List<UUID> outletIds,List<String> permissions) { this(name,email,password,role,outletIds,permissions,null); }
+            @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent,
+            @Pattern(regexp="PERCENT|AMOUNT") String discountLimitType,
+            @DecimalMin("0") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal discountLimitValue) {
+        public CreateUser(String name,String email,String password,String role,List<UUID> outletIds,List<String> permissions) { this(name,email,password,role,outletIds,permissions,null,null,null); }
+        public CreateUser(String name,String email,String password,String role,List<UUID> outletIds,List<String> permissions,BigDecimal discountLimitPercent) { this(name,email,password,role,outletIds,permissions,discountLimitPercent,null,null); }
     }
     public record UpdateUser(@NotBlank @Size(max=120) String name,
             @NotBlank @Email @Size(max=254) String email,
             @NotNull @Pattern(regexp="OWNER|MANAGER|CASHIER|WAITER|KITCHEN|ACCOUNTANT") String role,
             @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @NotNull Boolean active, @Size(min=1,max=32) List<@NotBlank String> permissions,
-            @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent) {
-        public UpdateUser(String name,String email,String role,List<UUID> outletIds,Boolean active,List<String> permissions) { this(name,email,role,outletIds,active,permissions,null); }
+            @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent,
+            @Pattern(regexp="PERCENT|AMOUNT") String discountLimitType,
+            @DecimalMin("0") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal discountLimitValue) {
+        public UpdateUser(String name,String email,String role,List<UUID> outletIds,Boolean active,List<String> permissions) { this(name,email,role,outletIds,active,permissions,null,null,null); }
+        public UpdateUser(String name,String email,String role,List<UUID> outletIds,Boolean active,List<String> permissions,BigDecimal discountLimitPercent) { this(name,email,role,outletIds,active,permissions,discountLimitPercent,null,null); }
     }
     public record PrintPolicy(@NotNull Boolean kotOnSend, @NotNull Boolean ncKotOnSend,
             @NotNull Boolean billBeforePayment, @NotNull Boolean receiptAfterSettlement) {}

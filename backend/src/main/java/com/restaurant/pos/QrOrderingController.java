@@ -110,6 +110,19 @@ public class QrOrderingController {
         return Map.of("ok",true,"name",guest.name().strip(),"tableName",table.get("table_name"));
     }
 
+    @GetMapping("/public/{token}/session")
+    Map<String,Object> restoreGuestSession(@PathVariable String token,HttpServletRequest request) {
+        Map<String,Object> table=resolve(token);
+        try {
+            Map<String,Object> g=guest(request);
+            if(!String.valueOf(table.get("id")).equals(String.valueOf(g.get("qr_id")))) return Map.of("authenticated",false);
+            return Map.of("authenticated",true,"name",g.get("name"),"tableName",table.get("table_name"));
+        } catch(ApiException e) {
+            if(e.status()==401 || e.status()==404) return Map.of("authenticated",false);
+            throw e;
+        }
+    }
+
     private Map<String,Object> guest(HttpServletRequest request) {
         String token=null; if(request.getCookies()!=null) for(Cookie c:request.getCookies()) if(GUEST_COOKIE.equals(c.getName())) token=c.getValue();
         if(token==null || !token.matches("[A-Za-z0-9_-]{43}")) throw new ApiException(401,"Enter your name and mobile number to continue.");

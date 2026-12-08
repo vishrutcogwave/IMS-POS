@@ -199,10 +199,24 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const created = await ok(a, '/settings/users', create);
     const manager = await login(testStore.slug, email, password);
     assert.deepEqual(manager.data.user.permissions, ['DASHBOARD', 'ORDER', 'PRINT']);
+    assert.equal(Number(manager.data.user.discount_limit_value), 0, 'unspecified staff discount limit defaults to zero');
+    assert.equal(Number(manager.data.user.discount_limit_percent), 0, 'legacy staff discount limit also defaults to zero');
     assert.deepEqual(manager.data.outlets.map(row => row.id), [outlet.id]);
     assert.equal((await request(manager, '/orders?outletId=' + outlet.id)).status, 200);
     denied(await request(manager, '/orders?outletId=' + otherBranch.id));
     denied(await request(manager, '/settings'), [403]);
+
+    const zeroLimitEmail = 'zero-limit-' + suffix + '@saffron.test';
+    const zeroLimitTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Zero limit ' + suffix, section: 'Discount checks', seats: 2 });
+    const zeroLimitUser = await ok(a, '/settings/users', { name: 'Zero limit waiter', email: zeroLimitEmail, password,
+      role: 'WAITER', outletIds: [outlet.id], permissions: ['ORDER', 'DISCOUNT'] });
+    const zeroLimitLogin = await login(testStore.slug, zeroLimitEmail, password);
+    assert.equal(Number(zeroLimitUser.discount_limit_value), 0);
+    let zeroLimitOrder = await ok(zeroLimitLogin, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: zeroLimitTable.id, covers: 1, notes: '', customerName: '' });
+    zeroLimitOrder = await ok(zeroLimitLogin, `/orders/${zeroLimitOrder.id}/items`, { version: zeroLimitOrder.version, menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [], notes: '' });
+    assert.equal((await request(zeroLimitLogin, `/orders/${zeroLimitOrder.id}`, { version: zeroLimitOrder.version, notes: '', customerName: '', discount: 1 }, 'PATCH')).status, 422,
+      'a staff login without a configured limit cannot add a discount');
+
     await ok(a, '/settings/users/' + created.id, { ...profile, active: true, permissions: ['USERS', 'SETTINGS'] }, 'PUT');
     assert.equal((await request(manager, '/auth/me')).status, 401);
     const updated = await login(testStore.slug, email, password);

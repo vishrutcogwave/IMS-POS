@@ -132,7 +132,10 @@ public class AuthService {
         return db.tx(actor, () -> {
             Map<String, Object> result = new LinkedHashMap<>();
             Map<String,Object> user=new LinkedHashMap<>(); user.put("id",actor.userId()); user.put("name",actor.name()); user.put("email",actor.email()); user.put("role",actor.role()); user.put("permissions",actor.permissions());
-            user.put("discount_limit_percent",db.one("select discount_limit_percent from users where tenant_id=? and id=?",actor.tenantId(),actor.userId()).get("discount_limit_percent"));
+            Map<String,Object> discountLimit=db.one("select discount_limit_percent,discount_limit_type,discount_limit_value from users where tenant_id=? and id=?",actor.tenantId(),actor.userId());
+            user.put("discount_limit_percent",discountLimit.get("discount_limit_percent"));
+            user.put("discount_limit_type",discountLimit.get("discount_limit_type"));
+            user.put("discount_limit_value",discountLimit.get("discount_limit_value"));
             result.put("user", user);
             result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,inventory_enabled,kds_enabled,qr_ordering_enabled from tenants where id=?", actor.tenantId()));
             result.put("branches", accessibleBranches(actor));

@@ -246,11 +246,11 @@ export function QrRequestsPage() {
         </div>
         <img className="table-qr-image" alt={`Scannable QR code for ${selectedTableOption.outlet.name}, ${selectedTableOption.table.name}`} src={'data:image/svg+xml,' + encodeURIComponent(qrSvgData(newUrl))} />
       </div>}
-      {codes.length > 0 && <div className="table-scroll"><table className="data-table"><thead><tr>
+      {codes.length > 0 && <div className="table-scroll mobile-card-table"><table className="data-table"><thead><tr>
         {outletFilter === ALL_OUTLETS && <th>Outlet</th>}<th>Table</th><th>Link</th><th>Action</th>
       </tr></thead><tbody><PaginatedRows rows={codes} columns={outletFilter === ALL_OUTLETS ? 4 : 3} renderRow={code => <tr key={code.id}>
-        {outletFilter === ALL_OUTLETS && <td>{code.outlet_name}</td>}<td>{code.table_name}</td><td>{code.link_active ? 'Active' : 'Disabled'}</td>
-        <td>{code.link_active && <div className="heading-actions">
+        {outletFilter === ALL_OUTLETS && <td data-label="Outlet">{code.outlet_name}</td>}<td data-label="Table">{code.table_name}</td><td data-label="Link">{code.link_active ? 'Active' : 'Disabled'}</td>
+        <td data-label="Actions">{code.link_active && <div className="heading-actions">
           {code.can_reprint ? <Button className="secondary" disabled={busy} onClick={() => void showQrLink(code)}><Printer size={15} />View / print</Button> : <span className="muted">Reprint unavailable for this older link. Create / rotate to replace it.</span>}
           <Button className="subtle" disabled={busy} onClick={async () => { setBusy(true); try { await api.disableQrCode(code.id); await refreshCodes(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable the link.'); } finally { setBusy(false); } }}><X size={15} />Disable</Button>
         </div>}</td>

@@ -239,11 +239,11 @@ public class CatalogService {
     }
 
     private List<Map<String, Object>> visibleUsers(Actor actor) {
-        return db.list("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,u.discount_limit_percent,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and (?='OWNER' or (u.role<>'OWNER' and exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id) and not exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id and not exists (select 1 from user_outlets mine where mine.tenant_id=x.tenant_id and mine.user_id=? and mine.outlet_id=x.outlet_id)))) order by u.name",
+        return db.list("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,u.discount_limit_percent,u.discount_limit_type,u.discount_limit_value,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and (?='OWNER' or (u.role<>'OWNER' and exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id) and not exists (select 1 from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id and not exists (select 1 from user_outlets mine where mine.tenant_id=x.tenant_id and mine.user_id=? and mine.outlet_id=x.outlet_id)))) order by u.name",
                 actor.tenantId(), actor.role(), actor.userId());
     }
     private Map<String, Object> user(Actor actor, UUID id) {
-        return db.one("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,u.discount_limit_percent,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and u.id=?", actor.tenantId(), id);
+        return db.one("select u.id,u.tenant_id,u.name,u.email,u.role,u.active,u.created_at,u.permitted_actions,u.discount_limit_percent,u.discount_limit_type,u.discount_limit_value,coalesce((select jsonb_agg(x.outlet_id order by x.outlet_id) from user_outlets x where x.tenant_id=u.tenant_id and x.user_id=u.id),'[]'::jsonb) as outlet_ids from users u where u.tenant_id=? and u.id=?", actor.tenantId(), id);
     }
 
     public Map<String, Object> business(Actor actor, CatalogDtos.Business input) {
@@ -386,10 +386,12 @@ public class CatalogService {
             }
             validateAssignments(actor, input.role(), input.outletIds(), input.permissions());
             UUID id = UUID.randomUUID();
-            BigDecimal discountLimit=input.discountLimitPercent()==null?new BigDecimal("100"):input.discountLimitPercent();
-            validateDiscountLimit(input.role(),input.permissions(),discountLimit);
-            db.update("insert into users(id,tenant_id,name,email,password_hash,role,permitted_actions,discount_limit_percent) values (?,?,?,?,?,?,?::text[],?)",
-                    id, actor.tenantId(), input.name().strip(), AuthService.normalizeEmail(input.email()), hash, input.role(), input.permissions() == null ? null : textArray(input.permissions()),discountLimit);
+            String discountLimitType=discountLimitType(input.discountLimitType(),input.discountLimitPercent());
+            BigDecimal discountLimitValue=discountLimitValue(input.discountLimitValue(),input.discountLimitPercent(),input.discountLimitType());
+            validateDiscountLimit(discountLimitType,discountLimitValue);
+            BigDecimal legacyPercent="PERCENT".equals(discountLimitType)?discountLimitValue:BigDecimal.ZERO;
+            db.update("insert into users(id,tenant_id,name,email,password_hash,role,permitted_actions,discount_limit_percent,discount_limit_type,discount_limit_value) values (?,?,?,?,?,?,?::text[],?,?,?)",
+                    id, actor.tenantId(), input.name().strip(), AuthService.normalizeEmail(input.email()), hash, input.role(), input.permissions() == null ? null : textArray(input.permissions()),legacyPercent,discountLimitType,discountLimitValue);
             assign(actor, id, input.outletIds());
             db.audit(actor, null, "USER_CREATE", "USER", id, "", Map.of("role", input.role(), "outletIds", input.outletIds()));
             return user(actor, id);
@@ -401,8 +403,10 @@ public class CatalogService {
             db.one("select id from tenants where id=? for update", actor.tenantId());
             Map<String, Object> before = db.one("select id,role,active from users where tenant_id=? and id=? for update", actor.tenantId(), id);
             validateAssignments(actor, input.role(), input.outletIds(), input.permissions());
-            BigDecimal discountLimit=input.discountLimitPercent()==null?new BigDecimal("100"):input.discountLimitPercent();
-            validateDiscountLimit(input.role(),input.permissions(),discountLimit);
+            String discountLimitType=discountLimitType(input.discountLimitType(),input.discountLimitPercent());
+            BigDecimal discountLimitValue=discountLimitValue(input.discountLimitValue(),input.discountLimitPercent(),input.discountLimitType());
+            validateDiscountLimit(discountLimitType,discountLimitValue);
+            BigDecimal legacyPercent="PERCENT".equals(discountLimitType)?discountLimitValue:BigDecimal.ZERO;
             if ("OWNER".equals(input.role()) && !"OWNER".equals(before.get("role"))) {
                 throw new ApiException(422, "A branch login cannot be promoted to property owner.");
             }
@@ -416,8 +420,8 @@ public class CatalogService {
                 Number count = (Number) db.one("select count(*) as count from users where tenant_id=? and role='OWNER' and active=true", actor.tenantId()).get("count");
                 if (count.longValue() <= 1) throw new ApiException(409, "At least one active owner is required.");
             }
-            db.update("update users set name=?,email=?,role=?,active=?,permitted_actions=?::text[],discount_limit_percent=? where tenant_id=? and id=?",
-                    input.name().strip(), AuthService.normalizeEmail(input.email()), input.role(), input.active(), input.permissions() == null ? null : textArray(input.permissions()), discountLimit, actor.tenantId(), id);
+            db.update("update users set name=?,email=?,role=?,active=?,permitted_actions=?::text[],discount_limit_percent=?,discount_limit_type=?,discount_limit_value=? where tenant_id=? and id=?",
+                    input.name().strip(), AuthService.normalizeEmail(input.email()), input.role(), input.active(), input.permissions() == null ? null : textArray(input.permissions()), legacyPercent, discountLimitType, discountLimitValue, actor.tenantId(), id);
             db.update("delete from user_outlets where tenant_id=? and user_id=?", actor.tenantId(), id);
             assign(actor, id, input.outletIds());
             auth.revoke(actor.tenantId(), id);
@@ -443,8 +447,18 @@ public class CatalogService {
             throw new ApiException(422, "Assign outlets from one branch.", Map.of("outletIds", "Choose outlets in the same branch."));
         }
     }
-    private void validateDiscountLimit(String role,List<String> permissions,BigDecimal limit) {
-        if(limit.compareTo(BigDecimal.ZERO)<0 || limit.compareTo(new BigDecimal("100"))>0) throw new ApiException(422,"The discount limit must be from 0 to 100 percent.");
+    private String discountLimitType(String requested,BigDecimal legacyPercent) {
+        if(requested!=null) return requested;
+        return "PERCENT";
+    }
+    private BigDecimal discountLimitValue(BigDecimal requested,BigDecimal legacyPercent,String requestedType) {
+        if(requested!=null) return requested;
+        if(requestedType!=null) throw new ApiException(422,"Enter a value for this login’s discount limit.");
+        return legacyPercent==null?BigDecimal.ZERO:legacyPercent;
+    }
+    private void validateDiscountLimit(String type,BigDecimal value) {
+        if(type==null || !(type.equals("PERCENT") || type.equals("AMOUNT")) || value==null || value.compareTo(BigDecimal.ZERO)<0 || (type.equals("PERCENT") && value.compareTo(new BigDecimal("100"))>0))
+            throw new ApiException(422,"Enter a discount limit of 0–100% or a non-negative amount.");
     }
     private void assign(Actor actor, UUID user, List<UUID> outlets) {
         for (UUID outlet : outlets) db.update("insert into user_outlets(tenant_id,user_id,outlet_id) values (?,?,?)", actor.tenantId(), user, outlet);

@@ -51,7 +51,7 @@ function drawTable(context: CanvasRenderingContext2D, columns: string[], rows: R
 }
 
 function drawChanceSummary(scope: string, range: string, outletSummary: ReportRow[], paymentSummary: ReportRow[], totals: ChanceTotals) {
-  const page = drawPage('Chance Sheet · Summary', scope, range);
+  const page = drawPage('Cash Sheet · Summary', scope, range);
   const { context, canvas } = page;
   const totalColumns = [
     ['Bills', totals.bill_count ?? outletSummary.reduce((sum, row) => sum + Number(row.bill_count ?? 0), 0)],

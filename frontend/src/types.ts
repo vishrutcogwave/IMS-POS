@@ -3,7 +3,7 @@ export type Amount = number | string;
 export type Permission = 'DASHBOARD' | 'ORDER' | 'DISCOUNT' | 'TRANSFER' | 'KITCHEN' | 'BILL' | 'CANCEL' | 'REPORT' | 'SETTINGS' | 'USERS' | 'PRINT' | 'PRINT_BILL' | 'REPRINT_KOT' | 'REPRINT_NC_KOT' | 'REPRINT_BILL' | 'PRINT_JOBS' | 'PRINT_TEST' | 'PRINT_RETRY' | 'INVENTORY' | 'INVENTORY_MANAGE' | 'PURCHASE' | 'PURCHASE_VIEW' | 'PURCHASE_CREATE' | 'PURCHASE_EDIT' | 'PURCHASE_APPROVE' | 'PURCHASE_RECEIVE' | 'PURCHASE_RETURN' | 'SUPPLIER_MANAGE' | 'QR_REQUESTS';
 export type Role = 'OWNER' | 'MANAGER' | 'CASHIER' | 'WAITER' | 'KITCHEN' | 'ACCOUNTANT';
 export interface Tenant { id: ID; name: string; slug: string; inventory_enabled: boolean; kds_enabled: boolean; qr_ordering_enabled: boolean; receipt_address?: string; tax_number?: string; phone?: string; receipt_footer?: string }
-export interface User { id: ID; name: string; email: string; role: Role; permissions: Permission[]; permitted_actions?: Permission[] | null; discount_limit_percent?: Amount; outlet_ids?: ID[]; active?: boolean }
+export interface User { id: ID; name: string; email: string; role: Role; permissions: Permission[]; permitted_actions?: Permission[] | null; discount_limit_percent?: Amount; discount_limit_type?: 'PERCENT' | 'AMOUNT'; discount_limit_value?: Amount; outlet_ids?: ID[]; active?: boolean }
 export interface Branch { id: ID; name: string; address?: string }
 export interface Outlet { id: ID; branch_id: ID; branch_name?: string; name: string; service_modes: string[]; payment_methods: string[]; currency: string; timezone: string; default_print_pc?: string | null }
 export interface Session { user: User; tenant: Tenant; branches?: Branch[]; outlets: Outlet[]; csrfToken: string }
@@ -53,7 +53,7 @@ export interface AddItem { version: number; menuItemId: ID; quantity: number; va
 export interface BillGroup { items: { itemId: ID; quantity: number }[] }
 export interface BranchInput { name: string; address: string }
 export interface OutletInput { branchId: ID; name: string; serviceModes: string[]; paymentMethods: string[]; currency: string; timezone: string }
-export interface UserInput { name: string; email: string; password?: string; role: Role; outletIds: ID[]; active?: boolean; permissions?: Permission[]; discountLimitPercent?: number }
+export interface UserInput { name: string; email: string; password?: string; role: Role; outletIds: ID[]; active?: boolean; permissions?: Permission[]; discountLimitPercent?: number; discountLimitType?: 'PERCENT' | 'AMOUNT'; discountLimitValue?: number }
 export interface CategoryInput { outletId: ID; groupId?: ID; name: string; department: string; sortOrder: number }
 export interface ItemInput { outletId: ID; categoryId: ID; name: string; description: string; price: number; taxRate: number; unitId?: ID | null; taxId?: ID | null; available: boolean; vegetarian: boolean; variants: PriceOption[]; modifiers: PriceOption[] }
 export interface TableInput { outletId: ID; name: string; section: string; seats: number }

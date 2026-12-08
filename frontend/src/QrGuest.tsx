@@ -62,6 +62,21 @@ export default function QrGuestPage({ token }: { token: string }) {
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    let active = true;
+    setSigned(false);
+    setName('');
+    setRequests([]);
+    void call<{ authenticated: boolean; name?: string }>(token + '/session').then(session => {
+      if (!active || !session.authenticated) return;
+      setName(session.name || '');
+      setSigned(true);
+    }).catch(() => {
+      // An expired or missing guest session should show the normal welcome form.
+    });
+    return () => { active = false; };
+  }, [token]);
+
   const refreshRequests = useCallback(async () => {
     try {
       setRequests(await call<GuestRequest[]>('requests'));

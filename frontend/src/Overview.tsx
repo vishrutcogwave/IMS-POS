@@ -90,7 +90,7 @@ const paymentNames: Record<string, string> = { CASH: 'Cash', CARD: 'Card', UPI: 
 const moneyColumns = new Set(['amount', 'average_bill', 'subtotal', 'discount', 'sale', 'tax', 'cgst', 'sgst', 'taxable', 'total', 'rounding', 'grand', 'unit_price', 'unitPrice', 'cashTendered', 'change']);
 const hiddenReportField = (key: string) => key === 'id' || /(?:_id|_ids|Id|Ids|Job)$/.test(key);
 const reportLabel = (type: ReportType) =>
-  type === 'branch-sales' ? 'Branch sales' : type === 'outlet-sales' ? 'Outlet sales' : type === 'chance-sheet' ? 'Chance Sheet' :
+  type === 'branch-sales' ? 'Branch sales' : type === 'outlet-sales' ? 'Outlet sales' : type === 'chance-sheet' ? 'Cash Sheet' :
     type === 'nc-kots' ? 'NC KOTs by department' : type === 'kot-cancellations' ? 'KOT voids and cancellations' :
       type === 'payment-details' ? 'Payment Details' : label(type);
 

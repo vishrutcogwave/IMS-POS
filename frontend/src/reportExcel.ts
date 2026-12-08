@@ -38,7 +38,7 @@ export async function downloadReportExcel(input: {
   const { default: ExcelJSRuntime } = await import('exceljs');
   const workbook = new ExcelJSRuntime.Workbook(); workbook.creator = 'POS powered by Hiremath Web Studio';
   workbook.created = new Date(); workbook.modified = new Date();
-  const sheet = workbook.addWorksheet(input.chanceSheet ? 'Chance Sheet' : 'Report', { views: [{ state: 'frozen', ySplit: 4 }] });
+  const sheet = workbook.addWorksheet(input.chanceSheet ? 'Cash Sheet' : 'Report', { views: [{ state: 'frozen', ySplit: 4 }] });
   if (input.chanceSheet) {
     const methods = [...new Set((input.paymentSummary ?? []).map(row => String(row.method ?? '')).filter(method => method && method !== 'Bill Pending'))];
     const columns = ['outlet','bill_number','date','time','sale','tax','cgst','sgst','total','rounding','grand',...methods,'status'];
@@ -62,7 +62,7 @@ export async function downloadReportExcel(input: {
     }
     const summary = workbook.addWorksheet('Outlet Summary', { views: [{ state: 'frozen', ySplit: 4 }] });
     const sumColumns = ['name','bill_count','sale','tax','cgst','sgst','total','rounding','grand'];
-    addTop(summary, 'Chance Sheet Summary', input.scope, input.from, input.to, sumColumns.length);
+    addTop(summary, 'Cash Sheet Summary', input.scope, input.from, input.to, sumColumns.length);
     styleHeader(summary.addRow(sumColumns.map(titleCase)));
     for (const row of input.outletSummary ?? []) summary.addRow(sumColumns.map(key => key === 'name' ? plain(row[key]) : Number(row[key] ?? 0)));
     const totalRow = summary.addRow(['OVERALL TOTAL',Number(input.totals.bill_count ?? input.rows.length),...['sale','tax','cgst','sgst','total','rounding','grand'].map(key => money(input.totals[key]))]);

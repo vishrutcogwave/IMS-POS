@@ -111,9 +111,14 @@ public class OperationsSupport {
         if(requested.compareTo(current)<=0) return;
         a.require("DISCOUNT");
         if("OWNER".equals(a.role())) return;
-        BigDecimal limit=OperationsMoney.amount(db.one("select discount_limit_percent from users where tenant_id=? and id=?",a.tenantId(),a.userId()).get("discount_limit_percent"));
-        BigDecimal allowed=OperationsMoney.money(subtotal.multiply(limit).divide(new BigDecimal("100"),2,java.math.RoundingMode.HALF_UP));
-        if(requested.compareTo(allowed)>0) throw new ApiException(422,"This login can discount up to "+limit.stripTrailingZeros().toPlainString()+"% of item subtotal.",Map.of("discount","Reduce the discount to the limit allowed for this login."));
+        Map<String,Object> configured=db.one("select discount_limit_type,discount_limit_value from users where tenant_id=? and id=?",a.tenantId(),a.userId());
+        String type=String.valueOf(configured.get("discount_limit_type"));
+        BigDecimal limit=OperationsMoney.amount(configured.get("discount_limit_value"));
+        BigDecimal allowed=type.equals("AMOUNT")?OperationsMoney.money(limit):OperationsMoney.money(subtotal.multiply(limit).divide(new BigDecimal("100"),2,java.math.RoundingMode.HALF_UP));
+        if(requested.compareTo(allowed)>0) {
+            String limitText=type.equals("AMOUNT")?"₹"+limit.stripTrailingZeros().toPlainString():limit.stripTrailingZeros().toPlainString()+"% of item subtotal (₹"+allowed.toPlainString()+" on this bill)";
+            throw new ApiException(422,"This login can discount up to "+limitText+".",Map.of("discount","Reduce the discount to the limit allowed for this login."));
+        }
     }
     Map<String,Object> snapshot(Actor a,UUID outlet,Map<String,Object> line) {
         Map<String,Object> copy=new LinkedHashMap<>(line);
