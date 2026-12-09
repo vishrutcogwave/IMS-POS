@@ -44,7 +44,7 @@ public class OrderService {
             kot.put("items",kotLines(a,kot));
         }
         order.put("kots",kots);
-        order.put("bills",db.list("select *,number as bill_number from bills where tenant_id=? and outlet_id=? and order_id=? order by created_at,id",a.tenantId(),outlet,orderId));
+        order.put("bills",db.list("select *,number as bill_number from bills where tenant_id=? and outlet_id=? and order_id=? order by number_series nulls last,regexp_replace(number,'[^0-9]','','g')::bigint nulls last,created_at,id",a.tenantId(),outlet,orderId));
         return order;
     }
     public Map<String,Object> create(Actor a,OperationsDtos.CreateOrder request) {

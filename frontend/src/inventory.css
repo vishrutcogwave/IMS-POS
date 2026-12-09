@@ -46,3 +46,67 @@
 @media (max-width: 520px) {
   .inventory-reports-page .inventory-report-filters { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
+
+/* With the sidebar taking space, purchase actions need card layout on tablets too. */
+@media (max-width: 1100px) {
+  .inventory-page .purchase-orders-table { overflow: visible; }
+  .inventory-page .purchase-orders-table > .data-table { display: block; width: 100%; min-width: 0; }
+  .inventory-page .purchase-orders-table > .data-table > thead { display: none; }
+  .inventory-page .purchase-orders-table > .data-table > tbody { display: grid; gap: 10px; }
+  .inventory-page .purchase-orders-table > .data-table > tbody > tr:not(.pagination-table-row) {
+    display: grid;
+    gap: 0;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fffdfa;
+  }
+  .inventory-page .purchase-orders-table > .data-table > tbody > tr:not(.pagination-table-row) > td {
+    display: grid;
+    grid-template-columns: minmax(95px, 34%) minmax(0, 1fr);
+    min-width: 0;
+    align-items: start;
+    gap: 10px;
+    padding: 9px 2px;
+    border-bottom: 1px solid #f0f0e9;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: normal;
+  }
+  .inventory-page .purchase-orders-table > .data-table > tbody > tr:not(.pagination-table-row) > td > * {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .inventory-page .purchase-orders-table > .data-table > tbody > tr:not(.pagination-table-row) > td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: .25px;
+    text-transform: uppercase;
+  }
+  .inventory-page .purchase-orders-table > .data-table > tbody > tr:not(.pagination-table-row) > td:last-child { border-bottom: 0; }
+  .inventory-page .purchase-orders-table > .data-table > tbody > .pagination-table-row { display: block; }
+  .inventory-page .purchase-orders-table > .data-table > tbody > .pagination-table-row > td { display: block; padding: 8px 0 !important; border: 0; background: transparent; }
+  .inventory-page .purchase-orders-table > .data-table > tbody > tr:not(.pagination-table-row) > td[data-label="Items and quantities"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inventory-page .purchase-orders-table > .data-table > tbody > tr:not(.pagination-table-row) > td[data-label="Actions"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inventory-page .purchase-orders-table .purchase-order-items,
+  .inventory-page .purchase-orders-table .purchase-order-items li,
+  .inventory-page .purchase-orders-table .purchase-order-items small { min-width: 0; }
+  .inventory-page .purchase-orders-table .inventory-row-actions {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inventory-page .purchase-orders-table .inventory-row-actions > .button {
+    width: 100%;
+    white-space: normal;
+    justify-content: flex-start;
+  }
+}

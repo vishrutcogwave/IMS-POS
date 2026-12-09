@@ -116,6 +116,8 @@ function renderBill(job, width) {
   if (discount) pair('Discount', '- ' + currency + ' ' + fixed(discount));
   pair('Taxable Amount', currency + ' ' + fixed(subtotal - discount));
   pair('Tax', currency + ' ' + fixed(p.tax));
+  const rounding = Number(p.rounding || 0);
+  if (rounding) pair('Round off', (rounding > 0 ? '+ ' : '- ') + currency + ' ' + fixed(Math.abs(rounding)));
   rows.push(rule);
   pair('NET AMOUNT', currency + ' ' + fixed(p.total));
   if (payments.length) {

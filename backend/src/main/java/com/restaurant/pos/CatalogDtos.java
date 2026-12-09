@@ -10,7 +10,12 @@ public final class CatalogDtos {
     private CatalogDtos() {}
     public record Business(@NotBlank @Size(max=160) String name,
             @NotNull @Size(max=2000) String receiptAddress, @NotNull @Size(max=80) String taxNumber,
-            @NotNull @Size(max=40) String phone, @NotNull @Size(max=1000) String receiptFooter) {}
+            @NotNull @Size(max=40) String phone, @NotNull @Size(max=1000) String receiptFooter,
+            Boolean roundOffEnabled) {
+        public Business(String name,String receiptAddress,String taxNumber,String phone,String receiptFooter) {
+            this(name,receiptAddress,taxNumber,phone,receiptFooter,null);
+        }
+    }
     public record Branch(@NotBlank @Size(max=120) String name, @NotNull @Size(max=2000) String address) {}
     public record Outlet(@NotNull UUID branchId, @NotBlank @Size(max=120) String name,
             @NotNull @Size(min=1,max=4) List<@NotNull @Pattern(regexp="DINE_IN|TAKEAWAY|DELIVERY|ROOM_SERVICE") String> serviceModes,

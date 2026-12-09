@@ -38,7 +38,22 @@ export function InventoryReportsPage() {
   const filteredItems = selectedItem === 'ALL' ? reportItems : reportItems.filter(item => item.id === selectedItem);
   const filteredMovements = (movements.data?.rows || []).filter(row => selectedItem === 'ALL' || row.inventory_item_id === selectedItem);
   const filteredConsumptions = (consumptions.data?.rows || []).filter(row => selectedItem === 'ALL' || row.ingredients.some(ingredient => reportItems.some(item => item.id === selectedItem && item.name === ingredient.item)));
-  const filteredOrders = (purchases.data?.orders || []).filter(order => (selectedSupplier === 'ALL' || order.supplier_id === selectedSupplier) && order.lines.some(line => selectedItem === 'ALL' || line.inventoryItemId === selectedItem));
+  const purchaseDate = (value: string) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: outlet?.timezone || 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  };
+  const filteredOrders = (purchases.data?.orders || []).filter(order => {
+    const createdDate = purchaseDate(order.created_at);
+    return createdDate >= from && createdDate <= to
+      && (selectedSupplier === 'ALL' || order.supplier_id === selectedSupplier)
+      && order.lines.some(line => selectedItem === 'ALL' || line.inventoryItemId === selectedItem);
+  });
   const submitConsumptionEdit=async(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
     if(!editingConsumption)return;

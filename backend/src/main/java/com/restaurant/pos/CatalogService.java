@@ -84,7 +84,7 @@ public class CatalogService {
         return db.tx(actor, () -> {
             List<Map<String, Object>> outlets = auth.accessibleOutlets(actor);
             Map<String, Object> result = new LinkedHashMap<>();
-            result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer from tenants where id=?", actor.tenantId()));
+            result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,round_off_enabled from tenants where id=?", actor.tenantId()));
             result.put("branches", db.list("select b.* from branches b where b.tenant_id=? and (?='OWNER' or exists (select 1 from outlets o join user_outlets u on u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=? where o.tenant_id=b.tenant_id and o.branch_id=b.id)) order by b.name", actor.tenantId(), actor.role(), actor.userId()));
             result.put("outlets", outlets);
             result.put("branchPrintPolicies", db.list("""
@@ -249,8 +249,8 @@ public class CatalogService {
     public Map<String, Object> business(Actor actor, CatalogDtos.Business input) {
         actor.require("SETTINGS"); owner(actor);
         return db.tx(actor, () -> {
-            db.update("update tenants set name=?,receipt_address=?,tax_number=?,phone=?,receipt_footer=? where id=?",
-                    input.name().strip(), input.receiptAddress().strip(), input.taxNumber().strip(), input.phone().strip(), input.receiptFooter().strip(), actor.tenantId());
+            db.update("update tenants set name=?,receipt_address=?,tax_number=?,phone=?,receipt_footer=?,round_off_enabled=coalesce(?,round_off_enabled) where id=?",
+                    input.name().strip(), input.receiptAddress().strip(), input.taxNumber().strip(), input.phone().strip(), input.receiptFooter().strip(), input.roundOffEnabled(), actor.tenantId());
             db.audit(actor, null, "BUSINESS_UPDATE", "TENANT", actor.tenantId(), "", Map.of());
             return db.one("select * from tenants where id=?", actor.tenantId());
         });

@@ -89,3 +89,11 @@
   .mobile-card-table>.data-table>tbody>.pagination-table-row{display:block}
   .mobile-card-table>.data-table>tbody>.pagination-table-row>td{display:block;padding:8px 0!important;border:0;background:transparent}
 }
+
+/* Keep the branch and outlet action buttons inside compact phone cards. */
+@media(max-width:380px){
+  .entity-list>div{flex-wrap:wrap;min-width:0}
+  .entity-list>div>div:nth-child(2){flex:1 1 120px;min-width:0;overflow-wrap:anywhere}
+  .entity-list>div>.heading-actions{flex:1 1 100%;min-width:0;max-width:100%;margin-left:52px;flex-wrap:wrap}
+  .entity-list>div>.heading-actions>.button{max-width:100%;white-space:normal}
+}

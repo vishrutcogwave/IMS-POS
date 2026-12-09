@@ -76,7 +76,7 @@ export const api = {
   settings: () => request<Settings>('/settings'),
   saveNamedMaster: (kind: 'stewards' | 'nc-departments', body: { outletId?: ID; branchId?: ID; name: string; active: boolean }, id?: ID) =>
     request<Steward>('/settings/' + kind + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body),
-  business: (body: { name: string; receiptAddress: string; taxNumber: string; phone: string; receiptFooter: string }) => request<Tenant>('/settings/business', 'PATCH', body),
+  business: (body: { name: string; receiptAddress: string; taxNumber: string; phone: string; receiptFooter: string; roundOffEnabled: boolean }) => request<Tenant>('/settings/business', 'PATCH', body),
   saveMenuMaster: (kind: 'units' | 'taxes', body: { outletId: ID; name: string; rate?: number }, id?: ID) =>
     request<{ id: ID }>('/settings/menu-masters/' + kind + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body),
   deleteMaster: (kind: string, id: ID, outletId?: ID, branchId?: ID) =>

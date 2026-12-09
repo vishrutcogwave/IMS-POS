@@ -362,6 +362,8 @@ internal sealed class BackgroundPrintWorker
             if (discount!=0) Pair("Discount","- "+currency+" "+FormatAmount(discount));
             Pair("Taxable Amount",currency+" "+FormatAmount(ToDecimal(Text(payload,"subtotal"))-discount));
             Pair("Tax",currency+" "+FormatAmount(Text(payload,"tax")));
+            decimal rounding=ToDecimal(Text(payload,"rounding"));
+            if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+" "+FormatAmount(Math.Abs(rounding)));
             Divider();
             Pair("NET AMOUNT",currency+" "+FormatAmount(Text(payload,"total")),true);
             var paymentRows=Get(payload,"payments");

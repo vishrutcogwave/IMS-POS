@@ -8,7 +8,11 @@
     "start:backend": "node scripts/start-backend.mjs",
     "postgres:local": "node scripts/local-postgres.mjs",
     "test:integration": "node --test scripts/integration.test.mjs",
-    "test:print": "node --test print-agent/renderer.test.mjs print-agent/ims-windows.test.mjs"
+    "test:print": "node --test print-agent/renderer.test.mjs print-agent/ims-windows.test.mjs",
+    "test:ui": "playwright test"
   },
-  "devDependencies": { "pg": "^8.16.3" }
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "pg": "^8.16.3"
+  }
 }

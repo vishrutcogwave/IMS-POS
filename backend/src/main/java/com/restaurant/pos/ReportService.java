@@ -135,7 +135,7 @@ public class ReportService {
                            b.subtotal-b.discount as sale,b.tax,round(b.tax/2,2) as cgst,
                            b.tax-round(b.tax/2,2) as sgst,
                            b.subtotal-b.discount+b.tax as total,
-                           b.total-(b.subtotal-b.discount+b.tax) as rounding,b.total as grand,
+                           b.round_off_amount as rounding,b.total as grand,
                            coalesce((select jsonb_object_agg(pm.method,pm.amount) from
                              (select amounts.method,sum(amounts.amount) as amount from (
                                 select p.method,p.amount from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null
@@ -155,6 +155,23 @@ public class ReportService {
                 columns=List.of("outlet","bill_number","date","time","sale","tax","cgst","sgst","total","rounding","grand","payment_modes","status");
                 sums=List.of("sale","tax","cgst","sgst","total","rounding","grand"); order="outlet,date desc,time desc,bill_number";
             }
+            case "round-off" -> {
+                sql="""
+                    select o.name as outlet,b.number as bill_number,
+                           to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'DD/MM/YYYY') as date,
+                           to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'HH24:MI:SS') as time,
+                           b.subtotal-b.discount+b.tax as before_rounding,
+                           b.round_off_amount as rounding,b.total as grand,
+                           case when b.status='OPEN' then 'Bill Pending' else 'Paid' end as status
+                    from bills b join outlets o on (o.tenant_id,o.id)=(b.tenant_id,b.outlet_id)
+                    cross join scope s
+                    where b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id
+                      and b.status in ('OPEN','PAID') and not b.non_chargeable
+                      and coalesce(b.settled_at,b.created_at)>=s.from_at and coalesce(b.settled_at,b.created_at)<s.to_at
+                    """;
+                columns=List.of("outlet","bill_number","date","time","before_rounding","rounding","grand","status");
+                sums=List.of("before_rounding","rounding","grand"); order="outlet,date desc,time desc,bill_number";
+            }
             case "chance-outlet-summary" -> {
                 sql="""
                     select o.id as outlet_id,o.name,count(b.id) as bill_count,
@@ -162,7 +179,7 @@ public class ReportService {
                            coalesce(sum(round(b.tax/2,2)),0) as cgst,
                            coalesce(sum(b.tax-round(b.tax/2,2)),0) as sgst,
                            coalesce(sum(b.subtotal-b.discount+b.tax),0) as total,
-                           coalesce(sum(b.total-(b.subtotal-b.discount+b.tax)),0) as rounding,
+                           coalesce(sum(b.round_off_amount),0) as rounding,
                            coalesce(sum(b.total),0) as grand
                     from scope s join outlets o on (o.tenant_id,o.id)=(s.tenant_id,s.outlet_id)
                     left join bills b on b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id

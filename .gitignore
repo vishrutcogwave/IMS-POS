@@ -6,6 +6,8 @@ node_modules/
 dist/
 target/
 *.log
+playwright-report/
+test-results/
 
 print-agent/windows/bin/
 print-agent/windows/obj/

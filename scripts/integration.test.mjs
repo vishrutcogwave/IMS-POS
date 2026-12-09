@@ -54,6 +54,8 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const defaultOutletId = a.data.outlets[0].id;
     assert.equal((await request(a, `/kots?outletId=${defaultOutletId}`)).status, 403,
       'new restaurants must not receive KDS unless the platform enables it');
+    assert.equal((await request(a, `/inventory?branchId=${a.data.outlets[0].branch_id}`)).status, 403,
+      'new restaurants must not receive inventory unless the platform enables it');
     const featureDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
     await featureDb.connect();
     try {
@@ -168,6 +170,89 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     cashier = await login(testStore.slug, `cashier-${suffix}@saffron.test`, password);
     await ok(a, '/settings/users', { name: 'Verification print agent', email: `printer-${suffix}@saffron.test`, password, role: 'KITCHEN', outletIds: [outlet.id] });
     printUser = await login(testStore.slug, `printer-${suffix}@saffron.test`, password);
+  });
+  await t.test('inventory purchase, partial receipt, supplier return and consumption reconcile stock', async () => {
+    const branchId = outlet.branch_id;
+    const featureDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+    await featureDb.connect();
+    try { await featureDb.query('update tenants set inventory_enabled=true where id=$1', [a.data.tenant.id]); }
+    finally { await featureDb.end(); }
+
+    const ingredient = await ok(a, '/inventory/items', { name: `QA ingredient ${suffix}`, baseUnit: 'piece', active: true });
+    const renamedIngredient = await ok(a, `/inventory/items/${ingredient.id}`, { name: `QA ingredient ${suffix} updated`, baseUnit: 'piece', active: true }, 'PUT');
+    assert.equal(renamedIngredient.name, `QA ingredient ${suffix} updated`);
+    const opening = await ok(a, '/inventory/opening-stock/import', { branchId, rows: [{ name: `QA dry stock ${suffix}`, baseUnit: 'pack', quantity: 6, unitCost: 4 }] });
+    assert.equal(opening.imported, 1);
+    const stockAfterImport = await ok(a, `/inventory?branchId=${branchId}`);
+    const dryStock = stockAfterImport.items.find(row => row.name === `QA dry stock ${suffix}`);
+    assert.equal(Number(dryStock?.stock), 6);
+    const damaged = await ok(a, '/inventory/adjustments', { branchId, inventoryItemId: dryStock.id, quantity: 1, direction: 'DECREASE', movementType: 'DAMAGE', reason: 'Automated test damage correction' });
+    assert.equal(Number(damaged.stock), 5);
+
+    const supplier = await ok(a, `/inventory/suppliers?branchId=${branchId}`, { name: `QA supplier ${suffix}`, contactName: 'Test contact', phone: '1234567890', email: `supplier-${suffix}@example.test`, taxNumber: '', notes: '', active: true }, 'POST');
+    const updatedSupplier = await ok(a, `/inventory/suppliers/${supplier.id}?branchId=${branchId}`, { name: `QA supplier ${suffix} updated`, contactName: 'Test contact', phone: '1234567890', email: `supplier-${suffix}@example.test`, taxNumber: '', notes: 'Updated by integration test', active: true }, 'PUT');
+    assert.equal(updatedSupplier.id, supplier.id);
+
+    const purchase = await ok(a, '/inventory/purchases', { branchId, supplierId: supplier.id, notes: 'Initial draft', lines: [{ inventoryItemId: ingredient.id, quantity: 5, unitCost: 10 }] });
+    assert.equal(purchase.status, 'DRAFT');
+    await ok(a, `/inventory/purchases/${purchase.id}`, { supplierId: supplier.id, notes: 'Edited draft', lines: [{ inventoryItemId: ingredient.id, quantity: 6, unitCost: 12 }] }, 'PUT');
+    const draft = (await ok(a, `/inventory/purchases?branchId=${branchId}`)).orders.find(row => row.id === purchase.id);
+    assert.equal(draft.notes, 'Edited draft');
+    assert.equal(Number(draft.lines[0].ordered), 6);
+    const approved = await ok(a, `/inventory/purchases/${purchase.id}/approve`, {});
+    assert.equal(approved.status, 'APPROVED');
+    assert.equal((await request(a, `/inventory/purchases/${purchase.id}`, { supplierId: supplier.id, notes: 'Must remain locked', lines: [{ inventoryItemId: ingredient.id, quantity: 8, unitCost: 12 }] }, 'PUT')).status, 409,
+      'approved purchase lines must not be editable');
+
+    const purchaseLineId = draft.lines[0].id;
+    assert.equal((await request(a, `/inventory/purchases/${purchase.id}/receive`, { lines: [{ purchaseLineId, quantity: 7 }], reference: 'OVER-RECEIVE', notes: '' })).status, 422,
+      'receipts must not exceed the pending quantity');
+    const receipt = await ok(a, `/inventory/purchases/${purchase.id}/receive`, { lines: [{ purchaseLineId, quantity: 4 }], reference: 'QA-DELIVERY', notes: 'Partial delivery' });
+    assert.equal(receipt.status, 'PARTIAL');
+    let stock = await ok(a, `/inventory?branchId=${branchId}`);
+    assert.equal(Number(stock.items.find(row => row.id === ingredient.id)?.stock), 4);
+    let receivedOrder = (await ok(a, `/inventory/purchases?branchId=${branchId}`)).orders.find(row => row.id === purchase.id);
+    assert.equal(Number(receivedOrder.lines[0].received), 4);
+    assert.equal(Number(receivedOrder.lines[0].ordered) - Number(receivedOrder.lines[0].received), 2);
+
+    const returned = await ok(a, `/inventory/purchases/${purchase.id}/returns`, { lines: [{ purchaseLineId, quantity: 1 }], reference: 'QA-RETURN', notes: 'One damaged piece' });
+    assert.equal(returned.status, 'RETURNED');
+    stock = await ok(a, `/inventory?branchId=${branchId}`);
+    assert.equal(Number(stock.items.find(row => row.id === ingredient.id)?.stock), 3);
+    receivedOrder = (await ok(a, `/inventory/purchases?branchId=${branchId}`)).orders.find(row => row.id === purchase.id);
+    assert.equal(Number(receivedOrder.lines[0].returned), 1);
+    assert.equal(Number(receivedOrder.lines[0].returnable), 3);
+    assert.equal((await request(a, `/inventory/purchases/${purchase.id}/returns`, { lines: [{ purchaseLineId, quantity: 4 }], reference: 'TOO-MANY', notes: '' })).status, 422,
+      'supplier returns must not exceed delivered stock');
+
+    await ok(a, '/inventory/recipes', { outletId: outlet.id, menuItemId: itemA.id, active: true, lines: [{ inventoryItemId: ingredient.id, quantity: 1 }] }, 'PUT');
+    const consumption = await ok(a, '/inventory/consumptions', { outletId: outlet.id, menuItemId: itemA.id, menuQuantity: 2, note: 'Automated inventory flow' });
+    assert.equal(consumption.status, 'POSTED');
+    stock = await ok(a, `/inventory?branchId=${branchId}`);
+    assert.equal(Number(stock.items.find(row => row.id === ingredient.id)?.stock), 1);
+    const editedConsumption = await ok(a, `/inventory/consumptions/${consumption.id}`, { menuQuantity: 1, reason: 'Corrected test quantity', note: 'Corrected by test' }, 'PUT');
+    assert.equal(editedConsumption.status, 'POSTED');
+    stock = await ok(a, `/inventory?branchId=${branchId}`);
+    assert.equal(Number(stock.items.find(row => row.id === ingredient.id)?.stock), 2);
+    const undoneConsumption = await ok(a, `/inventory/consumptions/${consumption.id}/undo`, { reason: 'Restore stock after automated test' });
+    assert.equal(undoneConsumption.status, 'REVERSED');
+    stock = await ok(a, `/inventory?branchId=${branchId}`);
+    assert.equal(Number(stock.items.find(row => row.id === ingredient.id)?.stock), 3);
+
+    const consumptionRows = await ok(a, `/inventory/consumptions?branchId=${branchId}`);
+    assert.ok(consumptionRows.rows.some(row => row.id === consumption.id && row.status === 'REVERSED' && row.menu_quantity === 1));
+    const movementRows = await ok(a, `/inventory/movements?branchId=${branchId}`);
+    assert.ok(movementRows.rows.some(row => row.movement_type === 'OPENING'));
+    assert.ok(movementRows.rows.some(row => row.movement_type === 'DAMAGE'));
+    assert.ok(movementRows.rows.some(row => row.movement_type === 'RECEIPT'));
+    assert.ok(movementRows.rows.some(row => row.movement_type === 'PURCHASE_RETURN'));
+    assert.ok(movementRows.rows.some(row => row.movement_type === 'CONSUMPTION'));
+    assert.ok(movementRows.rows.some(row => row.reference_type === 'CONSUMPTION_EDIT'));
+    assert.ok(movementRows.rows.some(row => row.reference_type === 'CONSUMPTION_REVERSAL'));
+
+    const deletedSupplier = await ok(a, `/inventory/suppliers/${supplier.id}?branchId=${branchId}`, {}, 'DELETE');
+    assert.equal(deletedSupplier.status, 'DEACTIVATED', 'supplier purchase history should be retained');
+    assert.equal((await ok(a, `/inventory/suppliers?branchId=${branchId}`)).suppliers.find(row => row.id === supplier.id).active, false);
   });
   await t.test('reject tenant, outlet, role and parent-ID tampering', async () => {
     denied(await request(b, `/catalog?outletId=${outlet.id}`));
@@ -762,6 +847,40 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(csv.status, 200); assert.match(csv.headers.get('content-type'), /csv/);
     denied(await request(b, `/reports/daily-sales/export?${query}`));
     denied(await request(cashier, `/reports/daily-sales?${query}`), [403]);
+  });
+  await t.test('owner bill-rounding setting snapshots totals, receipts and round-off reports', async () => {
+    const billItem = await ok(a, '/settings/items', { outletId: outlet.id, categoryId: categoryA.id,
+      name: 'Rounding verification ' + suffix, description: '', price: 99.99, taxRate: 5,
+      available: true, vegetarian: true, variants: [], modifiers: [] });
+    const roundingTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Rounding ' + suffix, section: 'Dining', seats: 2 });
+    const business = await ok(a, '/settings');
+    const businessBody = { name: business.tenant.name, receiptAddress: business.tenant.receipt_address || '',
+      taxNumber: business.tenant.tax_number || '', phone: business.tenant.phone || '',
+      receiptFooter: business.tenant.receipt_footer || '', roundOffEnabled: true };
+    await ok(a, '/settings/business', businessBody, 'PATCH');
+    let rounded = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: roundingTable.id, covers: 1, notes: '', customerName: '' });
+    rounded = await ok(a, `/orders/${rounded.id}/items`, { version: rounded.version, menuItemId: billItem.id, quantity: 1, variant: '', modifiers: [], notes: '' });
+    rounded = await ok(a, `/orders/${rounded.id}/send`, { version: rounded.version });
+    rounded = await ok(a, `/orders/${rounded.id}/bills`, { version: rounded.version });
+    let bill = await ok(a, `/bills/${rounded.bills[0].id}`);
+    assert.equal(Number(bill.total), 105);
+    assert.equal(Number(bill.round_off_amount), 0.01);
+    assert.equal(bill.rounding_enabled, true);
+    const jobs = await ok(a, `/printing/jobs?outletId=${outlet.id}`);
+    const preview = jobs.find(job => job.reference_id === bill.id && job.document_type === 'BILL_PREVIEW');
+    assert.equal(Number(preview?.payload?.rounding), 0.01, 'bill preview print payload contains the saved adjustment');
+    await ok(a, `/bills/${bill.id}/settle`, { version: bill.version, cashTendered: 105, payments: [{ method: 'CASH', amount: 105, reference: '' }] });
+    bill = await ok(a, `/bills/${bill.id}`);
+    assert.equal(Number(bill.receipt.rounding), 0.01, 'settlement receipt retains the saved adjustment');
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const report = await ok(a, `/reports/round-off?outletId=${outlet.id}&from=${today}&to=${today}&size=200`);
+    const row = report.rows.find(item => item.bill_number === bill.bill_number);
+    assert.ok(row, 'round-off report includes the rounded bill');
+    assert.equal(Number(row.before_rounding), 104.99);
+    assert.equal(Number(row.rounding), 0.01);
+    assert.equal(Number(row.grand), 105);
+    assert.equal(Number(report.totals.rounding), 0.01);
+    await ok(a, '/settings/business', { ...businessBody, roundOffEnabled: false }, 'PATCH');
   });
   await t.test('branch-wide printer settings use Windows default when assignments are empty', async () => {
     const pcId = '5'.repeat(32);
