@@ -128,13 +128,20 @@ public class PlatformController {
             db.update("delete from qr_guest_session_lookup where tenant_id=?", id);
             // Delete dependents before their parents, under the restaurant's row security context.
             for (String table : List.of(
-                    "qr_request_lines", "qr_service_requests", "qr_guest_sessions", "table_qr_codes",
+                    // These outlet/branch settings and retained legacy email records also
+                    // reference tenant-owned parents and must be removed before them.
+                    "day_end_email_deliveries_outlet_legacy", "day_end_email_settings_outlet_legacy",
+                    "day_end_email_deliveries", "day_end_email_settings",
+                    "branch_print_policies", "outlet_print_policies", "bill_charge_masters",
                     "platform_audit", "platform_subscription_history", "inventory_movements", "inventory_receipts",
                     "inventory_purchase_return_lines", "inventory_purchase_returns", "inventory_consumption_lines", "inventory_consumptions", "inventory_recipe_lines", "inventory_recipes",
                     "inventory_purchase_order_lines", "inventory_purchase_orders", "inventory_suppliers", "inventory_locations", "inventory_items",
                     "print_jobs", "print_pc_pairings", "print_pcs",
-                    "audit_log", "request_keys", "payments", "bill_items", "bills", "kot_items", "kots",
-                    "order_items", "orders", "category_routes", "printers", "restaurant_tables",
+                    "audit_log", "request_keys", "payments", "bill_adjustments", "bill_items", "kot_items",
+                    // V43 links accepted QR order items back to their request lines.
+                    // Remove order items first so the QR request-line FK cannot block deletion.
+                    "order_items", "qr_request_lines", "qr_service_requests", "qr_guest_sessions", "table_qr_codes",
+                    "bills", "kots", "orders", "category_routes", "printers", "restaurant_tables",
                     "menu_items", "categories", "menu_groups", "menu_units", "menu_taxes",
                     "nc_departments", "stewards", "document_counters", "branch_bill_counters",
                     "branch_printer_settings", "user_outlets", "auth_sessions", "users", "outlets", "branches")) {

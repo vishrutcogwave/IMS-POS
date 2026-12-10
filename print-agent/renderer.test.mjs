@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { render } from './renderer.mjs';
+import { render, renderLines, renderStyledLines } from './renderer.mjs';
 const job = {
   document_type: 'KOT', paper_width: 80, template: 'STANDARD',
   payload: { title: 'KOT', reference: 'K-00001', outlet: 'Garden', order: 'O-00001', table: 'T2', createdAt: '2026-11-18T12:00:00Z',
@@ -11,10 +11,20 @@ test('KOT includes immutable reference, table, quantities, options and notes', (
   for (const value of ['K-00001','Garden','O-00001','T2','2 x Thali','Large','Extra rice','Less spicy']) assert.ok(text.includes(value));
 });
 test('untrusted fields cannot inject ESC/POS control commands', () => {
-  const bytes = render({ ...job, payload: { ...job.payload, lines: [{ name: 'Food\x1b@\x1dV', quantity: 1, notes: '\x00\x07' }] } });
-  assert.equal([...bytes].filter(x => x === 0x1b).length, 1);
-  assert.equal([...bytes].filter(x => x === 0x1d).length, 1);
-  assert.equal([...bytes].filter(x => x === 0x00).length, 0);
+  const injected = render({ ...job, payload: { ...job.payload, lines: [{ name: 'Food\x1b@\x1dV', quantity: 1, notes: '\x00\x07' }] } });
+  const sanitized = render({ ...job, payload: { ...job.payload, lines: [{ name: 'Food @ V', quantity: 1, notes: '  ' }] } });
+  assert.deepEqual(injected, sanitized, 'payload control characters must be sanitized before the styled ESC/POS stream is built');
+});
+test('thermal output emphasizes identity, document heading, item labels and final amount', () => {
+  const lines = renderStyledLines({ ...job, document_type: 'BILL', paper_width: 80, payload: {
+    businessName: 'PANACEA LOUNGE', outlet: 'Dining', title: 'TAX INVOICE', reference: 'B-1',
+    subtotal: 100, discount: 0, tax: 5, total: 105, lines: [{ name: 'Masala Dosa', quantity: 1, unitPrice: 100, total: 100 }],
+  } });
+  assert.deepEqual(lines[0], { text: 'PANACEA LOUNGE', bold: true, align: 'center', doubleSize: true });
+  assert.ok(lines.some(line => line.text === 'TAX INVOICE' && line.bold && line.align === 'center'));
+  assert.ok(lines.some(line => line.text.includes('PARTICULARS') && line.bold));
+  assert.ok(lines.some(line => line.text.startsWith('NET AMOUNT') && line.bold));
+  assert.equal(renderLines({ ...job, paper_width: 58 }).every(line => line.length <= 32), true);
 });
 test('compact template and 58mm layout are distinct', () => {
   const standard = render(job);

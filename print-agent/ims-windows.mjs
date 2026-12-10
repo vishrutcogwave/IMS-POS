@@ -1,8 +1,8 @@
-import { renderLines } from './renderer.mjs';
+import { renderStyledLines } from './renderer.mjs';
 
 export async function imsWindowsPrint(device, job, copy, request = fetch) {
-  const lines = renderLines(job);
-  if (lines.length > 300 || lines.some(text => text.length > 200)) {
+  const lines = renderStyledLines(job);
+  if (lines.length > 300 || lines.some(line => line.text.length > 200)) {
     return { status: 'FAILED', error: 'This ticket exceeds the Windows bridge receipt limits.' };
   }
   try {
@@ -15,7 +15,7 @@ export async function imsWindowsPrint(device, job, copy, request = fetch) {
         platform: 'WINDOWS',
         ...(device.printerName ? { printerName: device.printerName } : {}),
         paperWidth: Number(job.paper_width) === 58 ? 'MM58' : 'MM80',
-        document: { type: 'SALE_RECEIPT', lines: lines.map(text => ({ text, align: 'left' })) },
+        document: { type: 'SALE_RECEIPT', lines },
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(18000),

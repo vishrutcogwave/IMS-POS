@@ -231,8 +231,8 @@ internal sealed class BackgroundPrintWorker
             foreach (string part in Wrap(clean,doubleSize ? Math.Max(1,width/2) : width))
                 result.Add(new ThermalLine { Text=part,Bold=bold,Align=align,DoubleSize=doubleSize });
         }
-        void Center(string? text,bool bold=false) => Add(text,bold,"center");
-        void Divider() => Add(new string('-',width));
+        void Center(string? text,bool bold=false,bool doubleSize=false) => Add(text,bold,"center",doubleSize);
+        void Divider(bool strong=false) => Add(new string(strong?'=':'-',width),strong);
         void Pair(string label,string value,bool bold=false)
         {
             label=Safe(label); value=Safe(value);
@@ -266,12 +266,13 @@ internal sealed class BackgroundPrintWorker
             if (Text(payload,"phone") is { Length: > 0 } phone) Center("Phone: "+phone);
             if (Text(payload,"taxNumber") is { Length: > 0 } taxNumber) Center("GSTIN: "+taxNumber);
         }
-        Divider();
+        Divider(true);
         string invoiceTitle = title.Contains("CANCEL",StringComparison.OrdinalIgnoreCase) ? "CANCELLED TAX INVOICE" :
             preview ? (nc ? "NC BILL - PAYMENT DUE" : "BILL - PAYMENT DUE") :
             nc ? "NC TAX INVOICE" : title.Contains("REPRINT",StringComparison.OrdinalIgnoreCase) ? "REPRINT TAX INVOICE" : "TAX INVOICE";
-        Center(kot ? (string.IsNullOrWhiteSpace(title) ? "KOT" : title) : invoiceTitle,true);
-        Divider();
+        string documentHeading=kot ? (string.IsNullOrWhiteSpace(title) ? "KOT" : title) : invoiceTitle;
+        Center(documentHeading,true,Safe(documentHeading).Length<=width/2);
+        Divider(true);
         string created=FormatIndiaTime(Text(payload,"createdAt"));
         if (created.Length>0) Labeled("Date",created);
         Labeled("Order",Text(payload,"order"));
@@ -314,7 +315,7 @@ internal sealed class BackgroundPrintWorker
             }
             if (Text(payload,"notes") is { Length: > 0 } notes) Labeled("Notes",notes);
             Divider();
-            Center(nc ? "NON-CHARGEABLE" : "PLEASE PREPARE",true);
+            Center(nc ? "NON-CHARGEABLE" : "PLEASE PREPARE",true,Safe(nc ? "NON-CHARGEABLE" : "PLEASE PREPARE").Length<=width/2);
         }
         else
         {
@@ -364,7 +365,7 @@ internal sealed class BackgroundPrintWorker
             Pair("Tax",currency+" "+FormatAmount(Text(payload,"tax")));
             decimal rounding=ToDecimal(Text(payload,"rounding"));
             if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+" "+FormatAmount(Math.Abs(rounding)));
-            Divider();
+            Divider(true);
             Pair("NET AMOUNT",currency+" "+FormatAmount(Text(payload,"total")),true);
             var paymentRows=Get(payload,"payments");
             if (paymentRows.ValueKind==JsonValueKind.Array && paymentRows.GetArrayLength()>0)
@@ -380,7 +381,7 @@ internal sealed class BackgroundPrintWorker
                     if (delta!=0) Pair(delta>0?"Additional collection":"Refund",currency+" "+FormatAmount(Math.Abs(delta)));
                 }
             if (Text(payload,"change") is { Length: > 0 } change && ToDecimal(change)>0) Pair("Change",currency+" "+FormatAmount(change));
-            Divider();
+            Divider(true);
             Add("Amount in words",true);
             foreach (string part in Wrap(AmountWords(ToDecimal(Text(payload,"total"))),width)) Add(part);
             if (Text(payload,"notes") is { Length: > 0 } billNotes) Labeled("Notes",billNotes);

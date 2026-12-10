@@ -19,6 +19,49 @@ public class PlatformOperationsController {
     private final TenantJdbc db;
     private final PasswordEncoder passwords;
 
+    private static final String INVENTORY_RESET_SELECTION = """
+        with bounds as (
+          select ?::uuid tenant_id, ?::date date_from, (?::date + 1) date_to
+        ), purchase_orders_to_delete as (
+          select p.id from inventory_purchase_orders p cross join bounds b
+          where p.tenant_id=b.tenant_id and p.created_at>=b.date_from and p.created_at<b.date_to
+        ), consumptions_to_delete as (
+          select c.id from inventory_consumptions c cross join bounds b
+          where c.tenant_id=b.tenant_id and (
+            (c.business_at>=b.date_from and c.business_at<b.date_to)
+            or (c.created_at>=b.date_from and c.created_at<b.date_to)
+            or exists(select 1 from inventory_movements m where m.tenant_id=c.tenant_id and m.reference_id=c.id
+              and m.reference_type in ('CONSUMPTION','CONSUMPTION_EDIT','CONSUMPTION_REVERSAL')
+              and m.created_at>=b.date_from and m.created_at<b.date_to)
+          )
+        ), receipts_to_delete as (
+          select r.id from inventory_receipts r cross join bounds b
+          where r.tenant_id=b.tenant_id and (
+            (r.received_at>=b.date_from and r.received_at<b.date_to)
+            or r.purchase_order_id in (select id from purchase_orders_to_delete)
+            or exists(select 1 from inventory_movements m where m.tenant_id=r.tenant_id and m.reference_id=r.id
+              and m.reference_type='PURCHASE_RECEIPT' and m.created_at>=b.date_from and m.created_at<b.date_to)
+          )
+        ), returns_to_delete as (
+          select r.id from inventory_purchase_returns r cross join bounds b
+          where r.tenant_id=b.tenant_id and (
+            (r.returned_at>=b.date_from and r.returned_at<b.date_to)
+            or r.purchase_order_id in (select id from purchase_orders_to_delete)
+            or exists(select 1 from inventory_movements m where m.tenant_id=r.tenant_id and m.reference_id=r.id
+              and m.reference_type='PURCHASE_RETURN' and m.created_at>=b.date_from and m.created_at<b.date_to)
+          )
+        ), movements_to_delete as (
+          select m.id from inventory_movements m cross join bounds b
+          where m.tenant_id=b.tenant_id and (
+            (m.created_at>=b.date_from and m.created_at<b.date_to)
+            or (m.reference_type in ('CONSUMPTION','CONSUMPTION_EDIT','CONSUMPTION_REVERSAL')
+                and m.reference_id in (select id from consumptions_to_delete))
+            or (m.reference_type='PURCHASE_RECEIPT' and m.reference_id in (select id from receipts_to_delete))
+            or (m.reference_type='PURCHASE_RETURN' and m.reference_id in (select id from returns_to_delete))
+          )
+        )
+        """;
+
     public PlatformOperationsController(PlatformController platform, TenantJdbc db, PasswordEncoder passwords) {
         this.platform = platform;
         this.db = db;
@@ -120,10 +163,16 @@ public class PlatformOperationsController {
                 db.update("delete from kot_items i where i.tenant_id=? and i.kot_id in (select k.id from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where k.tenant_id=? and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))",tenant,tenant,value.from(),value.to());
                 db.update("delete from kots k using orders o, outlets x where k.tenant_id=? and o.tenant_id=k.tenant_id and o.id=k.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
                 db.update("delete from bills b using orders o, outlets x where b.tenant_id=? and o.tenant_id=b.tenant_id and o.id=b.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
+                // order_items points to qr_request_lines, so remove the POS items
+                // before their QR source lines. The service requests in turn point
+                // to orders, and must be removed before those order records.
                 db.update("delete from order_items i using orders o, outlets x where i.tenant_id=? and o.tenant_id=i.tenant_id and o.id=i.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
+                db.update("delete from qr_request_lines l using qr_service_requests r, orders o, outlets x where l.tenant_id=? and r.tenant_id=l.tenant_id and r.id=l.request_id and r.order_id=o.id and o.tenant_id=r.tenant_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
+                db.update("delete from qr_service_requests r using orders o, outlets x where r.tenant_id=? and r.order_id=o.id and o.tenant_id=r.tenant_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
                 db.update("delete from orders o using outlets x where o.tenant_id=? and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
             }
-            String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots");
+            if(inventoryResetCount(counts)>0) resetInventoryTransactions(tenant,value.from(),value.to());
+            String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements");
             audit(tenant,tenant,"TRANSACTION_RESET",auditReason.substring(0,Math.min(500,auditReason.length())));
             counts.put("from",value.from().toString()); counts.put("to",value.to().toString()); counts.put("reset",true);
             return counts;
@@ -164,6 +213,75 @@ public class PlatformOperationsController {
         }
     }
 
+    private Map<String,Object> inventoryTransactionCounts(UUID tenant,LocalDate from,LocalDate to) {
+        return db.one(INVENTORY_RESET_SELECTION+"""
+            select
+              (select count(*) from purchase_orders_to_delete) inventory_purchase_orders,
+              (select count(*) from inventory_purchase_order_lines l where l.tenant_id=? and l.purchase_order_id in (select id from purchase_orders_to_delete)) inventory_purchase_order_lines,
+              (select count(*) from receipts_to_delete) inventory_receipts,
+              (select count(*) from returns_to_delete) inventory_purchase_returns,
+              (select count(*) from inventory_purchase_return_lines l where l.tenant_id=? and l.purchase_return_id in (select id from returns_to_delete)) inventory_purchase_return_lines,
+              (select count(*) from consumptions_to_delete) inventory_consumptions,
+              (select count(*) from inventory_consumption_lines l where l.tenant_id=? and l.consumption_id in (select id from consumptions_to_delete)) inventory_consumption_lines,
+              (select count(*) from movements_to_delete) inventory_movements
+            """,tenant,from,to,tenant,tenant,tenant);
+    }
+
+    private long inventoryResetCount(Map<String,Object> counts) {
+        return List.of("inventory_purchase_orders","inventory_receipts","inventory_purchase_returns","inventory_consumptions","inventory_movements")
+            .stream().mapToLong(key -> ((Number)counts.get(key)).longValue()).sum();
+    }
+
+    private void resetInventoryTransactions(UUID tenant,LocalDate from,LocalDate to) {
+        // Receipt headers have no line-level receipt quantities. Rebuild the received
+        // quantities from the surviving receipt movement ledger before deleting it.
+        db.update(INVENTORY_RESET_SELECTION+"""
+            update inventory_purchase_order_lines l
+            set received_quantity=coalesce((
+              select sum(m.quantity_delta) from inventory_receipts r
+              join inventory_movements m on m.tenant_id=r.tenant_id and m.reference_type='PURCHASE_RECEIPT' and m.reference_id=r.id
+              where r.tenant_id=l.tenant_id and r.purchase_order_id=l.purchase_order_id and m.inventory_item_id=l.inventory_item_id
+                and r.id not in (select id from receipts_to_delete)
+            ),0)
+            where l.tenant_id=? and l.purchase_order_id in (
+              select r.purchase_order_id from inventory_receipts r join receipts_to_delete selected on selected.id=r.id
+              except select id from purchase_orders_to_delete
+            )
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            update inventory_purchase_orders p
+            set status=case
+              when not exists(select 1 from inventory_purchase_order_lines l where l.tenant_id=p.tenant_id and l.purchase_order_id=p.id and l.received_quantity<l.ordered_quantity) then 'RECEIVED'
+              when exists(select 1 from inventory_purchase_order_lines l where l.tenant_id=p.tenant_id and l.purchase_order_id=p.id and l.received_quantity>0) then 'PARTIAL'
+              else 'APPROVED' end
+            where p.tenant_id=? and p.status in ('PARTIAL','RECEIVED') and p.id in (
+              select r.purchase_order_id from inventory_receipts r join receipts_to_delete selected on selected.id=r.id
+              except select id from purchase_orders_to_delete
+            )
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from inventory_movements m where m.tenant_id=? and m.id in (select id from movements_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from inventory_consumption_lines l where l.tenant_id=? and l.consumption_id in (select id from consumptions_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from inventory_consumptions c where c.tenant_id=? and c.id in (select id from consumptions_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from inventory_purchase_return_lines l where l.tenant_id=? and l.purchase_return_id in (select id from returns_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from inventory_purchase_returns r where r.tenant_id=? and r.id in (select id from returns_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from inventory_receipts r where r.tenant_id=? and r.id in (select id from receipts_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from inventory_purchase_orders p where p.tenant_id=? and p.id in (select id from purchase_orders_to_delete)
+            """,tenant,from,to,tenant);
+    }
+
     private Map<String,Object> transactionCounts(UUID tenant, LocalDate from, LocalDate to) {
         String range="o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)";
         long orders=((Number)db.one("select count(*) n from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
@@ -171,7 +289,11 @@ public class PlatformOperationsController {
         long payments=((Number)db.one("select count(*) n from payments p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where p.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
         long kots=((Number)db.one("select count(*) n from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where k.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
         long printJobs=((Number)db.one("select count(*) n from print_jobs j where j.tenant_id=? and j.reference_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and "+range+" union select k.id from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where k.tenant_id=? and "+range+")",tenant,tenant,from,to,tenant,from,to).get("n")).longValue();
-        return new java.util.LinkedHashMap<>(Map.of("orders",orders,"bills",bills,"payments",payments,"kots",kots,"printJobs",printJobs));
+        long qrRequests=((Number)db.one("select count(*) n from qr_service_requests r join orders o on o.tenant_id=r.tenant_id and o.id=r.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where r.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
+        long qrRequestLines=((Number)db.one("select count(*) n from qr_request_lines l join qr_service_requests r on r.tenant_id=l.tenant_id and r.id=l.request_id join orders o on o.tenant_id=r.tenant_id and o.id=r.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where l.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
+        Map<String,Object> counts=new java.util.LinkedHashMap<>(Map.of("orders",orders,"bills",bills,"payments",payments,"kots",kots,"printJobs",printJobs,"qrRequests",qrRequests,"qrRequestLines",qrRequestLines));
+        counts.putAll(inventoryTransactionCounts(tenant,from,to));
+        return counts;
     }
 
     @PutMapping("/tenants/{tenant}/profile")

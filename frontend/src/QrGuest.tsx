@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Minus, Plus, ReceiptText, Search, ShoppingBag, Trash2, X } from 'lucide-react';
-import { money } from './ui';
+import { Button, Field, Modal, money } from './ui';
+import type { PriceOption } from './types';
 
 type Item = {
   id: string;
@@ -14,10 +15,13 @@ type Item = {
   price: number | string;
   available: boolean;
   vegetarian: boolean;
+  variants: PriceOption[];
+  modifiers: PriceOption[];
 };
 type TableInfo = { table_name: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[] };
-type Cart = Record<string, number>;
-type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number; declined_quantity?: number; decline_reason?: string }[] };
+type CartLine = { key: string; menuItemId: string; quantity: number; variant: string; modifiers: string[] };
+type Cart = Record<string, CartLine>;
+type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number; variant?: string; modifiers?: { name: string }[]; declined_quantity?: number; decline_reason?: string }[] };
 type MenuCategory = { id: string; name: string; sortOrder: number; items: Item[] };
 type MenuGroup = { id: string; name: string; categories: MenuCategory[] };
 
@@ -43,6 +47,10 @@ export default function QrGuestPage({ token }: { token: string }) {
   const [mobile, setMobile] = useState('');
   const [signed, setSigned] = useState(false);
   const [cart, setCart] = useState<Cart>({});
+  const [selectedItem, setSelectedItem] = useState<Item>();
+  const [selectedVariant, setSelectedVariant] = useState('');
+  const [selectedModifiers, setSelectedModifiers] = useState<string[]>([]);
+  const [selectedQuantity, setSelectedQuantity] = useState(1);
   const [search, setSearch] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState('');
@@ -96,7 +104,7 @@ export default function QrGuestPage({ token }: { token: string }) {
     const query = search.trim().toLocaleLowerCase();
     const groups = new Map<string, Map<string, MenuCategory>>();
     for (const item of table?.items || []) {
-      const matches = !query || [item.name, item.description, item.category_name, item.group_name].some(value => value?.toLocaleLowerCase().includes(query));
+      const matches = !query || [item.name, item.description, item.category_name, item.group_name, ...(item.variants || []).map(option => option.name), ...(item.modifiers || []).map(option => option.name)].some(value => value?.toLocaleLowerCase().includes(query));
       if (!matches) continue;
       if (!groups.has(item.group_id)) groups.set(item.group_id, new Map());
       const categories = groups.get(item.group_id)!;
@@ -132,15 +140,35 @@ export default function QrGuestPage({ token }: { token: string }) {
     }
   };
 
-  const quantity = Object.values(cart).reduce((sum, count) => sum + count, 0);
-  const cartItems = table?.items.filter(item => (cart[item.id] || 0) > 0) || [];
-  const total = table?.items.reduce((sum, item) => sum + (cart[item.id] || 0) * Number(item.price), 0) || 0;
+  const cartLines = Object.values(cart).filter(line => line.quantity > 0);
+  const quantity = cartLines.reduce((sum, line) => sum + line.quantity, 0);
+  const cartItems = cartLines.map(line => ({ line, item: table?.items.find(item => item.id === line.menuItemId) })).filter((entry): entry is { line: CartLine; item: Item } => !!entry.item);
+  const priceFor = (item: Item, variant: string, modifiers: string[]) => {
+    const variantPrice = variant ? item.variants?.find(option => option.name === variant)?.price : undefined;
+    return Number(variantPrice ?? item.price) + modifiers.reduce((sum, name) => sum + Number(item.modifiers?.find(option => option.name === name)?.price || 0), 0);
+  };
+  const total = cartItems.reduce((sum, { line, item }) => sum + line.quantity * priceFor(item, line.variant, line.modifiers), 0);
   const orderAccepted = requests.some(request => request.type === 'ORDER' && ['ACCEPTED', 'COMPLETED'].includes(request.status));
   const lastOrderRequestAt = Math.max(0, ...requests.filter(request => request.type === 'ORDER').map(request => Date.parse(request.created_at) || 0));
   const lastCompletedBillRequestAt = Math.max(0, ...requests.filter(request => request.type === 'BILL' && request.status === 'COMPLETED').map(request => Date.parse(request.created_at) || 0));
   const billAlreadyRequested = requests.some(request => request.type === 'BILL' && ['PENDING', 'ACCEPTED'].includes(request.status)) || lastCompletedBillRequestAt >= lastOrderRequestAt;
-  const changeQuantity = (itemId: string, delta: number) => setCart(current => ({ ...current, [itemId]: Math.max(0, (current[itemId] || 0) + delta) }));
-  const removeCartItem = (itemId: string) => setCart(current => { const next = { ...current }; delete next[itemId]; return next; });
+  const lineKey = (itemId: string, variant: string, modifiers: string[]) => JSON.stringify([itemId, variant, [...modifiers].sort()]);
+  const addToCart = (item: Item, variant = '', modifiers: string[] = [], count = 1) => {
+    const key = lineKey(item.id, variant, modifiers);
+    setCart(current => ({ ...current, [key]: { key, menuItemId: item.id, quantity: (current[key]?.quantity || 0) + count, variant, modifiers: [...modifiers] } }));
+  };
+  const changeQuantity = (key: string, delta: number) => setCart(current => {
+    const next = { ...current }; const line = next[key]; if (!line) return current;
+    const count = line.quantity + delta;
+    if (count <= 0) delete next[key]; else next[key] = { ...line, quantity: count };
+    return next;
+  });
+  const removeCartItem = (key: string) => setCart(current => { const next = { ...current }; delete next[key]; return next; });
+  const chooseItem = (item: Item) => {
+    if (item.variants?.length || item.modifiers?.length) {
+      setSelectedItem(item); setSelectedVariant(item.variants?.[0]?.name || ''); setSelectedModifiers([]); setSelectedQuantity(1);
+    } else addToCart(item);
+  };
 
   const submitOrder = async () => {
     if (!quantity) return;
@@ -148,7 +176,7 @@ export default function QrGuestPage({ token }: { token: string }) {
     setError('');
     setNotice('');
     try {
-      await call<{ id: string }>('requests', 'POST', { type: 'ORDER', items: Object.entries(cart).filter(([, count]) => count > 0).map(([menuItemId, count]) => ({ menuItemId, quantity: count })) });
+      await call<{ id: string }>('requests', 'POST', { type: 'ORDER', items: cartLines.map(line => ({ menuItemId: line.menuItemId, quantity: line.quantity, variant: line.variant, modifiers: line.modifiers, notes: '' })) });
       setCart({});
       setNotice('Order sent to staff for acceptance. The kitchen will receive it after staff accepts and sends the KOT.');
       await refreshRequests();
@@ -203,7 +231,7 @@ export default function QrGuestPage({ token }: { token: string }) {
             <h4>{category.name}</h4>
             {category.items.map(item => <article className="qr-menu-item" key={item.id}>
               <div className="qr-menu-item-info"><div className="qr-diet-tag"><span className={`diet-mark ${item.vegetarian ? 'veg' : 'nonveg'}`} aria-hidden="true"><i /></span><span>{item.vegetarian ? 'Vegetarian' : 'Non-vegetarian'}</span></div><strong>{item.name}</strong>{item.description && <p>{item.description}</p>}
-                <div className="qr-menu-item-bottom"><b>{money(item.price, table?.currency || 'INR')}</b>{item.available ? (cart[item.id] ? <div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(item.id, -1)}><Minus size={16} /></button><span aria-live="polite">{cart[item.id]}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, 1)}><Plus size={16} /></button></div> : <button type="button" className="qr-add-button" onClick={() => changeQuantity(item.id, 1)}><Plus size={16} />Add</button>) : <span className="qr-unavailable">Currently unavailable</span>}</div>
+                <div className="qr-menu-item-bottom"><b>{money(item.variants?.length ? Math.min(...item.variants.map(option => Number(option.price))) : item.price, table?.currency || 'INR')}{item.variants?.length ? <small className="qr-price-from"> · variants</small> : null}</b>{item.available ? (item.variants?.length || item.modifiers?.length ? <button type="button" className="qr-add-button" onClick={() => chooseItem(item)}><Plus size={16} />Choose options</button> : cart[lineKey(item.id, '', [])]?.quantity ? <div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(lineKey(item.id, '', []), -1)}><Minus size={16} /></button><span aria-live="polite">{cart[lineKey(item.id, '', [])]?.quantity || 0}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(lineKey(item.id, '', []), 1)}><Plus size={16} /></button></div> : <button type="button" className="qr-add-button" onClick={() => addToCart(item)}><Plus size={16} />Add</button>) : <span className="qr-unavailable">Currently unavailable</span>}</div>
               </div>
             </article>)}
           </section>)}
@@ -211,14 +239,22 @@ export default function QrGuestPage({ token }: { token: string }) {
       </section>
       {quantity > 0 && <section className="card qr-cart" aria-label="Your cart">
         <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><ShoppingBag size={17} />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>Review before sending</span></div>
-        <div className="qr-cart-lines">{cartItems.map(item => <article className="qr-cart-item" key={item.id}>
-          <div className="qr-cart-item-copy"><strong>{item.name}</strong><span>{money(item.price, table?.currency || 'INR')} each</span></div>
-          <div className="qr-cart-item-actions"><div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(item.id, -1)}><Minus size={15} /></button><span>{cart[item.id]}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, 1)}><Plus size={15} /></button></div>
-            <strong>{money(Number(item.price) * (cart[item.id] || 0), table?.currency || 'INR')}</strong><button type="button" className="qr-remove-item" aria-label={`Remove ${item.name} from cart`} title={`Remove ${item.name}`} onClick={() => removeCartItem(item.id)}><Trash2 size={17} /></button></div>
+        <div className="qr-cart-lines">{cartItems.map(({ item, line }) => <article className="qr-cart-item" key={line.key}>
+          <div className="qr-cart-item-copy"><strong>{item.name}</strong>{line.variant && <span>{line.variant}</span>}{line.modifiers.length > 0 && <span>+ {line.modifiers.join(', ')}</span>}<span>{money(priceFor(item, line.variant, line.modifiers), table?.currency || 'INR')} each</span></div>
+          <div className="qr-cart-item-actions"><div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(line.key, -1)}><Minus size={15} /></button><span>{line.quantity}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(line.key, 1)}><Plus size={15} /></button></div>
+            <strong>{money(priceFor(item, line.variant, line.modifiers) * line.quantity, table?.currency || 'INR')}</strong><button type="button" className="qr-remove-item" aria-label={`Remove ${item.name} from cart`} title={`Remove ${item.name}`} onClick={() => removeCartItem(line.key)}><Trash2 size={17} /></button></div>
         </article>)}</div>
         <div className="qr-cart-footer"><div><span>Subtotal</span><strong>{money(total, table?.currency || 'INR')}</strong></div><button className="button" onClick={() => void submitOrder()} disabled={busy}>{busy ? 'Sending your order…' : 'Send order to staff'}<span aria-hidden="true">→</span></button></div>
       </section>}
-      <section className="card qr-guest-card"><div className="section-heading"><div><h2>Your requests</h2><p>Status updates automatically.</p></div></div>{requests.length ? requests.map(request => <article className="qr-request-status" key={request.id}><strong>{request.type === 'ORDER' ? 'Order' : 'Bill'} · {request.status}</strong>{request.items?.length > 0 && <div className="qr-request-status-items">{request.items.map((item, index) => { const declined = Number(item.declined_quantity || 0); const accepted = Math.max(0, item.quantity - declined); return <div key={index}>{accepted > 0 && <span>{accepted} × {item.name} · Accepted</span>}{declined > 0 && <span className="declined">{declined} × {item.name} · Declined{item.decline_reason ? ` — ${item.decline_reason}` : ''}</span>}</div>; })}</div>}{request.reason && <span>{request.reason}</span>}</article>) : <p>No requests submitted yet.</p>}</section>
+      {selectedItem && <Modal title={selectedItem.name} subtitle={selectedItem.description || 'Choose your preferred options.'} onClose={() => setSelectedItem(undefined)}>
+        <form onSubmit={event => { event.preventDefault(); addToCart(selectedItem, selectedVariant, selectedModifiers, selectedQuantity); setSelectedItem(undefined); }}>
+          {!!selectedItem.variants?.length && <Field label="Choose a size / variant"><div className="variant-options" role="group" aria-label="Choose a size or variant">{selectedItem.variants.map(option => <button type="button" key={option.name} className={`variant-option ${selectedVariant === option.name ? 'selected' : ''}`} aria-pressed={selectedVariant === option.name} onClick={() => setSelectedVariant(option.name)}><strong>{option.name}</strong><span>{money(option.price, table?.currency || 'INR')}</span></button>)}</div></Field>}
+          {!!selectedItem.modifiers?.length && <div className="qr-option-section"><h3>Extras</h3><div className="qr-modifier-options">{selectedItem.modifiers.map(option => <label className={`qr-modifier-option ${selectedModifiers.includes(option.name) ? 'selected' : ''}`} key={option.name}><input type="checkbox" checked={selectedModifiers.includes(option.name)} onChange={event => setSelectedModifiers(current => event.target.checked ? [...current, option.name] : current.filter(name => name !== option.name))} /><span><strong>{option.name}</strong><small>+ {money(option.price, table?.currency || 'INR')}</small></span></label>)}</div></div>}
+          <Field label="Quantity"><div className="quantity-picker"><button type="button" aria-label="Decrease quantity" disabled={selectedQuantity <= 1} onClick={() => setSelectedQuantity(value => value - 1)}><Minus size={18} /></button><input type="number" min={1} max={999} step={1} value={selectedQuantity} onChange={event => setSelectedQuantity(Math.max(1, Math.min(999, Number(event.target.value) || 1)))} /><button type="button" aria-label="Increase quantity" disabled={selectedQuantity >= 999} onClick={() => setSelectedQuantity(value => value + 1)}><Plus size={18} /></button></div></Field>
+          <div className="modal-actions"><span className="small-text muted">Price per item: {money(priceFor(selectedItem, selectedVariant, selectedModifiers), table?.currency || 'INR')}</span><Button type="submit">Add to cart <Plus size={17} /></Button></div>
+        </form>
+      </Modal>}
+      <section className="card qr-guest-card"><div className="section-heading"><div><h2>Your requests</h2><p>Status updates automatically.</p></div></div>{requests.length ? requests.map(request => <article className="qr-request-status" key={request.id}><strong>{request.type === 'ORDER' ? 'Order' : 'Bill'} · {request.status}</strong>{request.items?.length > 0 && <div className="qr-request-status-items">{request.items.map((item, index) => { const declined = Number(item.declined_quantity || 0); const accepted = Math.max(0, item.quantity - declined); const optionText = [item.variant, item.modifiers?.map(modifier => modifier.name).join(', ')].filter(Boolean).join(' · '); return <div key={index}>{accepted > 0 && <span>{accepted} × {item.name}{optionText ? ` (${optionText})` : ''} · Accepted</span>}{declined > 0 && <span className="declined">{declined} × {item.name} · Declined{item.decline_reason ? ` — ${item.decline_reason}` : ''}</span>}</div>; })}</div>}{request.reason && <span>{request.reason}</span>}</article>) : <p>No requests submitted yet.</p>}</section>
     </>}
     <footer>Ordering requests go to restaurant staff. Payment is handled by staff at your table.</footer>
   </main>;

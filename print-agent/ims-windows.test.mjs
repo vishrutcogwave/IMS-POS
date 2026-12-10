@@ -22,6 +22,8 @@ test('Windows bridge uses loopback, authenticated receipt payloads and stable pe
     assert.equal(payload.document.type, 'SALE_RECEIPT');
     assert.ok(payload.document.lines.some(line => line.text === '2 x Thali'));
     assert.ok(payload.document.lines.some(line => line.text.includes('Less spicy')));
+    assert.ok(payload.document.lines.some(line => line.bold && line.doubleSize), 'restaurant identity should be prominent');
+    assert.ok(payload.document.lines.some(line => line.bold && line.align === 'center'), 'document heading should be centered and emphasized');
     keys.push(payload.jobKey);
     return Response.json({ success: true });
   }

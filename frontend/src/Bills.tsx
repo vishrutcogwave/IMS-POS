@@ -149,7 +149,14 @@ function SettlementDialog({ bill, onClose, onSaved, onConflict, correction = fal
   const remainderOrder = baseCents.map((base, index) => ({ index, remainder: totalBaseCents ? (discountCents * base) % totalBaseCents : 0 })).sort((a, b) => b.remainder - a.remainder || a.index - b.index);
   for (let i = 0; i < leftover; i++) if (remainderOrder[i]) shares[remainderOrder[i].index]++;
   const recalculatedTax = (bill.items || []).reduce((sum, line, index) => sum + Math.round((baseCents[index] - shares[index]) * number(line.tax_rate) / 100), 0) / 100;
-  const currentDue = correction ? number(bill.total) : bill.non_chargeable ? 0 : Math.max(0, itemSubtotal - discountAmount + recalculatedTax + chargeTotal);
+  const exactDue = correction ? number(bill.total) : bill.non_chargeable ? 0 : Math.max(0, itemSubtotal - discountAmount + recalculatedTax + chargeTotal);
+  const exactDueCents = cents(exactDue);
+  // Match BillingService.totalsWithCharges: settlement uses the rounded grand
+  // total saved on the bill, not the pre-round subtotal + tax amount.
+  const currentDueCents = !correction && bill.rounding_enabled
+    ? Math.floor((exactDueCents + 50) / 100) * 100
+    : exactDueCents;
+  const currentDue = currentDueCents / 100;
   const discountWithinLimit = discountAmount <= Math.max(discountCapAmount, number(bill.discount)) + 0.005;
   const first = methods.includes('CASH') ? 'CASH' : methods[0] || '';
   const originalPayments = correction && !!bill.payments?.length ? bill.payments : undefined;

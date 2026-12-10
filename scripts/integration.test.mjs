@@ -1229,6 +1229,78 @@ test('Platform administrator controls access and audits subscriptions without te
   order = await ok(resetOwner, '/orders/' + order.id + '/send', { version: order.version });
   order = await ok(resetOwner, '/orders/' + order.id + '/bills', { version: order.version });
   assert.ok(order.kots.length && order.bills.length);
+
+  // Exercise the destructive date-range reset against an isolated tenant before
+  // the tenant itself is removed. Keep the master data and an out-of-range
+  // partial receipt so stock and purchase progress can be checked after reset.
+  const resetBranchId = resetOwner.data.outlets[0].branch_id;
+  const resetOutletId = resetOwner.data.outlets[0].id;
+  const inventoryDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+  await inventoryDb.connect();
+  try { await inventoryDb.query('update tenants set inventory_enabled=true where id=$1', [id]); }
+  finally { await inventoryDb.end(); }
+  const resetItem = await ok(resetOwner, '/inventory/items', { name: `Reset stock ${suffix}`, baseUnit: 'piece', active: true });
+  await ok(resetOwner, '/inventory/opening-stock/import', { branchId: resetBranchId, rows: [{ name: resetItem.name, baseUnit: 'piece', quantity: 10, unitCost: 1 }] });
+  const resetSupplier = await ok(resetOwner, `/inventory/suppliers?branchId=${resetBranchId}`, { name: `Reset supplier ${suffix}`, contactName: '', phone: '', email: '', taxNumber: '', notes: '', active: true }, 'POST');
+  const survivorPurchase = await ok(resetOwner, '/inventory/purchases', { branchId: resetBranchId, supplierId: resetSupplier.id, notes: 'Surviving partial purchase', lines: [{ inventoryItemId: resetItem.id, quantity: 10, unitCost: 2 }] });
+  await ok(resetOwner, `/inventory/purchases/${survivorPurchase.id}/approve`, {});
+  let survivorLine = (await ok(resetOwner, `/inventory/purchases?branchId=${resetBranchId}`)).orders.find(row => row.id === survivorPurchase.id).lines[0];
+  const inRangeReceipt = await ok(resetOwner, `/inventory/purchases/${survivorPurchase.id}/receive`, { lines: [{ purchaseLineId: survivorLine.id, quantity: 4 }], reference: 'RESET-IN-RANGE', notes: '' });
+  const keptReceipt = await ok(resetOwner, `/inventory/purchases/${survivorPurchase.id}/receive`, { lines: [{ purchaseLineId: survivorLine.id, quantity: 3 }], reference: 'RESET-OUT-OF-RANGE', notes: '' });
+  const resetReturn = await ok(resetOwner, `/inventory/purchases/${survivorPurchase.id}/returns`, { lines: [{ purchaseLineId: survivorLine.id, quantity: 1 }], reference: 'RESET-RETURN', notes: '' });
+  await ok(resetOwner, '/inventory/recipes', { outletId: resetOutletId, menuItemId: item.id, active: true, lines: [{ inventoryItemId: resetItem.id, quantity: 1 }] }, 'PUT');
+  const resetConsumption = await ok(resetOwner, '/inventory/consumptions', { outletId: resetOutletId, menuItemId: item.id, menuQuantity: 2, note: 'Reset-range consumption', businessAt: '2020-01-02T12:00:00Z' });
+  await ok(resetOwner, '/inventory/adjustments', { branchId: resetBranchId, inventoryItemId: resetItem.id, quantity: 1, direction: 'DECREASE', movementType: 'DAMAGE', reason: 'Reset-range damage' });
+  const deletedPurchase = await ok(resetOwner, '/inventory/purchases', { branchId: resetBranchId, supplierId: resetSupplier.id, notes: 'Purchase created in reset range', lines: [{ inventoryItemId: resetItem.id, quantity: 2, unitCost: 2 }] });
+  await ok(resetOwner, `/inventory/purchases/${deletedPurchase.id}/approve`, {});
+  const deletedLine = (await ok(resetOwner, `/inventory/purchases?branchId=${resetBranchId}`)).orders.find(row => row.id === deletedPurchase.id).lines[0];
+  const linkedReceipt = await ok(resetOwner, `/inventory/purchases/${deletedPurchase.id}/receive`, { lines: [{ purchaseLineId: deletedLine.id, quantity: 1 }], reference: 'RESET-LINKED-PO', notes: '' });
+  const resetDates = { from: '2020-01-02', to: '2020-01-03' };
+  const dateDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+  await dateDb.connect();
+  try {
+    await dateDb.query('begin');
+    await dateDb.query("select set_config('app.tenant_id',$1,true)", [id]);
+    await dateDb.query("update inventory_movements set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and reference_type='OPENING_IMPORT'", [id]);
+    await dateDb.query("update inventory_receipts set received_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id, inRangeReceipt.id]);
+    await dateDb.query("update inventory_receipts set received_at='2020-01-04T12:00:00Z' where tenant_id=$1 and id in ($2,$3)", [id, keptReceipt.id, linkedReceipt.id]);
+    await dateDb.query("update inventory_purchase_returns set returned_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id, resetReturn.id]);
+    await dateDb.query("update inventory_movements set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and reference_id in ($2,$3,$4)", [id, resetConsumption.id, resetReturn.id, inRangeReceipt.id]);
+    await dateDb.query("update inventory_movements set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and reason='Reset-range damage'", [id]);
+    await dateDb.query("update inventory_purchase_orders set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id, deletedPurchase.id]);
+    await dateDb.query('commit');
+  } catch (error) { await dateDb.query('rollback'); throw error; }
+  finally { await dateDb.end(); }
+  const resetPath = `${path}/transactions/reset`;
+  const preview = await ok(null, `${path}/transactions/reset-preview?from=${resetDates.from}&to=${resetDates.to}`, undefined, 'GET', authorization);
+  assert.equal(preview.inventory_purchase_orders, 1, `reset preview inventory counters: ${JSON.stringify(preview)}`);
+  assert.equal(preview.inventory_purchase_order_lines, 1);
+  assert.equal(preview.inventory_receipts, 2, 'a receipt linked to a selected PO is included even if received outside the date range');
+  assert.equal(preview.inventory_purchase_returns, 1);
+  assert.equal(preview.inventory_purchase_return_lines, 1);
+  assert.equal(preview.inventory_consumptions, 1);
+  assert.equal(preview.inventory_consumption_lines, 1);
+  assert.ok(preview.inventory_movements >= 6);
+  const resetResult = await ok(null, resetPath, { ...resetDates, confirmSlug: tenant.slug, reason: 'Integration test inventory date reset' }, 'POST', authorization);
+  assert.equal(resetResult.reset, true);
+  assert.equal(resetResult.inventory_purchase_orders, 1);
+  assert.equal(resetResult.inventory_receipts, 2);
+  assert.equal(resetResult.inventory_purchase_returns, 1);
+  assert.equal(resetResult.inventory_consumptions, 1);
+  const stockAfterReset = await ok(resetOwner, `/inventory?branchId=${resetBranchId}`);
+  assert.equal(Number(stockAfterReset.items.find(row => row.id === resetItem.id)?.stock), 3, 'on-hand stock must equal the surviving out-of-range receipt');
+  const purchasesAfterReset = await ok(resetOwner, `/inventory/purchases?branchId=${resetBranchId}`);
+  assert.ok(!purchasesAfterReset.orders.some(row => row.id === deletedPurchase.id));
+  survivorLine = purchasesAfterReset.orders.find(row => row.id === survivorPurchase.id).lines[0];
+  assert.equal(Number(survivorLine.received), 3, 'surviving PO received quantity must be rebuilt from remaining receipts');
+  assert.equal(purchasesAfterReset.orders.find(row => row.id === survivorPurchase.id).status, 'PARTIAL');
+  assert.ok((await ok(resetOwner, `/inventory/consumptions?branchId=${resetBranchId}`)).rows.every(row => row.id !== resetConsumption.id));
+  assert.ok((await ok(resetOwner, `/inventory/recipes?outletId=${resetOutletId}`)).recipes.some(row => row.menu_item_id === item.id), 'recipe master must remain');
+  assert.ok((await ok(resetOwner, `/inventory/suppliers?branchId=${resetBranchId}`)).suppliers.some(row => row.id === resetSupplier.id), 'supplier master must remain');
+  assert.ok((await ok(resetOwner, `/inventory?branchId=${resetBranchId}`)).items.some(row => row.id === resetItem.id), 'inventory item master must remain');
+  const auditAfterReset = await ok(null, '/platform/audit?tenant=' + id, undefined, 'GET', authorization);
+  assert.ok(auditAfterReset.some(event => event.action === 'TRANSACTION_RESET' && event.reason.includes('inventory POs=1')),
+    'reset audit must include inventory transaction totals');
   assert.equal((await request(resetOwner, path, { confirmSlug: tenant.slug }, 'DELETE')).status, 401);
   assert.equal((await request(null, path, { confirmSlug: 'coastal' }, 'DELETE', authorization)).status, 422);
   assert.equal((await request(resetOwner, '/orders/' + order.id)).status, 200);

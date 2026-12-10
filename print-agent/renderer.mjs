@@ -162,7 +162,48 @@ export function renderLines(job) {
   const rows = type.startsWith('BILL') ? renderBill(job, width) : renderKot(job, width);
   return job.template === 'COMPACT' ? rows.filter(row => row && !row.startsWith('-')) : rows;
 }
+export function renderStyledLines(job) {
+  const width = Number(job.paper_width) === 58 ? 32 : 48;
+  const lines = renderLines(job);
+  const isBill = String(job.document_type || '').toUpperCase().startsWith('BILL');
+  const style = (text, index) => {
+    const content = text.trim();
+    if (!isBill) {
+      if (index === 0) return { bold: true, align: 'center', doubleSize: clean(content).length <= width / 2 };
+      if (index < 5) return { align: 'center' };
+      if (/^\d+\s+x\s+/i.test(content)) return { bold: true };
+      if (/^PLEASE PREPARE$|^NON-CHARGEABLE$/i.test(content)) return { bold: true, align: 'center' };
+      return {};
+    }
+    const dividerAt = lines.findIndex(line => line === '-'.repeat(width));
+    if (index < dividerAt) {
+      if (index === 0) return { bold: true, align: 'center', doubleSize: clean(content).length <= width / 2 };
+      return { align: 'center' };
+    }
+    if (/^(?:CANCELLED TAX INVOICE|BILL - PAYMENT DUE|NC BILL - PAYMENT DUE|NC TAX INVOICE|TAX INVOICE)$/.test(content)) {
+      return { bold: true, align: 'center' };
+    }
+    if (/PARTICULARS.*\bQTY\b.*RATE.*AMOUNT/.test(content) || /^No\.\s+PARTICULARS$/.test(content)) return { bold: true };
+    if (/^NET AMOUNT/.test(content) || /^Amount in words$/.test(content)) return { bold: true };
+    if (/^Authorised Signatory$|^Thank you for dining with us\.$/.test(content)) return { align: 'center' };
+    return {};
+  };
+  return lines.map((text, index) => {
+    const attributes = style(text, index);
+    return { text: attributes.align ? text.trim() : text, ...attributes };
+  });
+}
 export function render(job) {
-  const layout = [...renderLines(job), '', '', ''];
-  return Buffer.concat([Buffer.from([0x1b, 0x40]), Buffer.from(layout.filter(r => r !== undefined).join('\n'), 'ascii'), Buffer.from([0x1d, 0x56, 0x41, 0x03])]);
+  const output = [0x1b, 0x40];
+  for (const line of [...renderStyledLines(job), { text: '' }, { text: '' }, { text: '' }]) {
+    const align = line.align === 'center' ? 1 : line.align === 'right' ? 2 : 0;
+    output.push(0x1b, 0x61, align, 0x1b, 0x45, line.bold ? 1 : 0,
+      0x1d, 0x21, line.doubleSize ? 0x11 : 0x00);
+    // Alignment is handled by the printer; strip renderer padding so centering
+    // remains correct when bold/double-size mode is enabled.
+    output.push(...Buffer.from(line.align ? line.text.trim() : line.text, 'ascii'), 0x0a);
+  }
+  output.push(0x1b, 0x45, 0, 0x1d, 0x21, 0, 0x1b, 0x61, 0,
+    0x1d, 0x56, 0x41, 0x03);
+  return Buffer.from(output);
 }
