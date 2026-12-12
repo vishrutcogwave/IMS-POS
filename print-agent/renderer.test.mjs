@@ -45,6 +45,16 @@ test('bill prints signed round-off separately from the final total', () => {
   assert.match(negative, /Round off.*- Rs 0\.01/);
   assert.match(positive, /NET AMOUNT.*Rs 105\.00/);
 });
+test('bill prints extra charges as named lines separate from item subtotal', () => {
+  const text = render({ ...job, document_type: 'BILL', payload: { ...job.payload,
+    subtotal: 998, discount: 9.98, tax: 49.4, total: 1160,
+    extraCharges: [{ name: 'package extra', amount: 123 }],
+  } }).toString('ascii');
+  assert.match(text, /Items subtotal.*Rs 875\.00/);
+  assert.match(text, /package extra.*\+ Rs 123\.00/);
+  assert.match(text, /Taxable Amount.*Rs 988\.02/);
+  assert.match(text, /NET AMOUNT.*Rs 1160\.00/);
+});
 test('receipt displays a friendly method label while keeping the payment code separate', () => {
   const text = render({ ...job, document_type: 'BILL', payload: { ...job.payload, subtotal: 100, discount: 0, tax: 5, total: 105, payments: [{ method: 'CASH', methodLabel: 'Cash', amount: 105 }] } }).toString('ascii');
   assert.match(text, /Cash\.+Rs 105\.00/);

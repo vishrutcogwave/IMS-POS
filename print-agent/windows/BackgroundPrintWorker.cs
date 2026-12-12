@@ -357,11 +357,21 @@ internal sealed class BackgroundPrintWorker
                 }
             }
             Divider();
-            Pair("Items: "+items.Length+"  Qty: "+totalQty,"Gross: "+currency+" "+FormatAmount(Text(payload,"subtotal")));
-            Pair("Gross Amount",currency+" "+FormatAmount(Text(payload,"subtotal")));
+            decimal subtotal=ToDecimal(Text(payload,"subtotal"));
+            var chargeRows=Get(payload,"extraCharges");
+            decimal chargeTotal=0;
+            if (chargeRows.ValueKind==JsonValueKind.Array)
+                foreach (var charge in chargeRows.EnumerateArray()) chargeTotal+=ToDecimal(Text(charge,"amount"));
+            decimal itemSubtotal=Math.Max(0,subtotal-chargeTotal);
+            Pair("Items: "+items.Length+"  Qty: "+totalQty,"Gross: "+currency+" "+FormatAmount(itemSubtotal));
+            Pair("Items subtotal",currency+" "+FormatAmount(itemSubtotal));
+            if (chargeRows.ValueKind==JsonValueKind.Array)
+                foreach (var charge in chargeRows.EnumerateArray())
+                    Pair(Text(charge,"name") is { Length: > 0 } chargeName ? chargeName : "Extra charge",
+                        "+ "+currency+" "+FormatAmount(Text(charge,"amount")));
             decimal discount=ToDecimal(Text(payload,"discount"));
             if (discount!=0) Pair("Discount","- "+currency+" "+FormatAmount(discount));
-            Pair("Taxable Amount",currency+" "+FormatAmount(ToDecimal(Text(payload,"subtotal"))-discount));
+            Pair("Taxable Amount",currency+" "+FormatAmount(subtotal-discount));
             Pair("Tax",currency+" "+FormatAmount(Text(payload,"tax")));
             decimal rounding=ToDecimal(Text(payload,"rounding"));
             if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+" "+FormatAmount(Math.Abs(rounding)));
