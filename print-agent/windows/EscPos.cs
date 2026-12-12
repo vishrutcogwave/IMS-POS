@@ -22,6 +22,11 @@ internal static class EscPos
 
         foreach (var line in lines)
         {
+            if (!string.IsNullOrWhiteSpace(line.QrPayload))
+            {
+                WriteQr(stream, line.QrPayload);
+                continue;
+            }
             var doubleSize = line.DoubleSize && Safe(line.Text).Length <= columns / 2;
             var align = line.Align switch
             {
@@ -47,6 +52,21 @@ internal static class EscPos
         stream.Write(Encoding.ASCII.GetBytes("\n\n\n"));
         stream.Write(new byte[] { Gs, (byte)'V', 66, 3 }); // feed + partial cut
         return stream.ToArray();
+    }
+
+    private static void WriteQr(Stream stream, string payload)
+    {
+        var data = Encoding.UTF8.GetBytes(payload);
+        if (data.Length > 106) throw new InvalidOperationException("The UPI payment QR payload is too long.");
+        stream.Write(new byte[] { Esc, (byte)'a', 1 });
+        stream.Write(new byte[] { Gs, (byte)'(', (byte)'k', 4, 0, 49, 65, 50, 0 }); // QR model 2
+        stream.Write(new byte[] { Gs, (byte)'(', (byte)'k', 3, 0, 49, 67, 5 }); // module size
+        stream.Write(new byte[] { Gs, (byte)'(', (byte)'k', 3, 0, 49, 69, 48 }); // error correction L
+        var length = data.Length + 3;
+        stream.Write(new byte[] { Gs, (byte)'(', (byte)'k', (byte)(length & 0xFF), (byte)(length >> 8), 49, 80, 48 });
+        stream.Write(data);
+        stream.Write(new byte[] { Gs, (byte)'(', (byte)'k', 3, 0, 49, 81, 48 }); // print symbol
+        stream.Write(new byte[] { Esc, (byte)'a', 0 });
     }
 
     public static byte[] BuildRaster(InvoiceRaster raster)

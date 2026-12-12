@@ -144,12 +144,9 @@ public class CatalogService {
     public Map<String,Object> paymentQrTargets(Actor actor) {
         actor.require("BILL");
         return db.tx(actor, () -> {
-            Map<String,String> targets = new LinkedHashMap<>();
-            for (Map<String,Object> row : db.list(
-                    "select method_code,target from tenant_payment_qr_targets where tenant_id=?", actor.tenantId())) {
-                targets.put((String) row.get("method_code"), (String) row.get("target"));
-            }
-            return Map.of("targets", targets);
+            List<Map<String,Object>> rows = db.list(
+                    "select target from tenant_payment_qr_targets where tenant_id=? and method_code='UPI'", actor.tenantId());
+            return Map.of("upiId", rows.isEmpty() ? "" : rows.getFirst().get("target"));
         });
     }
 

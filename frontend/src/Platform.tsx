@@ -317,18 +317,16 @@ export default function Platform({ token, onSignOut }: { token: string; onSignOu
   </div>;
 }
 
-type PaymentQrMethod = { code: string; name: string };
 function PaymentQrEditor({ property, token, onClose }: { property: Subscription; token: string; onClose: () => void }) {
-  const [methods, setMethods] = useState<PaymentQrMethod[]>([]);
-  const [targets, setTargets] = useState<Record<string,string>>({});
+  const [upiId, setUpiId] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error>();
   const [saved, setSaved] = useState(false);
   useEffect(() => {
     let active = true;
-    void platformRequest<{methods: PaymentQrMethod[]; targets: {method_code: string; target: string}[]}>(`/tenants/${property.id}/payment-qr`, token)
-      .then(result => { if (!active) return; setMethods(result.methods); setTargets(Object.fromEntries(result.targets.map(row => [row.method_code,row.target]))); })
+    void platformRequest<{upiId: string}>(`/tenants/${property.id}/payment-qr`, token)
+      .then(result => { if (!active) return; setUpiId(result.upiId || ''); })
       .catch(reason => { if (active) setError(reason instanceof Error ? reason : new Error('Could not load payment QR settings.')); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -336,27 +334,21 @@ function PaymentQrEditor({ property, token, onClose }: { property: Subscription;
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(undefined); setSaved(false);
     try {
-      await platformRequest(`/tenants/${property.id}/payment-qr`, token, 'PUT', {
-        methods: methods.map(method => ({ methodCode: method.code, target: targets[method.code] || '' })),
-      });
+      await platformRequest(`/tenants/${property.id}/payment-qr`, token, 'PUT', { upiId });
       setSaved(true);
     } catch (reason) { setError(reason instanceof Error ? reason : new Error('Could not save payment QR settings.')); }
     finally { setBusy(false); }
   }
   return <Modal title="Payment QR setup" subtitle={property.name} onClose={onClose} wide noClose={busy}>
-    <p>Configure a QR destination for each payment method. The bill screen shows a QR beside that payment allocation and encodes its current amount. Cashiers still verify receipt and settle manually.</p>
+    <p>Set one UPI ID for this restaurant. An amount-specific QR appears on unpaid bills only. Staff must verify payment and settle the bill manually.</p>
     {loading ? <p>Loading payment methods…</p> : <form onSubmit={event => void save(event)}>
-      <div className="platform-payment-qr-list">{methods.map(method => <section className="platform-payment-qr-row" key={method.code}>
-        <h3>{method.name}</h3>
-        <Field label={method.code === 'UPI' ? 'UPI ID' : 'HTTPS payment URL template'} hint={method.code === 'UPI' ? 'Example: restaurant@bank. Leave empty to hide this method’s QR.' : 'Include {amount}; optionally include {billNumber}. Leave empty to hide this method’s QR.'}>
-          <input value={targets[method.code] || ''} disabled={busy} maxLength={180}
-            placeholder={method.code === 'UPI' ? 'merchant@bank' : 'https://payments.example/pay?amount={amount}&bill={billNumber}'}
-            onChange={event => setTargets(current => ({...current,[method.code]:event.target.value}))} />
-        </Field>
-      </section>)}</div>
+      <Field label="Restaurant UPI ID" hint="Example: restaurant@bank. Leave blank to hide the QR from unpaid bills.">
+        <input value={upiId} disabled={busy} maxLength={69} placeholder="merchant@bank"
+          onChange={event => setUpiId(event.target.value)} />
+      </Field>
       {error && <div className="notice error" role="alert"><p>{error.message}</p><ValidationIssues error={error} /><ApiErrorDetails error={error} /></div>}
       {saved && <p className="notice success" role="status">Payment QR settings saved.</p>}
-      <div className="modal-actions"><Button type="button" className="subtle" disabled={busy} onClick={onClose}>Close</Button><Button busy={busy} disabled={loading}>Save payment QR settings</Button></div>
+      <div className="modal-actions"><Button type="button" className="subtle" disabled={busy} onClick={onClose}>Close</Button><Button busy={busy} disabled={loading}>Save UPI ID</Button></div>
     </form>}
   </Modal>;
 }

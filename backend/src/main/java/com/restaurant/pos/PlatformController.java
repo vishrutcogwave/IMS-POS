@@ -15,8 +15,6 @@ import java.time.Instant;
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.HashSet;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
@@ -58,10 +56,7 @@ public class PlatformController {
             Boolean kdsEnabled,
             Boolean qrOrderingEnabled) {}
     record DeleteRestaurant(@NotBlank @Size(max=64) String confirmSlug) {}
-    record PaymentQrTarget(@NotBlank @Pattern(regexp="[A-Z][A-Z0-9_]{1,29}") String methodCode,
-                          @Size(max=180) String target) {}
-    record PaymentQrTargets(@jakarta.validation.constraints.NotNull @Size(min=1,max=50)
-                            List<@jakarta.validation.Valid PaymentQrTarget> methods) {}
+    record PaymentQrTargets(@Size(max=69) String upiId) {}
     record Subscription(@NotBlank @Size(max = 80) String plan,
                         @NotBlank @Pattern(regexp = "ACTIVE|TRIAL|SUSPENDED") String status,
                         @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd") LocalDate startsOn,
@@ -174,13 +169,9 @@ public class PlatformController {
         session(authorization);
         return db.asTenant(id, () -> {
             db.one("select id from tenants where id=?", id);
-            List<Map<String,Object>> methods = new java.util.ArrayList<>(List.of(
-                    Map.of("code", "CASH", "name", "Cash"),
-                    Map.of("code", "CARD", "name", "Card"),
-                    Map.of("code", "UPI", "name", "UPI")));
-            methods.addAll(db.list("select code,name from payment_method_masters where tenant_id=? order by name,code", id));
-            return Map.of("methods", methods, "targets", db.list(
-                    "select method_code,target from tenant_payment_qr_targets where tenant_id=? order by method_code", id));
+            List<Map<String,Object>> rows = db.list(
+                    "select target from tenant_payment_qr_targets where tenant_id=? and method_code='UPI'", id);
+            return Map.of("upiId", rows.isEmpty() ? "" : rows.getFirst().get("target"));
         });
     }
 
@@ -188,36 +179,22 @@ public class PlatformController {
     Map<String,Object> savePaymentQrTargets(@RequestHeader(value = "Authorization", required = false) String authorization,
                                             @PathVariable UUID id, @Valid @RequestBody PaymentQrTargets input) {
         session(authorization);
-        Set<String> seen = new HashSet<>();
-        for (PaymentQrTarget row : input.methods()) {
-            if (!seen.add(row.methodCode())) throw new ApiException(422, "Each payment method can have only one QR target.");
-        }
+        String upiId = input.upiId() == null ? "" : input.upiId().strip();
+        if (!upiId.isEmpty() && !upiId.matches("[A-Za-z0-9._-]{1,48}@[A-Za-z0-9.-]{1,20}"))
+            throw new ApiException(422, "Enter a valid UPI ID, such as restaurant@bank.");
         return db.asTenant(id, () -> {
             db.one("select id from tenants where id=? for update", id);
-            Set<String> allowed = new HashSet<>(Set.of("CASH", "CARD", "UPI"));
-            for (Map<String,Object> row : db.list("select code from payment_method_masters where tenant_id=?", id)) allowed.add((String) row.get("code"));
-            for (PaymentQrTarget row : input.methods()) {
-                if (!allowed.contains(row.methodCode())) throw new ApiException(422, "Choose a payment method configured for this restaurant.");
-                String target = row.target() == null ? "" : row.target().strip();
-                if (target.isEmpty()) {
-                    db.update("delete from tenant_payment_qr_targets where tenant_id=? and method_code=?", id, row.methodCode());
-                } else {
-                    if ("UPI".equals(row.methodCode())) {
-                        if (!target.matches("[A-Za-z0-9._-]{2,100}@[A-Za-z0-9.-]{2,64}"))
-                            throw new ApiException(422, "Enter a valid UPI ID, such as merchant@bank.");
-                    } else if (!target.startsWith("https://") || target.matches(".*[\\s<>\"'].*") || !target.contains("{amount}")) {
-                        throw new ApiException(422, "Enter an HTTPS payment URL template that includes {amount}. You can also use {billNumber}.");
-                    }
-                    db.update("""
-                        insert into tenant_payment_qr_targets(tenant_id,method_code,target) values(?,?,?)
-                        on conflict(tenant_id,method_code) do update set target=excluded.target,updated_at=now()
-                        """, id, row.methodCode(), target);
-                }
-            }
+            // Keep only the single supported QR destination. Legacy per-method links
+            // are obsolete and are removed when this setting is saved.
+            db.update("delete from tenant_payment_qr_targets where tenant_id=? and method_code<>'UPI'", id);
+            if (upiId.isEmpty()) db.update("delete from tenant_payment_qr_targets where tenant_id=? and method_code='UPI'", id);
+            else db.update("""
+                    insert into tenant_payment_qr_targets(tenant_id,method_code,target) values(?,'UPI',?)
+                    on conflict(tenant_id,method_code) do update set target=excluded.target,updated_at=now()
+                    """, id, upiId);
             db.update("insert into platform_audit(tenant_id,subject_id,operator_email,action,reason) values (?,?,?,?,?)",
-                    id, id, email, "PAYMENT_QR_TARGETS_UPDATE", "Updated payment QR targets");
-            return Map.of("saved", true, "targets", db.list(
-                    "select method_code,target from tenant_payment_qr_targets where tenant_id=? order by method_code", id));
+                    id, id, email, "PAYMENT_QR_TARGETS_UPDATE", "Updated UPI ID for unpaid bill QR");
+            return Map.of("saved", true, "upiId", upiId);
         });
     }
 

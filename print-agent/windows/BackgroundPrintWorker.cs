@@ -377,6 +377,12 @@ internal sealed class BackgroundPrintWorker
             if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+" "+FormatAmount(Math.Abs(rounding)));
             Divider(true);
             Pair("NET AMOUNT",currency+" "+FormatAmount(Text(payload,"total")),true);
+            if (preview && !nc && Text(payload,"paymentQrPayload") is { Length: > 0 } qrPayload)
+            {
+                Add(string.Empty);
+                Center("SCAN TO PAY WITH UPI",true);
+                result.Add(new ThermalLine { QrPayload=qrPayload,Align="center" });
+            }
             var paymentRows=Get(payload,"payments");
             if (paymentRows.ValueKind==JsonValueKind.Array && paymentRows.GetArrayLength()>0)
             {

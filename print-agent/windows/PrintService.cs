@@ -312,7 +312,8 @@ public sealed class PrintService
         }
 
         var width = paperWidth == "MM58" ? 228 : 315;
-        var height = Math.Max(700, 140 + lines.Count * 22);
+        var qrLines = lines.Count(line => !string.IsNullOrWhiteSpace(line.QrPayload));
+        var height = Math.Max(700, 140 + lines.Count * 22 + qrLines * 240);
         try
         {
             document.DefaultPageSettings.PaperSize = new PaperSize("Receipt", width, height);
@@ -341,6 +342,28 @@ public sealed class PrintService
             while (index < lines.Count)
             {
                 var line = lines[index];
+                if (!string.IsNullOrWhiteSpace(line.QrPayload))
+                {
+                    const float module = 4f;
+                    var matrix = QrCode.Matrix(line.QrPayload);
+                    var quiet = 4;
+                    var symbolSize = (matrix.Length + quiet * 2) * module;
+                    if (y + symbolSize > bottom && index > 0)
+                    {
+                        args.HasMorePages = true;
+                        return;
+                    }
+                    var left = args.MarginBounds.Left + (args.MarginBounds.Width - symbolSize) / 2;
+                    graphics.FillRectangle(Brushes.White, left, y, symbolSize, symbolSize);
+                    for (var row = 0; row < matrix.Length; row++)
+                    for (var column = 0; column < matrix.Length; column++)
+                        if (matrix[row][column])
+                            graphics.FillRectangle(Brushes.Black, left + (column + quiet) * module,
+                                y + (row + quiet) * module, module, module);
+                    y += symbolSize + 8;
+                    index++;
+                    continue;
+                }
                 var text = line.Text ?? string.Empty;
                 var doubleSize = line.DoubleSize && text.Length <= columns / 2;
                 using var font = new Font(

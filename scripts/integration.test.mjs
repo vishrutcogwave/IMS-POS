@@ -662,6 +662,11 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(retried.original_job_id, job.id);
   });
   await t.test('item-quantity split bills conserve tax, discount and allocations', async () => {
+    const qrDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_MIGRATION_USERNAME, password: env.DB_MIGRATION_PASSWORD });
+    await qrDb.connect();
+    try {
+      await qrDb.query("insert into tenant_payment_qr_targets(tenant_id,method_code,target) values($1,'UPI','qa@bank') on conflict(tenant_id,method_code) do update set target=excluded.target", [a.data.tenant.id]);
+    } finally { await qrDb.end(); }
     order = await ok(a, `/orders/${order.id}`, { version: order.version, notes: 'Verification only', customerName: '', discount: 10 }, 'PATCH');
     const ai = order.items.find(i => i.menu_item_id === itemA.id);
     const bi = order.items.find(i => i.menu_item_id === itemB.id);
@@ -690,6 +695,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       const billPreviews = previews.filter(job => job.reference_id === bill.id);
       assert.deepEqual(billPreviews.map(job => job.printer_id).sort(), [receipt.id, secondReceipt.id].sort());
       assert.ok(billPreviews.every(job => job.payload.title === 'BILL PREVIEW' && job.payload.payments.length === 0));
+      assert.ok(billPreviews.every(job => job.payload.paymentQrPayload === `upi://pay?pa=qa@bank&am=${Number(bill.total).toFixed(2)}&cu=INR`), 'unpaid print previews must include the UPI QR payload for that bill total');
       assert.ok(billPreviews.every(job => job.payload.lines.every(line => !('notes' in line))));
     }
     const tickets = (await ok(a, '/kots?outletId=' + outlet.id)).filter(ticket => ticket.order_id === order.id);
@@ -712,6 +718,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const receipts = (await ok(a, '/printing/jobs?outletId=' + outlet.id)).filter(job =>
       job.document_type === 'BILL' && job.reference_id === first.id && !job.original_job_id);
     assert.deepEqual(receipts.map(job => job.printer_id).sort(), [receipt.id, secondReceipt.id].sort());
+    assert.ok(receipts.every(job => !('paymentQrPayload' in job.payload)), 'settled receipts must not include a payment QR');
     assert.ok(receipts.every(job => job.payload.waiterName === 'QA Waiter' && job.payload.covers === 2));
     assert.ok(receipts.every(job => job.payload.lines.every(line => !('notes' in line))));
     const second = await ok(a, `/bills/${order.bills[1].id}`);
@@ -1165,25 +1172,16 @@ test('Platform administrator controls access and audits subscriptions without te
   const paymentQrPath = path + '/payment-qr';
   assert.equal((await request(null, paymentQrPath)).status, 401);
   const initialQr = await ok(null, paymentQrPath, undefined, 'GET', authorization);
-  assert.deepEqual(initialQr.methods.map(row => row.code).sort(), ['CARD', 'CASH', 'UPI']);
-  assert.deepEqual(initialQr.targets, []);
+  assert.equal(initialQr.upiId, '');
   const customMethod = await ok(customer, '/settings/payment-methods', { name: 'Gift Card Test' });
-  const methodsAfterCustom = await ok(null, paymentQrPath, undefined, 'GET', authorization);
-  assert.ok(methodsAfterCustom.methods.some(row => row.code === customMethod.code && row.name === 'Gift Card Test'));
-  const invalidQr = await request(null, paymentQrPath, { methods: [{ methodCode: 'UPI', target: 'not-a-vpa' }] }, 'PUT', authorization);
+  const invalidQr = await request(null, paymentQrPath, { upiId: 'not-a-vpa' }, 'PUT', authorization);
   assert.equal(invalidQr.status, 422);
-  await ok(null, paymentQrPath, { methods: [
-    { methodCode: 'UPI', target: 'restaurant@bank' },
-    { methodCode: 'CASH', target: 'https://pay.example/cash?amount={amount}&bill={billNumber}' },
-    { methodCode: 'CARD', target: 'https://pay.example/card?amount={amount}&bill={billNumber}' },
-    { methodCode: customMethod.code, target: 'https://pay.example/gift?amount={amount}&bill={billNumber}' },
-  ] }, 'PUT', authorization);
+  await ok(null, paymentQrPath, { upiId: 'restaurant@bank' }, 'PUT', authorization);
   const ownerQr = await ok(customer, '/settings/payment-qr-targets');
-  assert.equal(ownerQr.targets.UPI, 'restaurant@bank');
-  assert.ok(ownerQr.targets.CASH.includes('amount={amount}'));
-  assert.ok(ownerQr.targets[customMethod.code].includes('gift'));
+  assert.equal(ownerQr.upiId, 'restaurant@bank');
   const otherOwnerQr = await ok(other, '/settings/payment-qr-targets');
-  assert.deepEqual(otherOwnerQr.targets, {});
+  assert.equal(otherOwnerQr.upiId, '');
+  assert.equal(customMethod.name, 'Gift Card Test');
   assert.equal((await request(null, path, { plan: 'Starter', status: 'TRIAL', reason: 'Invalid trial' }, 'PUT', authorization)).status, 422);
   await ok(null, path, { plan: 'Starter', status: 'SUSPENDED', reason: 'Test suspension' }, 'PUT', authorization);
   assert.equal((await request(customer, '/auth/me')).status, 403);

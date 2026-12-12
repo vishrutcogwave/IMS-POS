@@ -156,6 +156,15 @@ public class BillingService {
             preview.put("rounding",totals.get("round_off_amount"));
             preview.put("extraCharges",charges);
             preview.put("billId",bill); preview.put("billStatus","UNPAID"); preview.put("payments",List.of());
+            if (!nc && OperationsMoney.amount(totals.get("total")).signum() > 0) {
+                List<Map<String,Object>> upiRows=db.list(
+                        "select target from tenant_payment_qr_targets where tenant_id=? and method_code='UPI'",a.tenantId());
+                if (!upiRows.isEmpty()) {
+                    String upiId=text(upiRows.getFirst().get("target"));
+                    if (!upiId.isBlank()) preview.put("paymentQrPayload", "upi://pay?pa="+upiId+
+                            "&am="+OperationsMoney.amount(totals.get("total")).setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()+"&cu=INR");
+                }
+            }
             for(Map<String,Object> printer:receiptPrinters)
                 previewJobIds.add(id(printing.enqueue(a,outlet,id(printer),"BILL_PREVIEW",bill,null,preview,printBeforePayment)));
         }

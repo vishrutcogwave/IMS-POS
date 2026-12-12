@@ -16,6 +16,9 @@ public sealed class ThermalLine
 
     [JsonPropertyName("doubleSize")]
     public bool DoubleSize { get; set; }
+
+    [JsonPropertyName("qrPayload")]
+    public string? QrPayload { get; set; }
 }
 
 public sealed record InvoiceRaster(int Width, int Height, byte[] Bits);

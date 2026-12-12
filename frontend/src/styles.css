@@ -75,6 +75,8 @@
 .receipt-totals>div>span:first-child{min-width:0;overflow-wrap:anywhere}
 .receipt-totals>div>span:last-child{text-align:right;white-space:nowrap}
 .receipt-totals .receipt-grand{margin:2.5mm 0;padding:2.6mm 0;border-top:1.5px solid #573923;border-bottom:1.5px solid #573923;color:#2d1b12;font-size:13px;line-height:1.2}
+.receipt-upi-qr{display:flex;flex-direction:column;align-items:center;gap:1.5mm;margin:3mm auto 0;padding-top:2mm;border-top:1px dashed #cfbda8;text-align:center;color:#493326;font-size:9px;font-weight:700}
+.receipt-upi-qr img{display:block;width:34mm;height:34mm;padding:1.5mm;background:#fff;border:1px solid #e5d8c7;image-rendering:pixelated}
 .receipt footer{margin-top:4mm;padding-top:2.5mm;border-top:1px dashed #cfbda8;color:#695747;font-size:8.5px;line-height:1.45;overflow-wrap:anywhere}
 .receipt footer small{margin-top:2mm;color:#847261;font-size:7.5px}
 @media(max-width:420px){.receipt{padding:5mm 4mm;font-size:9px}.receipt-meta{gap:1.2mm;font-size:8px}.receipt-table td{font-size:8.5px}.receipt-totals>div{font-size:8.5px}}
@@ -92,6 +94,8 @@
   .receipt-table td small{color:#111;font-size:7pt}
   .receipt-totals>div{margin:1mm 0;color:#111;font-size:7.5pt}
   .receipt-totals .receipt-grand{margin:2mm 0;padding:2mm 0;border-top:1.5px solid #111;border-bottom:1.5px solid #111;color:#111;font-size:11pt}
+  .receipt-upi-qr{margin-top:2mm;padding-top:1.5mm;border-color:#555;color:#111;font-size:8pt;break-inside:avoid}
+  .receipt-upi-qr img{width:30mm;height:30mm;border-color:#555}
   .receipt footer{margin-top:2.5mm;padding-top:2mm;border-top:1px dashed #555;color:#111;font-size:7.5pt}
   .receipt footer small{color:#111;font-size:6.5pt}
   .receipt-meta,.receipt-table,.receipt-totals,.receipt footer{break-inside:avoid}
@@ -157,10 +161,3 @@
 }
 .payment-allocation{margin:12px 0;border:1px solid var(--line,#e7c8a8);border-radius:10px;padding:10px 12px;background:rgba(255,255,255,.42)}
 .payment-allocation .payment-row{margin:0;border:0;background:transparent;padding:0}
-.payment-qr-preview{display:flex;align-items:center;gap:12px;margin:8px 0 0 4px;padding-top:9px;border-top:1px solid rgba(140,91,55,.16);font-size:12px;color:#6a5140}
-.payment-qr-preview img{width:96px;height:96px;padding:6px;background:#fff;border:1px solid #e7c8a8;border-radius:8px;image-rendering:pixelated}
-.platform-payment-qr-list{display:grid;gap:12px;margin:18px 0}
-.platform-payment-qr-row{border:1px solid var(--line,#e7c8a8);border-radius:10px;padding:14px}
-.platform-payment-qr-row h3{margin:0 0 12px;font-size:15px}
-.platform-payment-qr-row .field{margin-bottom:0}
-@media(max-width:600px){.payment-qr-preview{font-size:11px;align-items:flex-start}.payment-qr-preview img{width:82px;height:82px}.platform-payment-qr-row{padding:11px}}
