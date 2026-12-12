@@ -160,7 +160,7 @@ function BranchPrintFeedback({ state }: { state: BranchPrintState }) {
       {important.slice(0,3).map(job => <p key={job.id}>{job.document_type.replace('_',' ')} · {labels[job.status]}{job.error ? ' · '+job.error : ''}
         {job.status === 'NEEDS_REVIEW' && ' Check the physical printer before resending.'}</p>)}
     </div>}
-    <details open>
+    <details>
       <summary>Print status</summary>
       {state.jobs.length ? <ul>{state.jobs.map(job => <li key={job.id}>{job.document_type.replace('_',' ')} · {labels[job.status]}</li>)}</ul> : <p>No print jobs yet.</p>}
     </details>
