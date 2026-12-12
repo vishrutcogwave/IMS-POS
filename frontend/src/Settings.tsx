@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText } from 'lucide-react';
+import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText, CreditCard } from 'lucide-react';
 import { api } from './api';
 import { MasterDelete } from './MasterDelete';
 import { StructureDelete } from './StructureDelete';
-import type { Branch, Category, MenuGroup, MenuItem, Outlet, OutletNamedMaster, Permission, PriceOption, Printer as PrinterEntity, RestaurantTable, Role, Settings, SetupEntity, SetupKind, Steward, User } from './types';
+import type { Branch, Category, MenuGroup, MenuItem, Outlet, OutletNamedMaster, PaymentMethodMaster, Permission, PriceOption, Printer as PrinterEntity, RestaurantTable, Role, Settings, SetupEntity, SetupKind, Steward, User } from './types';
 import { discountLimitText } from './discount';
 import { Badge, Button, CheckField, Empty, Field, label, LoadError, Loading, Modal, number, PageHeader, PaginatedRows, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
@@ -12,7 +12,7 @@ import { DayEndEmailSettingsPage } from './DayEndEmailSettings';
 import { PrintPoliciesPage } from './PrintPolicies';
 import { BillChargeMasters } from './BillChargeMasters';
 
-type SettingsTab = 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies';
+type SettingsTab = 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies' | 'payment-methods';
 const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'outlets', title: 'Branches & outlets', Icon: Building2 },
   { id: 'tables', title: 'Tables', Icon: MapPin },
@@ -22,6 +22,7 @@ const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'units', title: 'Units', Icon: Settings2 },
   { id: 'taxes', title: 'Taxes', Icon: FilePenLine },
   { id: 'bill-charges', title: 'Extra charges', Icon: ReceiptText },
+  { id: 'payment-methods', title: 'Payment methods', Icon: CreditCard },
   { id: 'stewards', title: 'Stewards', Icon: Users },
   { id: 'nc-departments', title: 'NC Departments', Icon: Building2 },
   { id: 'print-policies', title: 'Print Rules', Icon: Printer },
@@ -63,7 +64,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     if (!edit?.entity && id && edit?.kind === 'categories') { setItemCategory(id); setTab('items'); }
   };
   if (!can('SETTINGS')) return <Empty title="Settings are restricted" text="Your login does not have permission to manage restaurant configuration." />;
-  return <div className="page"><PageHeader title="Masters" description="Manage branches, outlets, tables, menus, and staff." actions={<Refresh onClick={state.reload} busy={state.loading} />} /><div className="settings-tabs tabs">{tabs.filter(t => (t.id !== 'team' || can('USERS')) && (t.id !== 'day-end-email' || session.user.role === 'OWNER')).map(({ id, title, Icon }) => <button key={id} className={tab === id ? 'active' : ''} disabled={outletTabs.includes(id) && !outletId} onClick={() => setTab(id)}><Icon size={17} />{title}</button>)}</div>{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !data ? <Loading /> : data && <>
+  return <div className="page"><PageHeader title="Masters" description="Manage branches, outlets, tables, menus, and staff." actions={<Refresh onClick={state.reload} busy={state.loading} />} /><div className="settings-tabs tabs">{tabs.filter(t => (t.id !== 'team' || can('USERS')) && (t.id !== 'day-end-email' || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(({ id, title, Icon }) => <button key={id} className={tab === id ? 'active' : ''} disabled={outletTabs.includes(id) && !outletId} onClick={() => setTab(id)}><Icon size={17} />{title}</button>)}</div>{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !data ? <Loading /> : data && <>
     {outletTabs.includes(tab) && selectedOutlet && <section className="card masters-outlet">
       <Field label="Setup outlet"><select aria-label="Setup outlet" value={outletId}
         onChange={event => { onOutletChange(event.target.value); setItemCategory(''); }}>
@@ -72,9 +73,10 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
       <p className="muted">{scoped(data.tables).length} tables · {categories.length} categories · {items.length} items</p>
     </section>}
     {tab === 'business' && <BusinessForm key={data.tenant.id} data={data} canManageRounding={session.user.role === 'OWNER'} onSaved={saved} />}
+    {tab === 'payment-methods' && session.user.role === 'OWNER' && <PaymentMethodsPage branches={data.branches} methods={data.paymentMethods || []} onSaved={saved} />}
     {tab === 'day-end-email' && <DayEndEmailSettingsPage key={tab} branches={data.branches} outlets={data.outlets} activeBranchId={selectedOutlet?.branch_id || 'ALL'} settings={data.dayEndEmailSettings || []} deliveries={data.dayEndEmailDeliveries || []} emailConfigured={data.emailConfigured === true} onSaved={saved} />}
     {tab === 'print-policies' && <PrintPoliciesPage key={selectedOutlet?.branch_id || data.branches[0]?.id} branches={data.branches} outlets={data.outlets} initialBranchId={selectedOutlet?.branch_id} policies={data.branchPrintPolicies || []} onSaved={saved} />}
-    {tab === 'outlets' && <div className="settings-two-columns"><section className="card"><div className="section-heading"><div><h2>Branches</h2><p>Business locations</p></div>{session.user.role === 'OWNER' && <Button className="secondary" onClick={() => open('branches')}><Plus size={16} />Add branch</Button>}</div>{data.branches.length ? <div className="entity-list">{data.branches.map(branch => <div key={branch.id}><span className="entity-icon"><Building2 size={22} /></span><div><h3>{branch.name}</h3><p>{branch.address || 'No address provided'}</p></div><Badge>{data.outlets.filter(o => o.branch_id === branch.id).length} outlets</Badge>{session.user.role === 'OWNER' && <div className="heading-actions">{editButton('branches', branch)}<StructureDelete kind="branches" id={branch.id} name={branch.name} onDeleted={saved} /></div>}</div>)}</div> : <Empty title="No branches yet" text="Add a branch, then configure its outlets." />}</section><section className="card"><div className="section-heading"><div><h2>Service outlets</h2><p>Only accessible outlets are shown</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('outlets')} disabled={!data.branches.length}><Plus size={16} />Add outlet</Button>}</div>{data.outlets.map(outlet => <div className="outlet-setting" key={outlet.id}><div className="section-heading"><div><h3>{outlet.name}{outlet.id === outletId && <Badge>Current</Badge>}</h3><p>{data.branches.find(b => b.id === outlet.branch_id)?.name}</p></div><div className="heading-actions"><Button className="secondary" onClick={() => configureOutlet(outlet.id)}>Set up outlet</Button>{editButton('outlets', outlet)}{session.user.role === 'OWNER' && <StructureDelete kind="outlets" id={outlet.id} name={outlet.name} onDeleted={saved} />}</div></div><div className="permission-list">{outlet.service_modes?.map(m => <Badge key={m}>{label(m)}</Badge>)}</div><p className="small-text muted">{outlet.payment_methods?.map(label).join(' · ')}<br />{outlet.currency} · {outlet.timezone}</p></div>)}</section></div>}
+    {tab === 'outlets' && <div className="settings-two-columns"><section className="card"><div className="section-heading"><div><h2>Branches</h2><p>Business locations</p></div>{session.user.role === 'OWNER' && <Button className="secondary" onClick={() => open('branches')}><Plus size={16} />Add branch</Button>}</div>{data.branches.length ? <div className="entity-list">{data.branches.map(branch => <div key={branch.id}><span className="entity-icon"><Building2 size={22} /></span><div><h3>{branch.name}</h3><p>{branch.address || 'No address provided'}</p></div><Badge>{data.outlets.filter(o => o.branch_id === branch.id).length} outlets</Badge>{session.user.role === 'OWNER' && <div className="heading-actions">{editButton('branches', branch)}<StructureDelete kind="branches" id={branch.id} name={branch.name} onDeleted={saved} /></div>}</div>)}</div> : <Empty title="No branches yet" text="Add a branch, then configure its outlets." />}</section><section className="card"><div className="section-heading"><div><h2>Service outlets</h2><p>Only accessible outlets are shown</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('outlets')} disabled={!data.branches.length}><Plus size={16} />Add outlet</Button>}</div>{data.outlets.map(outlet => <div className="outlet-setting" key={outlet.id}><div className="section-heading"><div><h3>{outlet.name}{outlet.id === outletId && <Badge>Current</Badge>}</h3><p>{data.branches.find(b => b.id === outlet.branch_id)?.name}</p></div><div className="heading-actions"><Button className="secondary" onClick={() => configureOutlet(outlet.id)}>Set up outlet</Button>{editButton('outlets', outlet)}{session.user.role === 'OWNER' && <StructureDelete kind="outlets" id={outlet.id} name={outlet.name} onDeleted={saved} />}</div></div><div className="permission-list">{outlet.service_modes?.map(m => <Badge key={m}>{label(m)}</Badge>)}</div><p className="small-text muted">{(data.branches.find(b => b.id === outlet.branch_id)?.payment_methods || outlet.payment_methods || []).map(m => outlet.payment_method_labels?.[m] || data.paymentMethods?.find(pm => pm.code === m)?.name || label(m)).join(' · ')} · Branch-wide payment methods<br />{outlet.currency} · {outlet.timezone}</p></div>)}</section></div>}
     {tab === 'groups' && selectedOutlet && <section className="card">
       <div className="section-heading"><div><h2>Groups</h2><p>Groups for {selectedOutlet.name}</p></div>
         <Button onClick={() => open('groups')}><Plus size={16} />Add group</Button></div>
@@ -229,6 +231,40 @@ function NamedOutletMaster({ kind, outletId, entries, onSaved }: {
     </Modal>}
   </section>;
 }
+function PaymentMethodsPage({ branches, methods, onSaved }: { branches: Branch[]; methods: PaymentMethodMaster[]; onSaved: () => Promise<void> }) {
+  const builtIns = [{ code: 'CASH', name: 'Cash', built_in: true }, { code: 'CARD', name: 'Card', built_in: true }, { code: 'UPI', name: 'UPI', built_in: true }];
+  const allMethods = [...builtIns, ...methods.filter(method => !method.built_in)];
+  const [branchId, setBranchId] = useState(branches[0]?.id || '');
+  const branch = branches.find(row => row.id === branchId);
+  const [selected, setSelected] = useState<string[]>(branch?.payment_methods || ['CASH', 'CARD', 'UPI']);
+  const [name, setName] = useState('');
+  const add = useAction(); const save = useAction();
+  const addMethod = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await add.run(async () => { await api.addPaymentMethod(name.trim()); setName(''); await onSaved(); }, 'Payment method added. Choose which branches accept it.');
+  };
+  const saveBranch = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await save.run(async () => { await api.saveBranchPaymentMethods(branchId, selected); await onSaved(); }, 'Branch payment methods saved.');
+  };
+  return <div className="settings-two-columns">
+    <section className="card"><div className="section-heading"><div><h2>Payment method options</h2><p>Add the methods your restaurant may accept. Cash, Card and UPI are built in.</p></div><CreditCard size={22} className="muted" /></div>
+      <div className="permission-list">{allMethods.map(method => <Badge key={method.code}>{method.name}{method.built_in ? ' · Built in' : ''}</Badge>)}</div>
+      <form onSubmit={addMethod}><Field label="New payment method" hint="For example: Google Pay, NEFT, or Gift Card"><input required maxLength={60} value={name} onChange={event => setName(event.target.value)} placeholder="Enter method name" /></Field>{add.feedback}<Button busy={add.busy} disabled={add.blocked}><Plus size={16} />Add payment method</Button></form>
+    </section>
+    <section className="card"><div className="section-heading"><div><h2>Accepted by branch</h2><p>Every outlet in this branch uses the same accepted methods.</p></div><Building2 size={22} className="muted" /></div>
+      {!branches.length ? <Empty title="No branches yet" text="Add a branch before choosing its payment methods." /> : <form onSubmit={saveBranch}>
+        <Field label="Branch"><select value={branchId} onChange={event => { const nextId = event.target.value; setBranchId(nextId); setSelected(branches.find(row => row.id === nextId)?.payment_methods || ['CASH', 'CARD', 'UPI']); }}>
+          {branches.map(row => <option value={row.id} key={row.id}>{row.name}</option>)}
+        </select></Field>
+        <div className="outlet-checkboxes">{allMethods.map(method => <CheckField key={method.code} label={method.name} checked={selected.includes(method.code)} onChange={checked => setSelected(current => checked ? [...current, method.code] : current.filter(code => code !== method.code))} />)}</div>
+        {save.feedback}<p className="small-text muted">Finish active orders in this branch before changing accepted methods. Custom methods are recorded as manually confirmed payments; Cash tender/change and Card confirmation rules remain in place.</p>
+        <Button busy={save.busy} disabled={save.blocked || !selected.length}><Save size={16} />Save branch methods</Button>
+      </form>}
+    </section>
+  </div>;
+}
+
 function BusinessForm({ data, canManageRounding, onSaved }: { data: Settings; canManageRounding: boolean; onSaved: () => Promise<void> }) {
   const t = data.tenant; const [form, setForm] = useState({ name: t.name, receiptAddress: t.receipt_address || '', taxNumber: t.tax_number || '', phone: t.phone || '', receiptFooter: t.receipt_footer || '', roundOffEnabled: t.round_off_enabled === true }); const action = useAction();
   const field = (key: 'name' | 'receiptAddress' | 'taxNumber' | 'phone' | 'receiptFooter', value: string) => setForm(f => ({ ...f, [key]: value }));
@@ -239,7 +275,7 @@ type FormValues = Record<string, string | boolean>;
 function initialValues(kind: SetupKind, entity?: SetupEntity): FormValues {
   const common: FormValues = { name: entity?.name || '' };
   if (kind === 'branches') return { ...common, address: (entity as Branch | undefined)?.address || '' };
-  if (kind === 'outlets') { const e = entity as Outlet | undefined; return { ...common, branchId: e?.branch_id || '', serviceModes: e?.service_modes?.join(', ') || 'DINE_IN, TAKEAWAY, DELIVERY', paymentMethods: e?.payment_methods?.join(', ') || 'CASH, CARD, UPI', currency: e?.currency || 'INR', timezone: e?.timezone || 'Asia/Kolkata' }; }
+  if (kind === 'outlets') { const e = entity as Outlet | undefined; return { ...common, branchId: e?.branch_id || '', serviceModes: e?.service_modes?.join(', ') || 'DINE_IN, TAKEAWAY, DELIVERY', currency: e?.currency || 'INR', timezone: e?.timezone || 'Asia/Kolkata' }; }
   if (kind === 'categories') { const e = entity as Category | undefined; return { ...common, department: e?.department || 'Kitchen', groupId: e?.group_id || '', sortOrder: String(e?.sort_order ?? 0) }; }
   if (kind === 'items') { const e = entity as MenuItem | undefined; return { ...common, categoryId: e?.category_id || '', unitId: e?.unit_id || '', taxId: e?.tax_id || '', description: e?.description || '', price: String(e?.price ?? ''), taxRate: String(e?.tax_rate ?? 0), available: e?.available ?? true, vegetarian: e?.vegetarian ?? true }; }
   if (kind === 'tables') { const e = entity as RestaurantTable | undefined; return { ...common, section: e?.section || 'Tables', seats: String(e?.seats ?? 2) }; }
@@ -272,9 +308,9 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
     switch (kind) {
       case 'branches': await api.saveSetup('branches', { name, address: str('address') }, entity?.id); break;
       case 'outlets': {
-        if (!csv('serviceModes').length || !csv('paymentMethods').length) throw new Error('At least one service mode and payment method are required.');
+        if (!csv('serviceModes').length) throw new Error('At least one service mode is required.');
         try { new Intl.DateTimeFormat('en', { timeZone: str('timezone') }); } catch { throw new Error('Enter a valid IANA timezone, such as Asia/Kolkata.'); }
-        savedId = (await api.saveSetup('outlets', { name, branchId: str('branchId'), serviceModes: csv('serviceModes'), paymentMethods: csv('paymentMethods'), currency: str('currency').toUpperCase(), timezone: str('timezone') }, entity?.id)).id; break;
+        savedId = (await api.saveSetup('outlets', { name, branchId: str('branchId'), serviceModes: csv('serviceModes'), currency: str('currency').toUpperCase(), timezone: str('timezone') }, entity?.id)).id; break;
       }
       case 'groups':
         savedId = (await api.saveSetup('groups', { name, outletId }, entity?.id)).id; break;
@@ -302,7 +338,7 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
   const singular: Record<SetupKind, string> = { branches: 'branch', outlets: 'outlet', groups: 'group', categories: 'category', items: 'menu item', tables: 'table', users: 'branch login', printers: 'printer' };
   return <Modal title={`${entity ? 'Edit' : 'Add'} ${singular[kind]}`} subtitle={['groups', 'categories', 'items', 'tables', 'printers'].includes(kind) ? 'Saved in the currently selected outlet. Relationships are verified by the server.' : 'Set up the details your restaurant runs on.'} onClose={onClose} wide={['items', 'users', 'printers', 'outlets'].includes(kind)} noClose={action.busy}><form onSubmit={e => { e.preventDefault(); void action.run(save); }}><fieldset disabled={action.blocked}>{text('name', kind === 'users' ? 'Full name' : 'Name')}
     {kind === 'branches' && <Field label="Address"><textarea value={str('address')} onChange={e => set('address', e.target.value)} /></Field>}
-    {kind === 'outlets' && <>{select('branchId', 'Branch', data.branches)}<div className="form-grid">{text('serviceModes', 'Enabled service modes', { hint: 'Comma-separated: DINE_IN, TAKEAWAY, DELIVERY, ROOM_SERVICE' })}{text('paymentMethods', 'Accepted payment methods', { hint: 'Comma-separated: CASH, CARD, UPI. External methods are manual confirmations.' })}{text('currency', 'Currency code', { pattern: '[A-Za-z]{3}', hint: 'ISO currency code, for example INR' })}{text('timezone', 'Outlet timezone', { hint: 'IANA timezone, for example Asia/Kolkata' })}</div></>}
+    {kind === 'outlets' && <>{select('branchId', 'Branch', data.branches)}<div className="form-grid">{text('serviceModes', 'Enabled service modes', { hint: 'Comma-separated: DINE_IN, TAKEAWAY, DELIVERY, ROOM_SERVICE' })}{text('currency', 'Currency code', { pattern: '[A-Za-z]{3}', hint: 'ISO currency code, for example INR' })}{text('timezone', 'Outlet timezone', { hint: 'IANA timezone, for example Asia/Kolkata' })}</div><p className="small-text muted">Payment methods are configured centrally for the selected branch in Masters → Payment methods.</p></>}
     {kind === 'categories' && <div className="form-grid">{select('groupId', 'Group', data.groups.filter(group => group.outlet_id === outletId))}{text('sortOrder', 'Display position', { type: 'number', min: 0, step: '1' })}</div>}
     {kind === 'items' && <>{select('categoryId', 'Category', data.categories.filter(c => c.outlet_id === outletId))}<Field label="Description"><textarea value={str('description')} onChange={e => set('description', e.target.value)} /></Field><div className="form-grid">{text('price', 'Base price', { type: 'number', min: 0, step: '0.01' })}<Field label="Unit"><select aria-label="Unit" value={str('unitId')} onChange={event => set('unitId', event.target.value)}>
       <option value="">No unit</option>{data.units.filter(unit => unit.outlet_id === outletId).map(unit => <option key={unit.id} value={unit.id}>{unit.name}</option>)}

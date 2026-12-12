@@ -150,8 +150,16 @@ public class AuthService {
                 actor.tenantId(), actor.role(), actor.userId());
     }
     public List<Map<String, Object>> accessibleOutlets(Actor actor) {
-        return db.list("select o.*,b.name as branch_name from outlets o join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id where o.tenant_id=? and (?='OWNER' or exists (select 1 from user_outlets u where u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=?)) order by b.name,o.name",
+        List<Map<String,Object>> outlets = db.list("select o.*,b.name as branch_name,b.payment_methods as branch_payment_methods from outlets o join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id where o.tenant_id=? and (?='OWNER' or exists (select 1 from user_outlets u where u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=?)) order by b.name,o.name",
                 actor.tenantId(), actor.role(), actor.userId());
+        Map<String,String> methodLabels = new LinkedHashMap<>();
+        methodLabels.put("CASH", "Cash"); methodLabels.put("CARD", "Card"); methodLabels.put("UPI", "UPI");
+        for (Map<String,Object> method : db.list("select code,name from payment_method_masters where tenant_id=?", actor.tenantId())) methodLabels.put((String)method.get("code"), (String)method.get("name"));
+        for (Map<String,Object> outlet : outlets) {
+            outlet.put("payment_methods", outlet.remove("branch_payment_methods"));
+            outlet.put("payment_method_labels", methodLabels);
+        }
+        return outlets;
     }
     public void logout(Actor actor, String hash) {
         db.tx(actor, () -> db.update("delete from auth_sessions where token_hash=? and tenant_id=? and user_id=?", hash, actor.tenantId(), actor.userId()));

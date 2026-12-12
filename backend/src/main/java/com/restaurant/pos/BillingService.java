@@ -229,7 +229,7 @@ public class BillingService {
         for(String key:List.of("subtotal","discount","tax","total")) receipt.put(key,totals.get(key));
         receipt.put("extraCharges",charges);
         receipt.put("rounding",totals.get("round_off_amount"));
-        receipt.put("payments",request.payments()); receipt.put("cashTendered",tender); receipt.put("change",change); receipt.put("billId",billId);
+        receipt.put("payments",printablePayments(request.payments(),outlet)); receipt.put("cashTendered",tender); receipt.put("change",change); receipt.put("billId",billId);
         for(int i=0;i<priced.size();i++) {
             Map<String,Object> snapshot=object(existingItems.get(i).get("snapshot"));
             for(String key:List.of("subtotal","discount","tax","total")) snapshot.put(key,priced.get(i).get(key));
@@ -256,7 +256,7 @@ public class BillingService {
         List<?> allowed=(List<?>)outlet.get("payment_methods");
         BigDecimal allocated=OperationsMoney.ZERO,cash=OperationsMoney.ZERO;
         for(OperationsDtos.Payment payment:request.payments()) {
-            if(!allowed.contains(payment.method())) throw new ApiException(422,"Payment method is not configured for this outlet: "+payment.method());
+            if(!allowed.contains(payment.method())) throw new ApiException(422,"Payment method is not configured for this branch: "+payment.method());
             if("CARD".equals(payment.method()) && text(payment.reference()).isBlank()) throw new ApiException(422,"CARD payments require an external confirmation reference");
             BigDecimal amount=OperationsMoney.money(payment.amount()); if(amount.signum()<=0) throw new ApiException(422,"Payment allocation must be positive");
             allocated=allocated.add(amount); if("CASH".equals(payment.method())) cash=cash.add(amount);
@@ -289,7 +289,7 @@ public class BillingService {
         db.update("update bills set version=version+1 where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,billId);
         receipt.put("title","CORRECTED RECEIPT");
         receipt.put("billVersion",payment.version()+1);
-        receipt.put("payments",payment.payments());
+        receipt.put("payments",printablePayments(payment.payments(),support.outlet(a,outlet)));
         receipt.put("cashTendered",amounts.tender());
         receipt.put("change",amounts.change());
         printing.supersedePendingBillReceipts(a,outlet,billId,"Superseded by corrected payment receipt");
@@ -467,7 +467,7 @@ public class BillingService {
         BigDecimal due=OperationsMoney.amount(detail(a,billId).get("balance_due"));
         if(due.signum()==0) throw new ApiException(409,"This bill is already balanced.");
         UUID outlet=id(bill.get("outlet_id")); List<?> methods=(List<?>)support.outlet(a,outlet).get("payment_methods");
-        if(!methods.contains(request.method())) throw new ApiException(422,"Payment method is not configured for this outlet.");
+        if(!methods.contains(request.method())) throw new ApiException(422,"Payment method is not configured for this branch.");
         String reference=text(request.reference()).strip();
         if(("CARD".equals(request.method()) || due.signum()<0) && reference.isBlank()) throw new ApiException(422,due.signum()<0?"Enter the refund reference.":"CARD adjustments require a transaction reference.");
         // Bill balance is total - payments - adjustments. Record collections as positive
@@ -488,13 +488,33 @@ public class BillingService {
         for(String key:List.of("subtotal","discount","tax","total")) receipt.put(key,bill.get(key));
         receipt.put("extraCharges",objects(bill.get("extra_charges")));
         receipt.put("rounding",bill.get("round_off_amount"));
-        receipt.put("billId",billId); receipt.put("payments",bill.getOrDefault("payments",List.of())); receipt.put("adjustments",bill.getOrDefault("adjustments",List.of()));
+        receipt.put("billId",billId); receipt.put("payments",printablePayments(objects(bill.get("payments")),support.outlet(a,outlet))); receipt.put("adjustments",bill.getOrDefault("adjustments",List.of()));
         Map<String,Object> previousReceipt=object(printing.currentBillReceipt(a,outlet,billId).get("payload"));
         for(String key:List.of("cashTendered","change")) if(previousReceipt.containsKey(key)) receipt.put(key,previousReceipt.get(key));
         printing.supersedePendingBillReceipts(a,outlet,billId,"Superseded by corrected bill receipt");
         boolean auto=printing.autoPrint(a,outlet,"receipt_after_settlement");
         for(var printer:printers) printing.enqueue(a,outlet,id(printer),"BILL",billId,null,receipt,auto);
         db.audit(a,outlet,"BILL_CORRECTED_RECEIPT","BILL",billId,reason,Map.of("number",bill.get("number")));
+    }
+
+    private List<Map<String,Object>> printablePayments(List<?> payments, Map<String,Object> outlet) {
+        Object rawLabels = outlet.get("payment_method_labels");
+        @SuppressWarnings("unchecked") Map<String,Object> labels = rawLabels instanceof Map<?,?> ? (Map<String,Object>)rawLabels : Map.of();
+        List<Map<String,Object>> result = new ArrayList<>();
+        for (Object value : payments) {
+            Map<String,Object> row;
+            if (value instanceof OperationsDtos.Payment payment) {
+                row = new LinkedHashMap<>();
+                row.put("method", payment.method()); row.put("amount", payment.amount()); row.put("reference", text(payment.reference()));
+            } else if (value instanceof Map<?,?> map) {
+                row = new LinkedHashMap<>();
+                map.forEach((key,item) -> row.put(String.valueOf(key), item));
+            } else continue;
+            String method = text(row.get("method"));
+            row.put("methodLabel", labels.getOrDefault(method, method.replace('_', ' ')));
+            result.add(row);
+        }
+        return result;
     }
     public Map<String,Object> reprint(Actor a,UUID billId,String reason) {
         a.require("REPRINT_BILL");

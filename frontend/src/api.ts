@@ -1,5 +1,5 @@
 import { pcPrinting, type ClaimedJob, type PrintResult } from './pcPrinting';
-import type { AddItem, Bill, BillChargeMaster, BillGroup, Catalog, CreateOrder, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, Tenant } from './types';
+import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, Tenant } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code = 'NETWORK_ERROR', public requestId?: string,
@@ -74,6 +74,7 @@ export const api = {
   password: (currentPassword: string, newPassword: string) => request<unknown>('/auth/password', 'POST', { currentPassword, newPassword }),
   catalog: (outletId: ID) => request<Catalog>(`/catalog${query({ outletId })}`),
   settings: () => request<Settings>('/settings'),
+  paymentQrTargets: () => request<PaymentQrTargets>('/settings/payment-qr-targets'),
   saveNamedMaster: (kind: 'stewards' | 'nc-departments', body: { outletId?: ID; branchId?: ID; name: string; active: boolean }, id?: ID) =>
     request<Steward>('/settings/' + kind + (id ? '/' + id : ''), id ? 'PUT' : 'POST', body),
   business: (body: { name: string; receiptAddress: string; taxNumber: string; phone: string; receiptFooter: string; roundOffEnabled: boolean }) => request<Tenant>('/settings/business', 'PATCH', body),
@@ -88,6 +89,8 @@ export const api = {
   outletPrices: (body: { outletId: ID; changes: { itemId: ID; expectedPrice?: number; price?: number; expectedAvailable?: boolean; available?: boolean }[] }) =>
     request<{ updated: number }>('/settings/items/prices', 'PUT', body),
   saveSetup: <K extends SetupKind>(kind: K, body: SetupInputs[K], id?: ID) => request<{ id?: ID; ok?: boolean }>(`/settings/${kind}${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', body),
+  addPaymentMethod: (name: string) => request<{ id: ID; code: string; name: string }>('/settings/payment-methods', 'POST', { name }),
+  saveBranchPaymentMethods: (branchId: ID, paymentMethods: string[]) => request<Branch>(`/settings/branches/${branchId}/payment-methods`, 'PUT', { paymentMethods }),
   savePrintPolicy: (branchId: ID, policy: Omit<PrintPolicy, 'branch_id'>) =>
     request<PrintPolicy>(`/settings/branches/${branchId}/print-policy`, 'PUT', {
       kotOnSend: policy.kot_on_send, ncKotOnSend: policy.nc_kot_on_send,

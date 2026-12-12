@@ -31,7 +31,7 @@ function rupeeWords(value) {
   return 'Rupees ' + words(rupees) + (paise ? ' and ' + words(paise) + ' Paise' : '') + ' Only';
 }
 function paymentLabel(payments) {
-  const methods = [...new Set((payments || []).map(p => clean(p.method)).filter(Boolean))];
+  const methods = [...new Set((payments || []).map(p => clean(p.methodLabel || p.method)).filter(Boolean))];
   return methods.length > 1 ? 'Split payment' : (methods[0] || '');
 }
 function renderBill(job, width) {
@@ -122,7 +122,7 @@ function renderBill(job, width) {
   pair('NET AMOUNT', currency + ' ' + fixed(p.total));
   if (payments.length) {
     pair('Paid', currency + ' ' + fixed(p.total));
-    for (const payment of payments) pair(clean(payment.method), currency + ' ' + fixed(payment.amount));
+    for (const payment of payments) pair(clean(payment.methodLabel || payment.method), currency + ' ' + fixed(payment.amount));
   }
   for (const adjustment of Array.isArray(p.adjustments) ? p.adjustments : []) {
     const delta = Number(adjustment.delta || 0);

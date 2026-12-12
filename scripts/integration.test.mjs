@@ -1162,6 +1162,28 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal((await request(customer, '/settings/users', extraUser)).status, 422);
   assert.ok(all.some(row => row.id === other.data.tenant.id));
   const path = '/platform/tenants/' + id;
+  const paymentQrPath = path + '/payment-qr';
+  assert.equal((await request(null, paymentQrPath)).status, 401);
+  const initialQr = await ok(null, paymentQrPath, undefined, 'GET', authorization);
+  assert.deepEqual(initialQr.methods.map(row => row.code).sort(), ['CARD', 'CASH', 'UPI']);
+  assert.deepEqual(initialQr.targets, []);
+  const customMethod = await ok(customer, '/settings/payment-methods', { name: 'Gift Card Test' });
+  const methodsAfterCustom = await ok(null, paymentQrPath, undefined, 'GET', authorization);
+  assert.ok(methodsAfterCustom.methods.some(row => row.code === customMethod.code && row.name === 'Gift Card Test'));
+  const invalidQr = await request(null, paymentQrPath, { methods: [{ methodCode: 'UPI', target: 'not-a-vpa' }] }, 'PUT', authorization);
+  assert.equal(invalidQr.status, 422);
+  await ok(null, paymentQrPath, { methods: [
+    { methodCode: 'UPI', target: 'restaurant@bank' },
+    { methodCode: 'CASH', target: 'https://pay.example/cash?amount={amount}&bill={billNumber}' },
+    { methodCode: 'CARD', target: 'https://pay.example/card?amount={amount}&bill={billNumber}' },
+    { methodCode: customMethod.code, target: 'https://pay.example/gift?amount={amount}&bill={billNumber}' },
+  ] }, 'PUT', authorization);
+  const ownerQr = await ok(customer, '/settings/payment-qr-targets');
+  assert.equal(ownerQr.targets.UPI, 'restaurant@bank');
+  assert.ok(ownerQr.targets.CASH.includes('amount={amount}'));
+  assert.ok(ownerQr.targets[customMethod.code].includes('gift'));
+  const otherOwnerQr = await ok(other, '/settings/payment-qr-targets');
+  assert.deepEqual(otherOwnerQr.targets, {});
   assert.equal((await request(null, path, { plan: 'Starter', status: 'TRIAL', reason: 'Invalid trial' }, 'PUT', authorization)).status, 422);
   await ok(null, path, { plan: 'Starter', status: 'SUSPENDED', reason: 'Test suspension' }, 'PUT', authorization);
   assert.equal((await request(customer, '/auth/me')).status, 403);

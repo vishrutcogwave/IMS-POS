@@ -18,7 +18,7 @@ export function DashboardPage() {
   <div><dt>Discounts</dt><dd>{format(data.discount)}</dd></div>
   <div><dt>Tax</dt><dd>{format(data.tax)}</dd></div>
   <div><dt>Net sales</dt><dd>{format(data.sales)}</dd></div>
-</dl>}{data.daily.length ? <div className="sales-chart-scroll" tabIndex={0} aria-label="Daily sales chart"><div className="bar-chart" style={{ minWidth: data.daily.length * 72 }}>{data.daily.map(day => <div className="chart-column" key={day.date} title={`${day.date}: ${format(day.total)}`}><span className="chart-value">{format(day.total)}</span><div className="chart-track"><div className="chart-bar" style={{ height: `${Math.max(2, number(day.total) / maxSales * 100)}%` }} /></div><span>{day.date.slice(5)}</span></div>)}</div></div> : <Empty title="A new service awaits" text="Your daily sales will appear here when your first bill is settled." />}</section><section className="card"><div className="section-heading"><div><h2>How guests paid</h2><p>Confirmed payment allocations</p></div><CreditCard size={20} className="muted" /></div><PaymentModeChart payments={data.payments} /><div className="insight-note"><Clock3 size={16} /><span>Only recorded confirmations are included. Card and UPI payments are confirmed externally.</span></div></section><section className="card"><div className="section-heading"><div><h2>Guest favourites</h2><p>Most ordered, by settled sales</p></div><span className="eyebrow">ON THE MENU</span></div>{data.topItems.length ? <div className="rank-list">{data.topItems.map((item, i) => <div key={`${item.name}-${i}`}><span className="rank">{String(i + 1).padStart(2, '0')}</span><span><strong>{item.name}</strong><small>{item.quantity} served</small></span><b>{format(item.total)}</b></div>)}</div> : <Empty title="Your favourites are still cooking" text="Menu insights appear after orders are paid." />}</section><section className="card"><div className="section-heading"><div><h2>Category & branch mix</h2><p>Sales across the selected hotel branches</p></div></div>{data.topCategories.length ? <div className="mix-list">{data.topCategories.map((c, i) => <div key={`${c.name}-${i}`}><div><span>{c.name}</span><strong>{format(c.total)}</strong></div><div className="meter"><span style={{ width: `${Math.min(100, number(c.total) / Math.max(1, number(data.sales)) * 100)}%` }} /></div></div>)}</div> : <p className="muted">No category sales in this period.</p>}<div className="section-divider" />{data.branches.length ? data.branches.map((b, i) => <div className="total-row" key={`${b.name}-${i}`}><span>{b.name}</span><strong>{format(b.total)}</strong></div>) : <p className="muted">No branch sales in this period.</p>}{can('REPORT') && <button className="text-button" onClick={() => navigate({ page: 'reports' })}>Explore detailed reports <ArrowRight size={16} /></button>}</section></div></>}</div>;
+</dl>}{data.daily.length ? <div className="sales-chart-scroll" tabIndex={0} aria-label="Daily sales chart"><div className="bar-chart" style={{ minWidth: data.daily.length * 72 }}>{data.daily.map(day => <div className="chart-column" key={day.date} title={`${day.date}: ${format(day.total)}`}><span className="chart-value">{format(day.total)}</span><div className="chart-track"><div className="chart-bar" style={{ height: `${Math.max(2, number(day.total) / maxSales * 100)}%` }} /></div><span>{day.date.slice(5)}</span></div>)}</div></div> : <Empty title="A new service awaits" text="Your daily sales will appear here when your first bill is settled." />}</section><section className="card"><div className="section-heading"><div><h2>How guests paid</h2><p>Confirmed payment allocations</p></div><CreditCard size={20} className="muted" /></div><PaymentModeChart payments={data.payments} methodLabels={outlet?.payment_method_labels} /><div className="insight-note"><Clock3 size={16} /><span>Only recorded confirmations are included. Card and UPI payments are confirmed externally.</span></div></section><section className="card"><div className="section-heading"><div><h2>Guest favourites</h2><p>Most ordered, by settled sales</p></div><span className="eyebrow">ON THE MENU</span></div>{data.topItems.length ? <div className="rank-list">{data.topItems.map((item, i) => <div key={`${item.name}-${i}`}><span className="rank">{String(i + 1).padStart(2, '0')}</span><span><strong>{item.name}</strong><small>{item.quantity} served</small></span><b>{format(item.total)}</b></div>)}</div> : <Empty title="Your favourites are still cooking" text="Menu insights appear after orders are paid." />}</section><section className="card"><div className="section-heading"><div><h2>Category & branch mix</h2><p>Sales across the selected hotel branches</p></div></div>{data.topCategories.length ? <div className="mix-list">{data.topCategories.map((c, i) => <div key={`${c.name}-${i}`}><div><span>{c.name}</span><strong>{format(c.total)}</strong></div><div className="meter"><span style={{ width: `${Math.min(100, number(c.total) / Math.max(1, number(data.sales)) * 100)}%` }} /></div></div>)}</div> : <p className="muted">No category sales in this period.</p>}<div className="section-divider" />{data.branches.length ? data.branches.map((b, i) => <div className="total-row" key={`${b.name}-${i}`}><span>{b.name}</span><strong>{format(b.total)}</strong></div>) : <p className="muted">No branch sales in this period.</p>}{can('REPORT') && <button className="text-button" onClick={() => navigate({ page: 'reports' })}>Explore detailed reports <ArrowRight size={16} /></button>}</section></div></>}</div>;
 }
 
 export function TablesPage() {
@@ -94,7 +94,7 @@ const reportLabel = (type: ReportType) =>
     type === 'nc-kots' ? 'NC KOTs by department' : type === 'kot-cancellations' ? 'KOT voids and cancellations' :
       type === 'payment-details' ? 'Payment Details' : label(type);
 
-function PaymentModeChart({ payments }: { payments: PaymentModeTotal[] }) {
+function PaymentModeChart({ payments, methodLabels }: { payments: PaymentModeTotal[]; methodLabels?: Record<string,string> }) {
   const format = useMoney();
   const total = payments.reduce((sum, row) => sum + Math.round(number(row.total) * 100), 0);
   const rows = [...new Set([...Object.keys(paymentNames), ...payments.map(row => row.method)])].map(method => {
@@ -111,15 +111,15 @@ function PaymentModeChart({ payments }: { payments: PaymentModeTotal[] }) {
     </div>}
     {payments.length > 0 ? <ul className="payment-mode-legend">{rows.map((row, index) => <li key={row.method}>
       <span className="payment-mode-swatch" style={{ background: shades[index % shades.length] }} aria-hidden="true" />
-      <span><strong>{paymentNames[row.method] ?? label(row.method)}</strong><small>{row.count} {row.count === 1 ? 'payment' : 'payments'}</small></span>
+      <span><strong>{paymentNames[row.method] ?? methodLabels?.[row.method] ?? label(row.method)}</strong><small>{row.count} {row.count === 1 ? 'payment' : 'payments'}</small></span>
       <span className="payment-mode-value"><strong>{format(row.amount)}</strong><small>{row.share ? row.share.toFixed(1) : '0'}%</small></span>
     </li>)}</ul> : <p className="muted">No payments in this date range.</p>}
   </div>;
 }
 
 function ReportValue({ field, value, timezone }: { field: string; value: unknown; timezone?: string }) {
-  const format = useMoney();
-  return <>{reportValue(field, value, timezone, format)}</>;
+  const format = useMoney(); const { outlet } = useWorkspace();
+  return <>{reportValue(field, value, timezone, format, outlet?.payment_method_labels)}</>;
 }
 
 function groupedReportItems(values: unknown[]): unknown[] {
@@ -150,7 +150,7 @@ function groupedReportItems(values: unknown[]): unknown[] {
   }
   return rows;
 }
-function reportValue(field: string, value: unknown, timezone: string | undefined, format: ReturnType<typeof useMoney>): ReactNode {
+function reportValue(field: string, value: unknown, timezone: string | undefined, format: ReturnType<typeof useMoney>, methodLabels?: Record<string,string>): ReactNode {
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'string' && ['items', 'modifiers', 'details'].includes(field) && /^[{\[]/.test(value.trimStart())) {
     try { value = JSON.parse(value); } catch { return String(value); }
@@ -158,7 +158,7 @@ function reportValue(field: string, value: unknown, timezone: string | undefined
   if (Array.isArray(value)) {
     if (!value.length) return '—';
     const entries = field === 'items' ? groupedReportItems(value) : value;
-    return <ul className="report-cell-list">{entries.map((part, index) => <li key={index}>{reportValue(field, part, timezone, format)}</li>)}</ul>;
+    return <ul className="report-cell-list">{entries.map((part, index) => <li key={index}>{reportValue(field, part, timezone, format, methodLabels)}</li>)}</ul>;
   }
   if (value && typeof value === 'object') {
     const entry = value as Record<string, unknown>;
@@ -166,19 +166,19 @@ function reportValue(field: string, value: unknown, timezone: string | undefined
       return <div className="report-item-detail">
         <strong>{typeof entry.quantity === 'number' ? entry.quantity + ' × ' : ''}{entry.name}</strong>
         {typeof entry.variant === 'string' && entry.variant && <small>{entry.variant}</small>}
-        {Array.isArray(entry.modifiers) && entry.modifiers.length > 0 && reportValue('modifiers', entry.modifiers, timezone, format)}
+        {Array.isArray(entry.modifiers) && entry.modifiers.length > 0 && reportValue('modifiers', entry.modifiers, timezone, format, methodLabels)}
         {typeof entry.notes === 'string' && entry.notes && <small>{entry.notes}</small>}
       </div>;
     }
     const fields = Object.entries(entry).filter(([key, detail]) => !hiddenReportField(key) && detail !== null && detail !== undefined && detail !== '');
     return fields.length ? <dl className="report-cell-details">{fields.map(([key, detail]) => <div key={key}>
-      <dt>{label(key.replace(/([a-z])([A-Z])/g, '$1 $2'))}</dt><dd>{reportValue(key, detail, timezone, format)}</dd>
+      <dt>{label(key.replace(/([a-z])([A-Z])/g, '$1 $2'))}</dt><dd>{reportValue(key, detail, timezone, format, methodLabels)}</dd>
     </div>)}</dl> : '—';
   }
   if (moneyColumns.has(field) && (typeof value === 'number' || typeof value === 'string') && Number.isFinite(Number(value))) return format(value);
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (typeof value === 'string') {
-    if (field === 'method') return paymentNames[value] ?? label(value);
+    if (field === 'method') return paymentNames[value] ?? methodLabels?.[value] ?? label(value);
     if (field === 'status') return <Badge status={value} />;
     if (field === 'action' || field === 'entity_type' || field === 'service_mode') return label(value);
     if (field.endsWith('_at') && !Number.isNaN(Date.parse(value)))
@@ -244,7 +244,7 @@ export function ReportsPage() {
             {displayRows.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{columns.map(column => <th key={column}>{type === 'chance-sheet' && chanceMethods.includes(column) ? label(column) : label(column)}</th>)}</tr></thead><tbody>{displayRows.map((row, index) => <tr key={index}>{columns.map(column => <td className={moneyColumns.has(column) ? 'align-right' : undefined} key={column}><ReportValue field={column} value={row[column]} timezone={outlet?.timezone} /></td>)}</tr>)}</tbody></table></div> : <Empty title="Nothing in this period" text="Choose a different date range, or return after restaurant activity has been recorded." />}
             <div className="pagination"><span>Page {data.page + 1} of {Math.max(1, Math.ceil(data.totalElements / data.size))} · {data.size} per page</span><div><Button className="subtle" disabled={page === 0} onClick={() => setPage(value => value - 1)}><ChevronLeft size={16} />Previous</Button><Button className="subtle" disabled={(page + 1) * data.size >= data.totalElements} onClick={() => setPage(value => value + 1)}>Next<ChevronRight size={16} /></Button></div></div>
           </div>
-          {type === 'chance-sheet' && <div className="chance-summary-grid"><section className="card"><div className="section-heading"><h3>Remarks Summary</h3></div>{data.paymentSummary?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Particular</th><th className="align-right">Amount</th></tr></thead><tbody>{data.paymentSummary.map((row,index) => <tr key={index}><td>{label(String(row.method ?? ''))}</td><td className="align-right"><ReportValue field="total" value={row.total} /></td></tr>)}</tbody></table></div> : <p className="muted">No payments or pending bills in this period.</p>}</section>
+          {type === 'chance-sheet' && <div className="chance-summary-grid"><section className="card"><div className="section-heading"><h3>Remarks Summary</h3></div>{data.paymentSummary?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Particular</th><th className="align-right">Amount</th></tr></thead><tbody>{data.paymentSummary.map((row,index) => <tr key={index}><td>{outlet?.payment_method_labels?.[String(row.method ?? '')] || label(String(row.method ?? ''))}</td><td className="align-right"><ReportValue field="total" value={row.total} /></td></tr>)}</tbody></table></div> : <p className="muted">No payments or pending bills in this period.</p>}</section>
             <section className="card"><div className="section-heading"><h3>Outlet Wise Summary</h3></div>{data.outletSummary?.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{outletSummaryColumns.map(column => <th key={column}>{label(column)}</th>)}</tr></thead><tbody>{data.outletSummary.map((row,index) => <tr key={index}>{outletSummaryColumns.map(column => <td className={moneyColumns.has(column) || column === 'bill_count' ? 'align-right' : undefined} key={column}><ReportValue field={column} value={row[column]} /></td>)}</tr>)}</tbody></table></div> : <p className="muted">No outlets in this report scope.</p>}</section></div>}
           <p className="small-text muted">PDF and Excel downloads include the full result set, all summary rows, and the selected date and outlet filters. Exports are limited to 10,000 rows.</p>
         </>}</section></div></div>;

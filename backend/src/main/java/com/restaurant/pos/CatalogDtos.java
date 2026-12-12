@@ -17,9 +17,11 @@ public final class CatalogDtos {
         }
     }
     public record Branch(@NotBlank @Size(max=120) String name, @NotNull @Size(max=2000) String address) {}
+    public record PaymentMethod(@NotBlank @Size(max=60) String name) {}
+    public record BranchPaymentMethods(@NotNull @Size(min=1,max=30) List<@NotBlank @Size(max=30) String> paymentMethods) {}
     public record Outlet(@NotNull UUID branchId, @NotBlank @Size(max=120) String name,
             @NotNull @Size(min=1,max=4) List<@NotNull @Pattern(regexp="DINE_IN|TAKEAWAY|DELIVERY|ROOM_SERVICE") String> serviceModes,
-            @NotNull @Size(min=1,max=3) List<@NotNull @Pattern(regexp="CASH|CARD|UPI") String> paymentMethods,
+            @Size(max=30) List<@NotNull @Size(max=30) String> paymentMethods,
             @NotBlank @Pattern(regexp="[A-Z]{3}") String currency,
             @NotBlank @Size(max=80) String timezone) {}
     public record CreateUser(@NotBlank @Size(max=120) String name,

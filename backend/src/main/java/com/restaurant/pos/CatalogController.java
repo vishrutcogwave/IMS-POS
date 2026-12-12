@@ -14,6 +14,12 @@ public class CatalogController {
     public Map<String, Object> catalog(@RequestParam UUID outletId) { return catalog.catalog(Actor.current(), outletId); }
     @GetMapping("/settings")
     public Map<String, Object> settings() { return catalog.settings(Actor.current()); }
+    @GetMapping("/settings/payment-qr-targets")
+    public Map<String,Object> paymentQrTargets() { return catalog.paymentQrTargets(Actor.current()); }
+    @PostMapping("/settings/payment-methods")
+    public Map<String, Object> createPaymentMethod(@Valid @RequestBody CatalogDtos.PaymentMethod input) { return catalog.createPaymentMethod(Actor.current(), input); }
+    @PutMapping("/settings/branches/{id}/payment-methods")
+    public Map<String, Object> branchPaymentMethods(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.BranchPaymentMethods input) { return catalog.branchPaymentMethods(Actor.current(), id, input); }
     @DeleteMapping("/settings/masters/{kind}/{id}")
     public Map<String, Object> deleteMaster(@PathVariable String kind, @PathVariable UUID id,
             @RequestParam(required=false) UUID outletId, @RequestParam(required=false) UUID branchId) {

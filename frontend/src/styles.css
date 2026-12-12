@@ -155,3 +155,12 @@
   .entity-list>div>.heading-actions{flex:1 1 100%;min-width:0;max-width:100%;margin-left:52px;flex-wrap:wrap}
   .entity-list>div>.heading-actions>.button{max-width:100%;white-space:normal}
 }
+.payment-allocation{margin:12px 0;border:1px solid var(--line,#e7c8a8);border-radius:10px;padding:10px 12px;background:rgba(255,255,255,.42)}
+.payment-allocation .payment-row{margin:0;border:0;background:transparent;padding:0}
+.payment-qr-preview{display:flex;align-items:center;gap:12px;margin:8px 0 0 4px;padding-top:9px;border-top:1px solid rgba(140,91,55,.16);font-size:12px;color:#6a5140}
+.payment-qr-preview img{width:96px;height:96px;padding:6px;background:#fff;border:1px solid #e7c8a8;border-radius:8px;image-rendering:pixelated}
+.platform-payment-qr-list{display:grid;gap:12px;margin:18px 0}
+.platform-payment-qr-row{border:1px solid var(--line,#e7c8a8);border-radius:10px;padding:14px}
+.platform-payment-qr-row h3{margin:0 0 12px;font-size:15px}
+.platform-payment-qr-row .field{margin-bottom:0}
+@media(max-width:600px){.payment-qr-preview{font-size:11px;align-items:flex-start}.payment-qr-preview img{width:82px;height:82px}.platform-payment-qr-row{padding:11px}}

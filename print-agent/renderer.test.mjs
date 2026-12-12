@@ -45,6 +45,11 @@ test('bill prints signed round-off separately from the final total', () => {
   assert.match(negative, /Round off.*- Rs 0\.01/);
   assert.match(positive, /NET AMOUNT.*Rs 105\.00/);
 });
+test('receipt displays a friendly method label while keeping the payment code separate', () => {
+  const text = render({ ...job, document_type: 'BILL', payload: { ...job.payload, subtotal: 100, discount: 0, tax: 5, total: 105, payments: [{ method: 'CASH', methodLabel: 'Cash', amount: 105 }] } }).toString('ascii');
+  assert.match(text, /Cash\.+Rs 105\.00/);
+  assert.doesNotMatch(text, /CASH\.+Rs 105\.00/);
+});
 test('pre-settlement bill is marked due and does not show payment details', () => {
   const text = render({ ...job, document_type: 'BILL_PREVIEW', paper_width: 80, payload: { ...job.payload, title: 'BILL PREVIEW', reference: 'B-00002', subtotal: 220, discount: 0, tax: 11, total: 231, payments: [] } }).toString('ascii');
   assert.match(text, /BILL - PAYMENT DUE/);

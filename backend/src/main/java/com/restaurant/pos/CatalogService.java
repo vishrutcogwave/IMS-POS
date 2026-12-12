@@ -39,7 +39,12 @@ public class CatalogService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ncDepartments", db.list("select id,outlet_id,name,active from nc_departments where tenant_id=? and outlet_id=? order by name,id", actor.tenantId(), outletId));
         result.put("stewards", db.list("select s.id,s.branch_id,s.name,s.active from stewards s join outlets o on o.tenant_id=s.tenant_id and o.branch_id=s.branch_id where s.tenant_id=? and o.id=? order by s.name,s.id", actor.tenantId(), outletId));
-        result.put("outlet", db.one("select o.*,b.name as branch_name from outlets o join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id where o.tenant_id=? and o.id=?", actor.tenantId(), outletId));
+        Map<String,Object> catalogOutlet = db.one("select o.*,b.name as branch_name,b.payment_methods as branch_payment_methods from outlets o join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id where o.tenant_id=? and o.id=?", actor.tenantId(), outletId);
+        catalogOutlet.put("payment_methods", catalogOutlet.remove("branch_payment_methods"));
+        Map<String,String> methodLabels = new LinkedHashMap<>();
+        for (Map<String,Object> method : paymentMethods(actor)) methodLabels.put((String)method.get("code"), (String)method.get("name"));
+        catalogOutlet.put("payment_method_labels", methodLabels);
+        result.put("outlet", catalogOutlet);
         result.put("groups", db.list("select id,outlet_id,name from menu_groups where tenant_id=? and outlet_id=? order by name,id", actor.tenantId(), outletId));
         result.put("categories", db.list("select * from categories where tenant_id=? and outlet_id=? order by sort_order,name", actor.tenantId(), outletId));
         result.put("items", db.list("select * from menu_items where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
@@ -87,6 +92,7 @@ public class CatalogService {
             result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,round_off_enabled from tenants where id=?", actor.tenantId()));
             result.put("branches", db.list("select b.* from branches b where b.tenant_id=? and (?='OWNER' or exists (select 1 from outlets o join user_outlets u on u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=? where o.tenant_id=b.tenant_id and o.branch_id=b.id)) order by b.name", actor.tenantId(), actor.role(), actor.userId()));
             result.put("outlets", outlets);
+            result.put("paymentMethods", paymentMethods(actor));
             result.put("branchPrintPolicies", db.list("""
                     select p.branch_id,p.kot_on_send,p.nc_kot_on_send,p.bill_before_payment,p.receipt_after_settlement
                     from branch_print_policies p
@@ -132,6 +138,18 @@ public class CatalogService {
                 result.put("dayEndEmailDeliveries", List.of());
             }
             return result;
+        });
+    }
+
+    public Map<String,Object> paymentQrTargets(Actor actor) {
+        actor.require("BILL");
+        return db.tx(actor, () -> {
+            Map<String,String> targets = new LinkedHashMap<>();
+            for (Map<String,Object> row : db.list(
+                    "select method_code,target from tenant_payment_qr_targets where tenant_id=?", actor.tenantId())) {
+                targets.put((String) row.get("method_code"), (String) row.get("target"));
+            }
+            return Map.of("targets", targets);
         });
     }
 
@@ -332,7 +350,7 @@ public class CatalogService {
 
     public Map<String, Object> outlet(Actor actor, UUID id, CatalogDtos.Outlet input) {
         actor.require("SETTINGS");
-        unique(input.serviceModes(), "service modes"); unique(input.paymentMethods(), "payment methods");
+        unique(input.serviceModes(), "service modes");
         ZoneId.of(input.timezone()); Currency.getInstance(input.currency());
         if (!"INR".equals(input.currency())) throw new ApiException(422, "This restaurant edition currently supports INR only.");
         if (id == null) owner(actor);
@@ -354,22 +372,64 @@ public class CatalogService {
                 List<Map<String, Object>> active = db.list("select service_mode from orders where tenant_id=? and outlet_id=? and status in ('DRAFT','OPEN','BILL_PENDING')", actor.tenantId(), id);
                 for (Map<String, Object> order : active) if (!input.serviceModes().contains(order.get("service_mode"))) throw new ApiException(409, "A service mode cannot be removed while it has active orders.");
                 if (!active.isEmpty() && (!input.currency().equals(previous.get("currency"))
-                        || !input.timezone().equals(previous.get("timezone"))
-                        || !input.paymentMethods().equals(previous.get("payment_methods")))) {
-                    throw new ApiException(409, "Finish active orders before changing currency, timezone or payment methods.");
+                        || !input.timezone().equals(previous.get("timezone")))) {
+                    throw new ApiException(409, "Finish active orders before changing currency or timezone.");
                 }
             }
             db.one("select id from branches where tenant_id=? and id=?", actor.tenantId(), input.branchId());
             if (id == null) {
-                db.update("insert into outlets(id,tenant_id,branch_id,name,service_modes,payment_methods,currency,timezone) values (?,?,?,?,?::text[],?::text[],?,?)",
-                        saved, actor.tenantId(), input.branchId(), input.name().strip(), textArray(input.serviceModes()), textArray(input.paymentMethods()), input.currency(), input.timezone());
+                db.update("insert into outlets(id,tenant_id,branch_id,name,service_modes,currency,timezone) values (?,?,?,?,?::text[],?,?)",
+                        saved, actor.tenantId(), input.branchId(), input.name().strip(), textArray(input.serviceModes()), input.currency(), input.timezone());
             } else {
-                db.update("update outlets set branch_id=?,name=?,service_modes=?::text[],payment_methods=?::text[],currency=?,timezone=? where tenant_id=? and id=?",
-                        input.branchId(), input.name().strip(), textArray(input.serviceModes()), textArray(input.paymentMethods()), input.currency(), input.timezone(), actor.tenantId(), id);
+                db.update("update outlets set branch_id=?,name=?,service_modes=?::text[],currency=?,timezone=? where tenant_id=? and id=?",
+                        input.branchId(), input.name().strip(), textArray(input.serviceModes()), input.currency(), input.timezone(), actor.tenantId(), id);
             }
             db.audit(actor, saved, id == null ? "OUTLET_CREATE" : "OUTLET_UPDATE", "OUTLET", saved, "", Map.of());
             return db.one("select * from outlets where tenant_id=? and id=?", actor.tenantId(), saved);
         });
+    }
+
+    public Map<String,Object> createPaymentMethod(Actor actor, CatalogDtos.PaymentMethod input) {
+        actor.require("SETTINGS"); owner(actor);
+        String name = input.name().strip().replaceAll("\\s+", " ");
+        String code = name.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]+", "_").replaceAll("^_+|_+$", "");
+        if (code.length() < 2 || code.length() > 30 || !code.matches("[A-Z][A-Z0-9_]*")) throw new ApiException(422, "Use a payment name that forms a 2–30 character code, such as Google Pay or NEFT.");
+        if (Set.of("CASH", "CARD", "UPI").contains(code)) throw new ApiException(409, "Cash, Card and UPI are already available as built-in methods.");
+        return db.tx(actor, () -> {
+            if (!db.list("select id from payment_method_masters where tenant_id=? and (code=? or lower(name)=lower(?))", actor.tenantId(), code, name).isEmpty()) throw new ApiException(409, "That payment method already exists.");
+            UUID id = UUID.randomUUID();
+            int inserted = db.update("insert into payment_method_masters(id,tenant_id,code,name) values(?,?,?,?) on conflict do nothing", id, actor.tenantId(), code, name);
+            if (inserted == 0) throw new ApiException(409, "That payment method already exists.");
+            db.audit(actor, null, "PAYMENT_METHOD_CREATE", "PAYMENT_METHOD", id, "", Map.of("code", code, "name", name));
+            return Map.of("id", id, "code", code, "name", name);
+        });
+    }
+
+    public Map<String,Object> branchPaymentMethods(Actor actor, UUID branchId, CatalogDtos.BranchPaymentMethods input) {
+        actor.require("SETTINGS"); owner(actor);
+        unique(input.paymentMethods(), "payment methods");
+        return db.tx(actor, () -> {
+            db.one("select id from branches where tenant_id=? and id=? for update", actor.tenantId(), branchId);
+            for (Map<String,Object> outlet : db.list("select id from outlets where tenant_id=? and branch_id=? order by id", actor.tenantId(), branchId)) {
+                db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))", actor.tenantId()+":operations:"+outlet.get("id"));
+            }
+            if (!db.list("select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=? and x.branch_id=? and o.status in ('DRAFT','OPEN','BILL_PENDING') limit 1", actor.tenantId(), branchId).isEmpty()) throw new ApiException(409, "Finish active orders in this branch before changing its accepted payment methods.");
+            Set<String> allowed = new HashSet<>(Set.of("CASH", "CARD", "UPI"));
+            for (Map<String,Object> row : paymentMethods(actor)) allowed.add((String) row.get("code"));
+            if (!allowed.containsAll(input.paymentMethods())) throw new ApiException(422, "Choose only built-in or configured payment methods.");
+            db.update("update branches set payment_methods=?::text[] where tenant_id=? and id=?", textArray(input.paymentMethods()), actor.tenantId(), branchId);
+            db.audit(actor, null, "BRANCH_PAYMENT_METHODS_UPDATE", "BRANCH", branchId, "", Map.of("paymentMethods", input.paymentMethods()));
+            return db.one("select id,name,address,payment_methods from branches where tenant_id=? and id=?", actor.tenantId(), branchId);
+        });
+    }
+
+    private List<Map<String,Object>> paymentMethods(Actor actor) {
+        List<Map<String,Object>> methods = new ArrayList<>();
+        methods.add(Map.of("code", "CASH", "name", "Cash", "built_in", true));
+        methods.add(Map.of("code", "CARD", "name", "Card", "built_in", true));
+        methods.add(Map.of("code", "UPI", "name", "UPI", "built_in", true));
+        methods.addAll(db.list("select code,name,false as built_in from payment_method_masters where tenant_id=? order by name,code", actor.tenantId()));
+        return methods;
     }
 
     public Map<String, Object> createUser(Actor actor, CatalogDtos.CreateUser input) {

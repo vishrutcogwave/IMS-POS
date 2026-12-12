@@ -289,7 +289,7 @@ internal sealed class BackgroundPrintWorker
             var paymentRows=Get(payload,"payments");
             if (paymentRows.ValueKind==JsonValueKind.Array)
             {
-                var methods=paymentRows.EnumerateArray().Select(payment => Text(payment,"method"))
+                var methods=paymentRows.EnumerateArray().Select(payment => Text(payment,"methodLabel") is { Length: > 0 } label ? label : Text(payment,"method"))
                     .Where(method => method.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 Labeled("Type",nc ? "NC Bill" : preview ? "Unpaid Bill" : (methods.Length>1 ? "Split Payment Bill" : (methods.FirstOrDefault() ?? "Unpaid")+" Bill"));
             }
@@ -371,7 +371,7 @@ internal sealed class BackgroundPrintWorker
             if (paymentRows.ValueKind==JsonValueKind.Array && paymentRows.GetArrayLength()>0)
             {
                 Pair("Paid",currency+" "+FormatAmount(Text(payload,"total")));
-                foreach (var payment in paymentRows.EnumerateArray()) Pair(Text(payment,"method"),currency+" "+FormatAmount(Text(payment,"amount")));
+                foreach (var payment in paymentRows.EnumerateArray()) Pair(Text(payment,"methodLabel") is { Length: > 0 } label ? label : Text(payment,"method"),currency+" "+FormatAmount(Text(payment,"amount")));
             }
             var adjustmentRows=Get(payload,"adjustments");
             if (adjustmentRows.ValueKind==JsonValueKind.Array)

@@ -24,7 +24,13 @@ public class OperationsSupport {
     static void open(Map<String,Object> order) { if(!Set.of("DRAFT","OPEN").contains(text(order.get("status")))) throw new ApiException(409,"Only a draft or open order can be edited"); }
     public Map<String,Object> outlet(Actor a,UUID outlet) {
         db.outlet(a,outlet);
-        return db.one("select * from outlets where tenant_id=? and id=?",a.tenantId(),outlet);
+        Map<String,Object> row = db.one("select o.*,b.payment_methods as branch_payment_methods from outlets o join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id where o.tenant_id=? and o.id=?",a.tenantId(),outlet);
+        row.put("payment_methods", row.remove("branch_payment_methods"));
+        Map<String,String> methodLabels = new LinkedHashMap<>();
+        methodLabels.put("CASH", "Cash"); methodLabels.put("CARD", "Card"); methodLabels.put("UPI", "UPI");
+        for (Map<String,Object> method : db.list("select code,name from payment_method_masters where tenant_id=?", a.tenantId())) methodLabels.put((String)method.get("code"), (String)method.get("name"));
+        row.put("payment_method_labels", methodLabels);
+        return row;
     }
     // A single outlet advisory lock precedes order/table/bill/KOT row locks. This also
     // serializes table creation and transfer, including an initially empty target table.
