@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText, CreditCard } from 'lucide-react';
+import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText, CreditCard, Images } from 'lucide-react';
 import { api } from './api';
 import { MasterDelete } from './MasterDelete';
 import { StructureDelete } from './StructureDelete';
@@ -10,18 +10,39 @@ import { Badge, Button, CheckField, Empty, Field, label, LoadError, Loading, Mod
 import { ItemWorkbookActions, MenuMasterPage } from './MenuMasters';
 import { DayEndEmailSettingsPage } from './DayEndEmailSettings';
 import { PrintPoliciesPage } from './PrintPolicies';
-import { BillChargeMasters } from './BillChargeMasters';
 
-type SettingsTab = 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies' | 'payment-methods';
+function MenuImageControl({ type,id,outletId,imageId,name,onSaved }: { type:'ITEM'|'CATEGORY'; id:string; outletId:string; imageId?:string|null; name:string; onSaved:()=>Promise<void> }) {
+  const [busy,setBusy]=useState(false); const [message,setMessage]=useState('');
+  const choose=async(file?:File)=>{
+    if(!file)return;
+    if(file.size>=10*1024*1024){setMessage('Choose an image smaller than 10 MB.');return;}
+    if(!['image/jpeg','image/png'].includes(file.type)){setMessage('Choose a PNG or JPEG image.');return;}
+    setBusy(true);setMessage('');
+    try{await api.uploadMenuImage(type,id,outletId,file);await onSaved();setMessage('Image saved.');}
+    catch(error){setMessage(error instanceof Error?error.message:'Image upload failed.');}
+    finally{setBusy(false);}
+  };
+  const remove=async()=>{setBusy(true);setMessage('');try{await api.deleteMenuImage(type,id,outletId);await onSaved();setMessage('Image removed.');}catch(error){setMessage(error instanceof Error?error.message:'Image could not be removed.');}finally{setBusy(false);}};
+  return <div className="menu-image-control">{imageId&&<img src={api.menuImageUrl(type,id,outletId)} alt={`${name} image`} loading="lazy" />}
+    <label className="menu-image-upload">{busy?'Saving…':imageId?'Change image':'Add image'}<input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={event=>{void choose(event.currentTarget.files?.[0]);event.currentTarget.value='';}} /></label>
+    {imageId&&<button type="button" className="text-button danger-text" disabled={busy} onClick={()=>void remove()}><Trash2 size={14}/>Remove</button>}
+    <small>{message||'PNG or JPEG · under 10 MB'}</small>
+  </div>;
+}
+import { BillChargeMasters } from './BillChargeMasters';
+import { CustomerPageMaster } from './CustomerPageMaster';
+
+type SettingsTab = 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'customer-page' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies' | 'payment-methods';
 const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'outlets', title: 'Branches & outlets', Icon: Building2 },
   { id: 'tables', title: 'Tables', Icon: MapPin },
+  { id: 'customer-page', title: 'Customer page', Icon: Images },
   { id: 'groups', title: 'Groups', Icon: LayoutGrid },
   { id: 'categories', title: 'Categories', Icon: ChefHat },
   { id: 'items', title: 'Items', Icon: UtensilsCrossed },
   { id: 'units', title: 'Units', Icon: Settings2 },
   { id: 'taxes', title: 'Taxes', Icon: FilePenLine },
-  { id: 'bill-charges', title: 'Extra charges', Icon: ReceiptText },
+  { id: 'bill-charges', title: 'Service charges', Icon: ReceiptText },
   { id: 'payment-methods', title: 'Payment methods', Icon: CreditCard },
   { id: 'stewards', title: 'Stewards', Icon: Users },
   { id: 'nc-departments', title: 'NC Departments', Icon: Building2 },
@@ -30,7 +51,7 @@ const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'team', title: 'Branch logins & permissions', Icon: Users },
   { id: 'business', title: 'Business', Icon: Store },
 ];
-const outletTabs: SettingsTab[] = ['tables', 'groups', 'categories', 'items', 'units', 'taxes', 'bill-charges', 'nc-departments'];
+const outletTabs: SettingsTab[] = ['tables', 'customer-page', 'groups', 'categories', 'items', 'units', 'taxes', 'bill-charges', 'nc-departments'];
 const roleDescriptions: Record<Role, string> = {
   OWNER: 'All permissions, all outlets, including owner account management.',
   MANAGER: 'Can run the selected outlets, including permitted settings and reports. Only the property owner manages branch logins.',
@@ -76,6 +97,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     {tab === 'payment-methods' && session.user.role === 'OWNER' && <PaymentMethodsPage branches={data.branches} methods={data.paymentMethods || []} onSaved={saved} />}
     {tab === 'day-end-email' && <DayEndEmailSettingsPage key={tab} branches={data.branches} outlets={data.outlets} activeBranchId={selectedOutlet?.branch_id || 'ALL'} settings={data.dayEndEmailSettings || []} deliveries={data.dayEndEmailDeliveries || []} emailConfigured={data.emailConfigured === true} onSaved={saved} />}
     {tab === 'print-policies' && <PrintPoliciesPage key={selectedOutlet?.branch_id || data.branches[0]?.id} branches={data.branches} outlets={data.outlets} initialBranchId={selectedOutlet?.branch_id} policies={data.branchPrintPolicies || []} onSaved={saved} />}
+    {tab === 'customer-page' && selectedOutlet && <CustomerPageMaster key={outletId} outletId={outletId} outletName={selectedOutlet.name} />}
     {tab === 'outlets' && <div className="settings-two-columns"><section className="card"><div className="section-heading"><div><h2>Branches</h2><p>Business locations</p></div>{session.user.role === 'OWNER' && <Button className="secondary" onClick={() => open('branches')}><Plus size={16} />Add branch</Button>}</div>{data.branches.length ? <div className="entity-list">{data.branches.map(branch => <div key={branch.id}><span className="entity-icon"><Building2 size={22} /></span><div><h3>{branch.name}</h3><p>{branch.address || 'No address provided'}</p></div><Badge>{data.outlets.filter(o => o.branch_id === branch.id).length} outlets</Badge>{session.user.role === 'OWNER' && <div className="heading-actions">{editButton('branches', branch)}<StructureDelete kind="branches" id={branch.id} name={branch.name} onDeleted={saved} /></div>}</div>)}</div> : <Empty title="No branches yet" text="Add a branch, then configure its outlets." />}</section><section className="card"><div className="section-heading"><div><h2>Service outlets</h2><p>Only accessible outlets are shown</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('outlets')} disabled={!data.branches.length}><Plus size={16} />Add outlet</Button>}</div>{data.outlets.map(outlet => <div className="outlet-setting" key={outlet.id}><div className="section-heading"><div><h3>{outlet.name}{outlet.id === outletId && <Badge>Current</Badge>}</h3><p>{data.branches.find(b => b.id === outlet.branch_id)?.name}</p></div><div className="heading-actions"><Button className="secondary" onClick={() => configureOutlet(outlet.id)}>Set up outlet</Button>{editButton('outlets', outlet)}{session.user.role === 'OWNER' && <StructureDelete kind="outlets" id={outlet.id} name={outlet.name} onDeleted={saved} />}</div></div><div className="permission-list">{outlet.service_modes?.map(m => <Badge key={m}>{label(m)}</Badge>)}</div><p className="small-text muted">{(data.branches.find(b => b.id === outlet.branch_id)?.payment_methods || outlet.payment_methods || []).map(m => outlet.payment_method_labels?.[m] || data.paymentMethods?.find(pm => pm.code === m)?.name || label(m)).join(' · ')} · Branch-wide payment methods<br />{outlet.currency} · {outlet.timezone}</p></div>)}</section></div>}
     {tab === 'groups' && selectedOutlet && <section className="card">
       <div className="section-heading"><div><h2>Groups</h2><p>Groups for {selectedOutlet.name}</p></div>
@@ -99,9 +121,9 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
         {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
       </select></Field>}
       {groupCategories.length ? <div className="table-scroll"><table className="data-table">
-        <thead><tr><th>Category</th><th>Items</th><th>Actions</th></tr></thead>
-        <tbody><PaginatedRows rows={groupCategories} columns={3} renderRow={category => <tr key={category.id}>
-          <td><strong>{category.name}</strong></td>
+        <thead><tr><th>Category</th><th>Image</th><th>Items</th><th>Actions</th></tr></thead>
+        <tbody><PaginatedRows rows={groupCategories} columns={4} renderRow={category => <tr key={category.id}>
+          <td><strong>{category.name}</strong></td><td><MenuImageControl type="CATEGORY" id={category.id} outletId={outletId} imageId={category.image_id} name={category.name} onSaved={saved} /></td>
           <td>{items.filter(item => item.category_id === category.id).length}</td>
           <td><div className="heading-actions">
             <Button className="secondary" onClick={() => { setItemCategory(category.id); setTab('items'); }}>View items</Button>
@@ -129,10 +151,11 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
           </optgroup>)}
         </select></Field>
         {items.some(item => item.category_id === selectedCategory.id) ? <div className="table-scroll"><table className="data-table">
-          <thead><tr><th>Item</th><th>Price / tax</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody><PaginatedRows rows={items.filter(item => item.category_id === selectedCategory.id)} columns={4} renderRow={item => <tr key={item.id}>
+          <thead><tr><th>Item</th><th>Image</th><th>Price / tax</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody><PaginatedRows rows={items.filter(item => item.category_id === selectedCategory.id)} columns={5} renderRow={item => <tr key={item.id}>
             <td><strong><span className={item.vegetarian ? 'diet-mark' : 'diet-mark nonveg'}><i /></span> {item.name}</strong>
               <small>{item.variants?.length || 0} variants · {item.modifiers?.length || 0} extras</small></td>
+            <td><MenuImageControl type="ITEM" id={item.id} outletId={outletId} imageId={item.image_id} name={item.name} onSaved={saved} /></td>
             <td>{format(item.price)}<small>{number(item.tax_rate)}% tax</small></td>
             <td><Badge status={item.available ? 'AVAILABLE' : 'DISABLED'}>{item.available ? 'Available' : 'Hidden'}</Badge></td>
             <td><div className="heading-actions">{editButton('items', item)}<MasterDelete kind="items" id={item.id} outletId={outletId} name={item.name} onDeleted={saved} /></div></td>
@@ -144,7 +167,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     {(tab === 'units' || tab === 'taxes') && selectedOutlet && <MenuMasterPage key={outletId + tab}
       kind={tab} outletId={outletId} units={scoped(data.units)} taxes={scoped(data.taxes)} onSaved={saved} />}
     {tab === 'bill-charges' && selectedOutlet && <BillChargeMasters key={outletId} outletId={outletId} outletName={selectedOutlet.name} />}
-    {tab === 'tables' && selectedOutlet && <section className="card"><div className="section-heading"><div><h2>Tables</h2><p>Tables for {selectedOutlet.name}</p></div><div className="heading-actions">{can('ORDER') && <Button className="secondary" onClick={() => navigate({ page: 'floor' })}>View tables</Button>}<Button onClick={() => open('tables')}><Plus size={16} />Add table</Button></div></div>{scoped(data.tables).length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Table name</th><th>Seats</th><th /></tr></thead><tbody><PaginatedRows rows={scoped(data.tables)} columns={3} renderRow={t => <tr key={t.id}><td><strong>{t.name}</strong></td><td>{t.seats}</td><td><div className="heading-actions">{editButton('tables', t)}<MasterDelete kind="tables" id={t.id} outletId={outletId} name={t.name} onDeleted={saved} /></div></td></tr>} /></tbody></table></div> : <Empty title="Give every guest a place" text="Create tables for the selected outlet." />}</section>}
+    {tab === 'tables' && selectedOutlet && <section className="card"><div className="section-heading"><div><h2>Tables</h2><p>Tables for {selectedOutlet.name}</p></div><div className="heading-actions">{can('ORDER') && <Button className="secondary" onClick={() => navigate({ page: 'floor' })}>View tables</Button>}<Button onClick={() => open('tables')}><Plus size={16} />Add table</Button></div></div>{scoped(data.tables).length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Table name</th><th>Section</th><th>Seats</th><th /></tr></thead><tbody><PaginatedRows rows={scoped(data.tables)} columns={4} renderRow={t => <tr key={t.id}><td><strong>{t.name}</strong></td><td>{t.section || 'Tables'}</td><td>{t.seats}</td><td><div className="heading-actions">{editButton('tables', t)}<MasterDelete kind="tables" id={t.id} outletId={outletId} name={t.name} onDeleted={saved} /></div></td></tr>} /></tbody></table></div> : <Empty title="Give every guest a place" text="Create tables for the selected outlet." />}</section>}
     {tab === 'team' && <section className="card"><div className="section-heading"><div><h2>Branch logins</h2><p>Each login has a role, one branch and explicitly assigned outlets.</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('users')}><Plus size={16} />Create branch login</Button>}</div><div className="notice info"><ShieldCheck size={20} /><span>New accounts receive an initial password that you share securely. No invitation email is sent. Editing access can revoke active sessions.</span></div>{data.users.length ? <div className="table-scroll mobile-card-table"><table className="data-table"><thead><tr><th>Team member</th><th>Role</th><th>Outlet access</th><th>Allowed actions</th><th>Discount limit</th><th>Status</th><th>Actions</th></tr></thead><tbody><PaginatedRows rows={data.users} columns={7} renderRow={u => <tr key={u.id}><td data-label="Team member"><strong>{u.name}</strong><small>{u.email}</small></td><td data-label="Role"><Badge>{label(u.role)}</Badge></td><td data-label="Outlet access">{u.role === 'OWNER' ? 'All outlets' : (u.outlet_ids || []).map(id => data.outlets.find(o => o.id === id)?.name || 'Assigned outlet').join(', ') || 'No outlets assigned'}</td><td data-label="Allowed actions">{(u.permitted_actions ?? data.rolePermissions[u.role]).filter(permission => permission !== 'PRINT').map(label).join(', ')}</td><td data-label="Discount limit">{u.role === 'OWNER' ? 'No limit' : discountLimitText(u)}</td><td data-label="Status"><Badge status={u.active === false ? 'DISABLED' : 'AVAILABLE'}>{u.active === false ? 'Inactive' : 'Active'}</Badge></td><td data-label="Actions">{session.user.role === 'OWNER' ? editButton('users', u) : <span className="small-text muted">Owner only</span>}</td></tr>} /></tbody></table></div> : <Empty title="No team accounts available" text="Create a team member or verify your user-management permission." />}<div className="role-guide"><h3>Clear responsibilities</h3>{Object.entries(roleDescriptions).map(([role, description]) => <div key={role}><strong>{label(role)}</strong><p>{description}</p></div>)}</div></section>}
     {tab === 'stewards' && <section className="card">
       <div className="section-heading"><div><h2>Branch stewards</h2><p>Manage one steward list shared by every outlet in the branch.</p></div></div>
@@ -299,7 +322,7 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
   const assignedOutlets = data.outlets.filter(row => row.branch_id === branchId);
   const tax = data.taxes.find(entry => entry.outlet_id === outletId && entry.id === str('taxId'));
   const csv = (key: string) => [...new Set(str(key).split(',').map(s => s.trim().toUpperCase()).filter(Boolean))];
-  const text = (key: string, title: string, options: { type?: string; required?: boolean; hint?: string; min?: number; max?: number; step?: string; minLength?: number; pattern?: string } = {}) => <Field label={title} hint={options.hint}><input value={str(key)} onChange={e => set(key, e.target.value)} type={options.type || 'text'} required={options.required ?? true} min={options.min} max={options.max} step={options.step} minLength={options.minLength} pattern={options.pattern} autoComplete={options.type === 'password' ? 'new-password' : undefined} /></Field>;
+  const text = (key: string, title: string, options: { type?: string; required?: boolean; hint?: string; placeholder?: string; min?: number; max?: number; step?: string; minLength?: number; pattern?: string } = {}) => <Field label={title} hint={options.hint}><input value={str(key)} onChange={e => set(key, e.target.value)} type={options.type || 'text'} required={options.required ?? true} placeholder={options.placeholder} min={options.min} max={options.max} step={options.step} minLength={options.minLength} pattern={options.pattern} autoComplete={options.type === 'password' ? 'new-password' : undefined} /></Field>;
   const select = (key: string, title: string, options: { id: string; name: string }[]) => <Field label={title}><select required value={str(key)} onChange={e => set(key, e.target.value)}><option value="">Select {title.toLowerCase()}</option>{options.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>;
   const toggle = (key: string, title: string) => <CheckField label={title} checked={bool(key)} onChange={v => set(key, v)} />;
   const save = async () => {
@@ -348,7 +371,7 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
     </select></Field>
     {tax ? <Field label="Tax rate (%)"><input readOnly value={tax.rate} /></Field>
       : text('taxRate', 'Tax rate (%)', { type: 'number', min: 0, max: 100, step: '0.01' })}</div><div className="form-grid">{toggle('available', 'Available for ordering')}{toggle('vegetarian', 'Vegetarian')}</div><PriceOptions title="Variants" hint="Absolute prices that replace the base price, e.g. Regular / Large." value={variants} onChange={setVariants} /><PriceOptions title="Modifiers" hint="Additive prices for extras, e.g. Extra cheese." value={modifiers} onChange={setModifiers} /></>}
-    {kind === 'tables' && <div className="form-grid">{text('seats', 'Seats', { type: 'number', min: 1, max: 100, step: '1' })}</div>}
+    {kind === 'tables' && <div className="form-grid">{text('section', 'Section', { placeholder: 'e.g. Dining, VIP, Bar' })}{text('seats', 'Seats', { type: 'number', min: 1, max: 100, step: '1' })}</div>}
     {kind === 'users' && <>{text('email', 'Email address', { type: 'email' })}{!entity && text('password', 'Initial password', { type: 'password', minLength: 8, hint: 'At least 8 characters. Share securely; no invitation email is sent.' })}<Field label="Role"><select aria-label="Role" value={role} onChange={event => { set('role', event.target.value); setPermissions(null); }}>
       {(Object.keys(roleDescriptions) as Role[]).filter(value => value !== 'OWNER' || configuredUser?.role === 'OWNER').map(value =>
         <option key={value} value={value}>{label(value)}</option>)}

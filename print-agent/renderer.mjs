@@ -67,7 +67,7 @@ function renderBill(job, width) {
   if (p.reference) pushWrap('Bill No: ' + p.reference);
   if (p.createdAt) pushWrap('Date: ' + indiaDate(p.createdAt, p.timezone));
   pushWrap('Type: ' + (isNc ? 'NC Bill' : preview ? 'Unpaid Bill' : (mode ? mode + ' Bill' : 'Unpaid Bill')));
-  pushWrap('Location: ' + clean(p.table || p.serviceMode || p.outlet || '-'));
+  pushWrap('Location: ' + clean(p.table ? `Table ${p.table}${p.tableSection ? ' · ' + p.tableSection : ''}` : p.serviceMode || p.outlet || '-'));
   if (p.order) pushWrap('Order No: ' + p.order);
   if (p.waiterName) pushWrap('Steward: ' + p.waiterName);
   if (p.covers) pushWrap('Pax: ' + p.covers);
@@ -112,9 +112,9 @@ function renderBill(job, width) {
   rows.push(rule);
   pair('Items: ' + items.length + '  Qty: ' + items.reduce((sum, item) => sum + Number(item.quantity || 0), 0), 'Gross: ' + currency + ' ' + fixed(itemSubtotal));
   pair('Items subtotal', currency + ' ' + fixed(itemSubtotal));
-  for (const charge of charges) pair(clean(charge.name || 'Extra charge'), '+ ' + currency + ' ' + fixed(charge.amount));
+  for (const charge of charges) pair(clean((charge.name || 'Service charge') + (charge.rate != null ? ' (' + charge.rate + '%)' : '')), '+ ' + currency + ' ' + fixed(charge.amount));
   if (discount) pair('Discount', '- ' + currency + ' ' + fixed(discount));
-  pair('Taxable Amount', currency + ' ' + fixed(subtotal - discount));
+  pair('Taxable Amount', currency + ' ' + fixed(subtotal - discount - chargeTotal));
   pair('Tax', currency + ' ' + fixed(p.tax));
   const rounding = Number(p.rounding || 0);
   if (rounding) pair('Round off', (rounding > 0 ? '+ ' : '- ') + currency + ' ' + fixed(Math.abs(rounding)));
@@ -140,8 +140,10 @@ function renderBill(job, width) {
 function renderKot(job, width) {
   const p = job.payload;
   const line = '-'.repeat(width);
+  const table = clean(p.table || '-');
+  const section = clean(p.tableSection);
   const rows = [clean(p.title || job.document_type), clean(p.outlet), clean(p.address), clean(p.taxNumber), line,
-    'Ref: ' + clean(p.reference), 'Order: ' + clean(p.order) + '  Table: ' + clean(p.table || '-'), p.createdAt ? 'Date: ' + indiaDate(p.createdAt, p.timezone) : '', line];
+    'Ref: ' + clean(p.reference), 'Order: ' + clean(p.order) + '  Table: ' + table + (section ? ' · ' + section : ''), p.createdAt ? 'Date: ' + indiaDate(p.createdAt, p.timezone) : '', line];
   if (p.waiterName) rows.push('Waiter: ' + p.waiterName);
   if (p.covers) rows.push('Pax: ' + p.covers);
   if (p.originalReference) rows.push('Original: ' + p.originalReference);

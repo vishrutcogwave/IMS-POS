@@ -17,6 +17,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
@@ -88,6 +89,10 @@ public class ApiErrors {
     @ExceptionHandler(org.springframework.web.HttpRequestMethodNotSupportedException.class)
     ResponseEntity<?> method(Exception ex, HttpServletRequest request) {
         return ResponseEntity.status(405).body(body(405, "This method is not supported for this endpoint.", request));
+    }
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<?> uploadTooLarge(MaxUploadSizeExceededException ex,HttpServletRequest request) {
+        return ResponseEntity.status(413).body(body(413,"Each menu image must be smaller than 10 MB.",request));
     }
     @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
     ResponseEntity<?> media(Exception ex, HttpServletRequest request) {

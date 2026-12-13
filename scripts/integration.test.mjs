@@ -152,11 +152,11 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const item = { outletId: outlet.id, categoryId: categoryA.id, name: 'Test thali', description: '', price: 100, taxRate: 5, available: true, vegetarian: true, variants: [{ name: 'Large', price: 150 }], modifiers: [{ name: 'Extra rice', price: 20 }] };
     itemA = await ok(a, '/settings/items', item);
     itemB = await ok(a, '/settings/items', { ...item, categoryId: categoryB.id, name: 'Test lassi', price: 80, variants: [], modifiers: [] });
-    const billCharge = await ok(a, '/settings/bill-charges', { outletId: outlet.id, name: `Service charge ${suffix}`, amount: 50, active: true });
+    const billCharge = await ok(a, '/settings/bill-charges', { outletId: outlet.id, name: `Service charge ${suffix}`, rate: 5, active: true });
     const billCharges = await ok(a, `/settings/bill-charges?outletId=${outlet.id}`);
     assert.ok(billCharges.some(row => row.id === billCharge.id && row.active === true), 'authorized outlet charge list should load inside tenant scope');
-    const updatedBillCharge = await ok(a, `/settings/bill-charges/${billCharge.id}`, { outletId: outlet.id, name: `Service charge ${suffix}`, amount: 75, active: true }, 'PUT');
-    assert.equal(Number(updatedBillCharge.amount), 75);
+    const updatedBillCharge = await ok(a, `/settings/bill-charges/${billCharge.id}`, { outletId: outlet.id, name: `Service charge ${suffix}`, rate: 7.5, active: true }, 'PUT');
+    assert.equal(Number(updatedBillCharge.rate), 7.5);
     const deletedBillCharge = await ok(a, `/settings/bill-charges/${billCharge.id}?outletId=${outlet.id}`, {}, 'DELETE');
     assert.equal(deletedBillCharge.status, 'DELETED');
     assert.deepEqual(await ok(a, `/settings/bill-charges?outletId=${outlet.id}`), []);
@@ -803,7 +803,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const dashboard = await ok(a, `/dashboard?${query}`);
     assert.equal(Number(dashboard.sales), 283.5);
     assert.equal(Number(dashboard.billCount), 2);
-    for (const type of ['daily-sales','item-sales','category-sales','outlet-sales','payments','payment-details','chance-sheet','kot-register','nc-kots','kot-cancellations','bill-reprints','bill-cancellations','bill-modifications','table-activity','tax-settlement']) {
+    for (const type of ['daily-sales','item-sales','category-sales','outlet-sales','payments','payment-details','chance-sheet','round-off','service-charges','kot-register','nc-kots','kot-cancellations','bill-reprints','bill-cancellations','bill-modifications','table-activity','tax-settlement']) {
       const report = await ok(a, `/reports/${type}?${query}&page=0&size=10`);
       assert.ok(Array.isArray(report.rows), `${type} rows`);
       assert.ok(Number.isFinite(Number(report.totalElements)), `${type} pagination`);
@@ -888,6 +888,87 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(Number(row.grand), 105);
     assert.equal(Number(report.totals.rounding), 0.01);
     await ok(a, '/settings/business', { ...businessBody, roundOffEnabled: false }, 'PATCH');
+  });
+  await t.test('percentage service charges snapshot accurately in unpaid and settled bill print payloads', async () => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const charge = await ok(a, '/settings/bill-charges', {
+      outletId: outlet.id, name: 'Charge verification ' + suffix, rate: 20, active: true,
+    });
+    const pricedItem = await ok(a, '/settings/items', { outletId: outlet.id, categoryId: categoryA.id,
+      name: 'Charge verification item ' + suffix, description: '', price: 100, taxRate: 5,
+      available: true, vegetarian: true, variants: [], modifiers: [] });
+    const chargeTable = await ok(a, '/settings/tables', { outletId: outlet.id,
+      name: 'Charge verification ' + suffix, section: 'Dining', seats: 2 });
+    let order = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN',
+      tableId: chargeTable.id, covers: 1, notes: '', customerName: '' });
+    order = await ok(a, `/orders/${order.id}/items`, { version: order.version,
+      menuItemId: pricedItem.id, quantity: 1, variant: '', modifiers: [], notes: '' });
+    order = await ok(a, `/orders/${order.id}/send`, { version: order.version });
+    order = await ok(a, `/orders/${order.id}/bills`, { version: order.version,
+      discountType: 'AMOUNT', discountValue: 10, extraCharges: [{ masterId: charge.id }] });
+    let bill = await ok(a, `/bills/${order.bills[0].id}`);
+    assert.equal(bill.extra_charges?.[0]?.name, charge.name);
+    assert.equal(Number(bill.extra_charges?.[0]?.rate), 20);
+    assert.equal(Number(bill.extra_charges?.[0]?.amount), 18, 'percentage is calculated after discount and before tax');
+    assert.equal(Number(bill.subtotal), 118, 'bill subtotal includes the service charge');
+    assert.equal(Number(bill.tax), 4.5, 'tax applies to discounted menu items, not the service charge');
+    assert.equal(Number(bill.total), 112.5, 'bill total is item amount after discount, item tax, and service charge');
+
+    let jobs = await ok(a, `/printing/jobs?outletId=${outlet.id}`);
+    const unpaidPreview = jobs.find(job => job.reference_id === bill.id && job.document_type === 'BILL_PREVIEW');
+    assert.equal(unpaidPreview?.payload?.extraCharges?.[0]?.name, charge.name,
+      'unpaid bill print payload includes the named service charge');
+    assert.equal(Number(unpaidPreview?.payload?.extraCharges?.[0]?.rate), 20);
+    assert.equal(Number(unpaidPreview?.payload?.total), 112.5);
+
+    await ok(a, `/settings/bill-charges/${charge.id}`, {
+      outletId: outlet.id, name: charge.name, rate: 30, active: true,
+    }, 'PUT');
+
+    await ok(a, `/bills/${bill.id}/settle`, { version: bill.version,
+      cashTendered: 112.5, payments: [{ method: 'CASH', amount: 112.5, reference: '' }],
+      discountType: 'AMOUNT', discountValue: 10, extraCharges: [{ masterId: charge.id }] });
+    bill = await ok(a, `/bills/${bill.id}`);
+    assert.equal(Number(bill.balance_due), 0);
+    assert.equal(bill.extra_charges?.[0]?.name, charge.name);
+    assert.equal(Number(bill.receipt?.extraCharges?.[0]?.rate), 20,
+      'settled bill detail retains the service-charge rate in its receipt snapshot');
+    jobs = await ok(a, `/printing/jobs?outletId=${outlet.id}`);
+    const settledReceipt = jobs.find(job => job.reference_id === bill.id && job.document_type === 'BILL');
+    assert.equal(settledReceipt?.payload?.extraCharges?.[0]?.name, charge.name,
+      'settled receipt print payload includes the named service charge');
+    assert.equal(Number(settledReceipt?.payload?.extraCharges?.[0]?.rate), 20);
+    assert.equal(Number(settledReceipt?.payload?.total), 112.5);
+    const serviceReport = await ok(a, `/reports/service-charges?outletId=${outlet.id}&from=${today}&to=${today}&size=200`);
+    const serviceRow = serviceReport.rows.find(row => row.bill_number === bill.bill_number);
+    assert.equal(serviceRow?.service_charge, charge.name);
+    assert.equal(Number(serviceRow?.rate), 20);
+    assert.equal(Number(serviceRow?.amount), 18);
+  });
+  await t.test('group-wise bills apply service-charge percentages to each group bill', async () => {
+    const charge = await ok(a, '/settings/bill-charges', {
+      outletId: outlet.id, name: 'Group service ' + suffix, rate: 10, active: true,
+    });
+    const groupTable = await ok(a, '/settings/tables', { outletId: outlet.id,
+      name: 'Group service ' + suffix, section: 'Dining', seats: 2 });
+    let groupOrder = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN',
+      tableId: groupTable.id, covers: 1, notes: '', customerName: '' });
+    groupOrder = await ok(a, `/orders/${groupOrder.id}/items`, { version: groupOrder.version,
+      menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [], notes: '' });
+    const firstItemId = groupOrder.items.find(line => line.menu_item_id === itemA.id).id;
+    groupOrder = await ok(a, `/orders/${groupOrder.id}/items`, { version: groupOrder.version,
+      menuItemId: itemB.id, quantity: 1, variant: '', modifiers: [], notes: '' });
+    const secondItemId = groupOrder.items.find(line => line.menu_item_id === itemB.id).id;
+    groupOrder = await ok(a, `/orders/${groupOrder.id}/send`, { version: groupOrder.version });
+    groupOrder = await ok(a, `/orders/${groupOrder.id}/bills`, { version: groupOrder.version,
+      groups: [{ items: [{ itemId: firstItemId, quantity: 1 }] }, { items: [{ itemId: secondItemId, quantity: 1 }] }],
+      discountType: 'AMOUNT', discountValue: 0, extraCharges: [{ masterId: charge.id }] });
+    assert.equal(groupOrder.bills.length, 2);
+    const groupBills = await Promise.all(groupOrder.bills.map(row => ok(a, `/bills/${row.id}`)));
+    const firstBill = groupBills.find(bill => bill.items.some(line => line.menu_item_id === itemA.id));
+    const secondBill = groupBills.find(bill => bill.items.some(line => line.menu_item_id === itemB.id));
+    assert.equal(Number(firstBill.extra_charges[0].amount), 10);
+    assert.equal(Number(secondBill.extra_charges[0].amount), 8);
   });
   await t.test('branch-wide printer settings use Windows default when assignments are empty', async () => {
     const pcId = '5'.repeat(32);

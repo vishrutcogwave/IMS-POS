@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { ArrowRight, Banknote, ChartNoAxesCombined, ChevronLeft, ChevronRight, Clock3, CreditCard, FileSpreadsheet, FileText, LayoutGrid, Plus, ReceiptText, Search, Users } from 'lucide-react';
 import { api } from './api';
 import { reportTypes } from './types';
-import type { PaymentModeTotal, ReportType } from './types';
+import type { PaymentModeTotal, ReportType, RestaurantTable } from './types';
 import { Badge, Button, DateFilters, Empty, label, LoadError, Loading, number, PageHeader, Refresh, useAction, useDateRange, useLoad, useMoney, useWorkspace } from './ui';
 import { downloadReportPdf } from './reportPdf';
 import { downloadReportExcel } from './reportExcel';
@@ -32,7 +32,7 @@ export function TablesPage() {
   const [search, setSearch] = useState('');
   const outletTables = (state.data ?? []).map(({ outlet, catalog }) => ({
     outlet,
-    tables: catalog.tables.filter(table => table.name.toLowerCase().includes(search.toLowerCase())),
+    tables: catalog.tables.filter(table => `${table.name} ${table.section || ''}`.toLowerCase().includes(search.toLowerCase())),
   }));
   const allTables = outletTables.flatMap(group => group.tables);
   const { loading, reload } = state;
@@ -49,6 +49,32 @@ export function TablesPage() {
 
   const displayedGroups = outletTables.filter(group => activeOutletId === 'ALL' || group.outlet.id === activeOutletId);
   const displayedTables = displayedGroups.flatMap(group => group.tables);
+  const renderTable = (table: RestaurantTable, outletId: string) => {
+    const runningOrders = table.active_order_count ?? (table.active_order_id ? 1 : 0);
+    const resume = () => { selectOutlet(outletId); navigate({ page: 'pos', ...(table.active_order_id ? { orderId: table.active_order_id } : { tableId: table.id }) }); };
+    const startAnother = () => { selectOutlet(outletId); navigate({ page: 'pos', tableId: table.id, newTableOrder: true }); };
+    const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
+    return <article key={table.id} className={`floor-table ${runningOrders ? 'in-service' : ''}`}>
+      <button type="button" className="floor-table-main" onClick={resume} aria-label={runningOrders ? `Resume latest order at ${table.name}` : `Seat guests at ${table.name}`}>
+        <div className="table-card-top"><span className={`status-dot ${runningOrders ? 'occupied' : 'available'}`} /></div>
+        <div className="table-diagram" aria-hidden="true"><span className="seat top" /><span className="seat left" /><span className="table-surface" /><span className="seat right" /><span className="seat bottom" /></div>
+        <strong className="table-name">{table.name}</strong>
+        <div className="table-card-bottom"><span><Users size={14} /> {table.seats} seats</span><Badge status={runningOrders ? table.order_status || 'OPEN' : 'AVAILABLE'}>{runningOrders > 0 ? `${runningOrders} ${runningOrders === 1 ? 'order' : 'orders'} running` : undefined}</Badge></div>
+      </button>
+      <div className="floor-table-actions"><button className="table-action" onClick={resume}>{runningOrders ? table.order_status === 'BILL_PENDING' ? 'Resume latest · settle bill' : `Resume latest${runningOrders > 1 ? ` of ${runningOrders}` : ''}` : 'Seat your guests'} <ArrowRight size={15} /></button>{runningOrders > 0 && <button className="table-new-order" onClick={startAnother}><Plus size={14} />Start new order</button>}</div>
+      {pendingBills.length > 0 && <div className="floor-pending-bills" aria-label={`Unpaid bills at ${table.name}`}><span className="floor-pending-heading">Awaiting payment</span><div>{pendingBills.map(bill => <button key={bill.id} type="button" className="floor-bill-chip" disabled={!can('BILL')} onClick={() => { selectOutlet(outletId); navigate({ page: 'bills', billId: bill.id, settleBill: true }); }} aria-label={`Settle bill ${bill.bill_number} for ${format(bill.balance_due)}`}>#{bill.bill_number}<strong>{format(bill.balance_due)}</strong></button>)}</div></div>}
+    </article>;
+  };
+  const sectionGroups = (tables: RestaurantTable[]) => {
+    const sections = new Map<string, RestaurantTable[]>();
+    tables.forEach(table => {
+      const section = table.section?.trim() || 'Tables';
+      sections.set(section, [...(sections.get(section) || []), table]);
+    });
+    return [...sections.entries()]
+      .sort(([left], [right]) => left.localeCompare(right, undefined, { sensitivity: 'base' }))
+      .map(([section, sectionTables]) => ({ section, tables: sectionTables }));
+  };
 
   return <div className="page"><PageHeader title="Tables" description={`Outlets and tables in ${branchName}.`} actions={<Refresh onClick={state.reload} busy={state.loading} />} />
     {!branchOutlets.length && !state.loading && !state.error ? <Empty title="No outlets in this branch" text="This branch has no service outlets assigned to your login. Ask the owner to add an outlet or update your outlet access in Masters." action={can('SETTINGS') ? <Button onClick={() => navigate({ page: 'settings' })}>Open Masters <ArrowRight size={17} /></Button> : undefined} /> : <>
@@ -65,23 +91,8 @@ export function TablesPage() {
           </button>;
         })}
       </div>}
-      {state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !state.data ? <Loading text="Loading outlets and tables…" /> : displayedGroups.map(({ outlet, tables }) => <section className="branch-floor-outlet" key={outlet.id}><div className="section-heading"><div><h2>{outlet.name} {branchId === 'ALL' && outlet.branch_name ? <small className="muted"> · {outlet.branch_name}</small> : null}</h2><p>{tables.length} {tables.length === 1 ? 'table' : 'tables'} · {outlet.service_modes?.map(label).join(' · ') || 'Service outlet'}</p></div></div>{tables.length ? <div className="table-grid">{tables.map(table => {
-        const runningOrders = table.active_order_count ?? (table.active_order_id ? 1 : 0);
-        const resume = () => { selectOutlet(outlet.id); navigate({ page: 'pos', ...(table.active_order_id ? { orderId: table.active_order_id } : { tableId: table.id }) }); };
-        const startAnother = () => { selectOutlet(outlet.id); navigate({ page: 'pos', tableId: table.id, newTableOrder: true }); };
-        const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
-        return <article key={table.id} className={`floor-table ${runningOrders ? 'in-service' : ''}`}>
-          <button type="button" className="floor-table-main" onClick={resume} aria-label={runningOrders ? `Resume latest order at ${table.name}` : `Seat guests at ${table.name}`}>
-            <div className="table-card-top"><span className={`status-dot ${runningOrders ? 'occupied' : 'available'}`} /></div>
-            <div className="table-diagram" aria-hidden="true"><span className="seat top" /><span className="seat left" /><span className="table-surface" /><span className="seat right" /><span className="seat bottom" /></div>
-            <strong className="table-name">{table.name}</strong>
-            <div className="table-card-bottom"><span><Users size={14} /> {table.seats} seats</span><Badge status={runningOrders ? table.order_status || 'OPEN' : 'AVAILABLE'}>{runningOrders > 0 ? `${runningOrders} ${runningOrders === 1 ? 'order' : 'orders'} running` : undefined}</Badge></div>
-          </button>
-          <div className="floor-table-actions"><button className="table-action" onClick={resume}>{runningOrders ? table.order_status === 'BILL_PENDING' ? 'Resume latest · settle bill' : `Resume latest${runningOrders > 1 ? ` of ${runningOrders}` : ''}` : 'Seat your guests'} <ArrowRight size={15} /></button>{runningOrders > 0 && <button className="table-new-order" onClick={startAnother}><Plus size={14} />Start new order</button>}</div>
-          {pendingBills.length > 0 && <div className="floor-pending-bills" aria-label={`Unpaid bills at ${table.name}`}><span className="floor-pending-heading">Awaiting payment</span><div>{pendingBills.map(bill => <button key={bill.id} type="button" className="floor-bill-chip" disabled={!can('BILL')} onClick={() => { selectOutlet(outlet.id); navigate({ page: 'bills', billId: bill.id, settleBill: true }); }} aria-label={`Settle bill ${bill.bill_number} for ${format(bill.balance_due)}`}>#{bill.bill_number}<strong>{format(bill.balance_due)}</strong></button>)}</div></div>}
-        </article>;
-      })}</div> : <p className="muted branch-floor-empty">{search ? 'No table in this outlet matches your search.' : 'No tables configured for this outlet yet.'}</p>}</section>)}
-      {!state.loading && !state.error && branchOutlets.length > 0 && displayedTables.length === 0 && search && <Empty title="No matching tables" text="Try another table name." />}
+      {state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !state.data ? <Loading text="Loading outlets and tables…" /> : displayedGroups.map(({ outlet, tables }) => <section className="branch-floor-outlet" key={outlet.id}><div className="section-heading"><div><h2>{outlet.name} {branchId === 'ALL' && outlet.branch_name ? <small className="muted"> · {outlet.branch_name}</small> : null}</h2><p>{tables.length} {tables.length === 1 ? 'table' : 'tables'} · {outlet.service_modes?.map(label).join(' · ') || 'Service outlet'}</p></div></div>{tables.length ? sectionGroups(tables).map(({ section, tables: sectionTables }) => <section className="floor-section-group" key={section} aria-label={`${section} section`}><div className="floor-section-heading"><h3>{section}</h3><span>{sectionTables.length} {sectionTables.length === 1 ? 'table' : 'tables'}</span></div><div className="table-grid">{sectionTables.map(table => renderTable(table, outlet.id))}</div></section>) : <p className="muted branch-floor-empty">{search ? 'No table in this outlet matches your search.' : 'No tables configured for this outlet yet.'}</p>}</section>)}
+      {!state.loading && !state.error && branchOutlets.length > 0 && displayedTables.length === 0 && search && <Empty title="No matching tables" text="Try a table name or section." />}
     </>}
   </div>;
 }
@@ -90,7 +101,7 @@ const paymentNames: Record<string, string> = { CASH: 'Cash', CARD: 'Card', UPI: 
 const moneyColumns = new Set(['amount', 'average_bill', 'subtotal', 'discount', 'sale', 'tax', 'cgst', 'sgst', 'taxable', 'total', 'before_rounding', 'rounding', 'grand', 'unit_price', 'unitPrice', 'cashTendered', 'change']);
 const hiddenReportField = (key: string) => key === 'id' || /(?:_id|_ids|Id|Ids|Job)$/.test(key);
 const reportLabel = (type: ReportType) =>
-  type === 'branch-sales' ? 'Branch sales' : type === 'outlet-sales' ? 'Outlet sales' : type === 'chance-sheet' ? 'Cash Sheet' : type === 'round-off' ? 'Round-off report' :
+  type === 'branch-sales' ? 'Branch sales' : type === 'outlet-sales' ? 'Outlet sales' : type === 'chance-sheet' ? 'Cash Sheet' : type === 'round-off' ? 'Round-off report' : type === 'service-charges' ? 'Service charges' :
     type === 'nc-kots' ? 'NC KOTs by department' : type === 'kot-cancellations' ? 'KOT voids and cancellations' :
       type === 'payment-details' ? 'Payment Details' : label(type);
 

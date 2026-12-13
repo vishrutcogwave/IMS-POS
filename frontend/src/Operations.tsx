@@ -36,7 +36,7 @@ export function KitchenPage() {
     <div className="kitchen-stats">{['QUEUED', 'PREPARING', 'READY'].map(status => <button key={status} className={filter === status ? 'selected' : ''} onClick={() => setFilter(status)}><span className={`status-dot ${status.toLowerCase()}`} /><span>{label(status)}</span><strong>{tickets.filter(t => t.status === status).length}</strong></button>)}</div>
     <div className="toolbar"><div className="tabs">{[['live', 'Live tickets'], ['SERVED', 'Served'], ['CANCELLED', 'Cancelled'], ['all', 'All tickets']].map(([value, title]) => <button key={value} className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{title}</button>)}</div><span className="small-text muted"><Clock3 size={14} />Updates automatically every 5 seconds while this page is visible.</span></div>
     {action.feedback}{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !state.data ? <Loading /> : visible.length ? <div className="kitchen-grid">{visible.map(ticket => <article className={`ticket-card ${ticket.status.toLowerCase()}`} key={ticket.id}>
-      <div className="ticket-top"><div><span className="eyebrow">#{ticket.kot_number || ticket.id.slice(0, 8)}</span><h2>{ticket.table_name || label(ticket.service_mode)}</h2><span className="small-text muted">{outletNames.get(ticket.outlet_id) || 'Outlet'} · Order #{ticket.order_number}</span></div><Badge status={ticket.status} /></div>
+      <div className="ticket-top"><div><span className="eyebrow">#{ticket.kot_number || ticket.id.slice(0, 8)}</span><h2>{ticket.table_name || label(ticket.service_mode)}</h2>{ticket.table_section && <span className="small-text"><strong>{ticket.table_section}</strong> section</span>}<span className="small-text muted">{outletNames.get(ticket.outlet_id) || 'Outlet'} · Order #{ticket.order_number}</span></div><Badge status={ticket.status} /></div>
       <div className="ticket-meta"><span><Clock3 size={14} />{dateTime(ticket.created_at)}</span>{ticket.printer_name && <span>{ticket.printer_name}</span>}</div>
       <div className="ticket-items">{ticket.items.map((line, i) => <div className={`ticket-item-row ${line.ready ? 'is-ready' : ''}`} key={line.id || i}><span className="ticket-qty">{line.active_quantity ?? line.quantity}</span><div className="ticket-item-content"><strong>{itemName(line)}</strong>{line.variant && <small>{line.variant}</small>}{!!line.modifiers?.length && <small>+ {line.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', ')}</small>}{line.notes && <p className="kitchen-note">{line.notes}</p>}</div>{can('KITCHEN') && ticket.status === 'PREPARING' && !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0 && <Button className={line.ready ? 'secondary item-ready-button' : 'item-ready-button'} disabled={action.blocked || line.ready} onClick={() => void action.run(async () => { await api.kotItemReady(ticket.id, line.id); state.reload(); }, `${itemName(line)} marked ready.`)}>{line.ready ? <><Check size={15} />Ready</> : 'Mark ready'}</Button>}</div>)}</div>
       <div className="ticket-actions">{can('KITCHEN') && progress[ticket.status] && <Button className={`full ${ticket.status === 'PREPARING' ? 'green-button' : ticket.status === 'READY' ? 'secondary' : ''}`} disabled={action.blocked} onClick={() => void action.run(async () => { await api.kotStatus(ticket.id, progress[ticket.status]); state.reload(); }, ticket.status === 'PREPARING' ? 'All active ticket items marked ready.' : `Ticket moved to ${label(progress[ticket.status])}.`)}>{ticket.status === 'QUEUED' ? <ChefHat size={16} /> : <Check size={16} />}{ticket.status === 'QUEUED' ? 'Start preparing' : ticket.status === 'PREPARING' ? 'Mark all items ready' : 'Mark as served'}<ArrowRight size={16} /></Button>}
@@ -48,8 +48,8 @@ export function KitchenPage() {
 }
 
 type DisplayStage = 'QUEUED' | 'PREPARING' | 'READY';
-type DisplayLine = Kot['items'][number] & { kotId: string; kotNumber?: string; outletName: string; tableName?: string; serviceMode: string; orderNumber: string; stage: DisplayStage };
-type DisplayOrder = { id: string; orderNumber: string; tableName?: string; serviceMode: string; outlets: string[]; lines: DisplayLine[]; stage: DisplayStage; ready: boolean; readyAnnouncement?: string; createdAt: string };
+type DisplayLine = Kot['items'][number] & { kotId: string; kotNumber?: string; outletName: string; tableName?: string; tableSection?: string; serviceMode: string; orderNumber: string; stage: DisplayStage };
+type DisplayOrder = { id: string; orderNumber: string; tableName?: string; tableSection?: string; serviceMode: string; outlets: string[]; lines: DisplayLine[]; stage: DisplayStage; ready: boolean; readyAnnouncement?: string; createdAt: string };
 
 export function OrderDisplayPage() {
   const { session } = useWorkspace();
@@ -75,7 +75,7 @@ export function OrderDisplayPage() {
       const id = ticket.order_id;
       let order = grouped.get(id);
       if (!order) {
-        order = { id, orderNumber: ticket.order_number, tableName: ticket.table_name, serviceMode: ticket.service_mode, outlets: [], lines: [], stage: 'QUEUED', ready: true, createdAt: ticket.created_at };
+        order = { id, orderNumber: ticket.order_number, tableName: ticket.table_name, tableSection: ticket.table_section, serviceMode: ticket.service_mode, outlets: [], lines: [], stage: 'QUEUED', ready: true, createdAt: ticket.created_at };
         grouped.set(id, order);
       }
       const outletName = outletNames.get(ticket.outlet_id) || 'Outlet';
@@ -84,7 +84,7 @@ export function OrderDisplayPage() {
       for (const line of ticket.items) {
         if (line.order_item_cancelled || Number(line.active_quantity ?? line.quantity) <= 0) continue;
         const stage: DisplayStage = line.ready || ticket.status === 'READY' ? 'READY' : ticket.status === 'PREPARING' ? 'PREPARING' : 'QUEUED';
-        order.lines.push({ ...line, kotId: ticket.id, kotNumber: ticket.kot_number, outletName, tableName: ticket.table_name, serviceMode: ticket.service_mode, orderNumber: ticket.order_number, stage });
+        order.lines.push({ ...line, kotId: ticket.id, kotNumber: ticket.kot_number, outletName, tableName: ticket.table_name, tableSection: ticket.table_section, serviceMode: ticket.service_mode, orderNumber: ticket.order_number, stage });
         if (stage !== 'READY') order.ready = false;
         if (stage === 'PREPARING') order.stage = 'PREPARING';
         else if (stage === 'READY' && order.stage === 'QUEUED') order.stage = 'PREPARING';
@@ -113,11 +113,11 @@ export function OrderDisplayPage() {
     if (voiceEnabled && (fresh.length || ringing.length) && 'speechSynthesis' in window) {
       const currentTickets = state.data;
       const messages = fresh.map(({ ticket, line }) => {
-        const place = ticket.table_name || label(ticket.service_mode);
+        const place = ticket.table_name ? [ticket.table_section, ticket.table_name].filter(Boolean).join(', ') : label(ticket.service_mode);
         return `${place}, order ${ticket.order_number}: ${line.active_quantity ?? line.quantity} ${itemName(line)} ready`;
       });
       ringing.forEach(ticket => {
-        const place = ticket.table_name || label(ticket.service_mode);
+        const place = ticket.table_name ? [ticket.table_section, ticket.table_name].filter(Boolean).join(', ') : label(ticket.service_mode);
         const names = ticket.items.filter(line => !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0).map(line => `${line.active_quantity ?? line.quantity} ${itemName(line)}`).join(', ');
         const orderLines = currentTickets.filter(other => other.order_id === ticket.order_id && !['CANCELLED', 'SERVED'].includes(other.status))
           .flatMap(other => other.items.filter(line => !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0));
@@ -154,7 +154,7 @@ export function OrderDisplayPage() {
     <PageHeader eyebrow="CUSTOMER ORDER DISPLAY" title="Orders at a glance." description="Live preparation and ready status for this branch. Refreshes automatically every five seconds." actions={<><Refresh onClick={state.reload} busy={state.loading} /><Button className={voiceEnabled ? 'secondary' : ''} onClick={enableVoice}>{voiceEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}{voiceEnabled ? 'Voice on' : 'Enable voice'}</Button><Button className="secondary" onClick={fullscreen}><Maximize2 size={17} />Full screen</Button></>} />
     <div className="order-display-controls"><Field label="Voice language"><select value={voiceLanguage} onChange={event => setVoiceLanguage(event.target.value)}><option value="en-IN">English (India)</option><option value="kn-IN">Kannada</option><option value="hi-IN">Hindi</option></select></Field><span className="small-text muted">Enable voice on this screen. New ready items are announced automatically; press Ring ready bell in Kitchen & KOTs to call the table again if the customer has not arrived.</span></div>
     {state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !state.data ? <Loading /> : orders.length ? <div className="order-display-grid">{orders.map(order => <article className={`order-display-card ${order.stage.toLowerCase()}`} key={order.id}>
-      <div className="order-display-head"><div><span className="eyebrow">ORDER #{order.orderNumber}</span><h2>{order.tableName || label(order.serviceMode)}</h2><small>{order.outlets.join(' · ')}{order.tableName ? ` · ${label(order.serviceMode)}` : ''}</small></div><Badge status={order.stage}>{label(order.stage)}</Badge></div>
+      <div className="order-display-head"><div><span className="eyebrow">ORDER #{order.orderNumber}</span><h2>{order.tableName || label(order.serviceMode)}</h2>{order.tableSection && <small className="order-display-section">{order.tableSection}</small>}<small>{order.outlets.join(' · ')}{order.tableName ? ` · ${label(order.serviceMode)}` : ''}</small></div><Badge status={order.stage}>{label(order.stage)}</Badge></div>
       {order.readyAnnouncement && <div className={`order-ready-callout ${order.ready ? 'complete' : ''}`}>{order.ready ? 'Your order is ready. Please collect it.' : `Items from ${order.readyAnnouncement} are ready. Other items are still being prepared.`}</div>}
       <div className="order-display-lines">{order.lines.map((line, index) => <div className={`order-display-line ${line.stage.toLowerCase()}`} key={`${line.kotId}:${line.id}:${index}`}><span className="display-quantity">×{line.active_quantity ?? line.quantity}</span><strong>{itemName(line)}</strong><Badge status={line.stage}>{label(line.stage)}</Badge></div>)}</div>
     </article>)}</div> : <Empty title="No active orders" text="New kitchen tickets will appear here automatically. Keep this screen open for the customer display." />}

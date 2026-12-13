@@ -10,6 +10,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 /** Public QR routes accept requests only. Staff acceptance is what creates/updates a normal POS order. */
@@ -20,11 +21,13 @@ public class QrOrderingController {
     private final String origin;
     private final OrderService orders;
     private final QrTokenCipher qrTokens;
+    private final MenuImageService menuImages;
+    private final CustomerPageService customerPages;
     private static final String GUEST_COOKIE = "pos_qr_guest";
     private final AuthService.LoginThrottle throttle = new AuthService.LoginThrottle();
 
-    public QrOrderingController(TenantJdbc db, OrderService orders, QrTokenCipher qrTokens, @Value("${app.origin}") String origin) {
-        this.db=db; this.orders=orders; this.qrTokens=qrTokens; this.origin=origin.replaceAll("/$", "");
+    public QrOrderingController(TenantJdbc db, OrderService orders, QrTokenCipher qrTokens, MenuImageService menuImages, CustomerPageService customerPages, @Value("${app.origin}") String origin) {
+        this.db=db; this.orders=orders; this.qrTokens=qrTokens; this.menuImages=menuImages; this.customerPages=customerPages; this.origin=origin.replaceAll("/$", "");
     }
 
     record CreateCode(@NotNull UUID outletId, @NotNull UUID tableId) {}
@@ -47,7 +50,7 @@ public class QrOrderingController {
         UUID tenant=UUID.fromString(String.valueOf(link.get("tenant_id")));
         return db.asTenant(tenant,()->{
             enabled(tenant);
-            return db.one("select q.tenant_id,q.id,q.outlet_id,q.table_id,t.name as table_name,o.name as outlet_name,o.currency,o.timezone,b.name as branch_name,n.name as restaurant_name from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id join outlets o on o.tenant_id=q.tenant_id and o.id=q.outlet_id join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id join tenants n on n.id=q.tenant_id where q.tenant_id=? and q.id=? and q.active",tenant,UUID.fromString(String.valueOf(link.get("qr_id"))));
+            return db.one("select q.tenant_id,q.id,q.outlet_id,q.table_id,t.name as table_name,t.section as table_section,o.name as outlet_name,o.currency,o.timezone,b.name as branch_name,n.name as restaurant_name from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id join outlets o on o.tenant_id=q.tenant_id and o.id=q.outlet_id join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id join tenants n on n.id=q.tenant_id where q.tenant_id=? and q.id=? and q.active",tenant,UUID.fromString(String.valueOf(link.get("qr_id"))));
         });
     }
 
@@ -70,7 +73,7 @@ public class QrOrderingController {
     @GetMapping("/codes")
     List<Map<String,Object>> codes(@RequestParam UUID outletId) {
         Actor a=Actor.current(); a.require("SETTINGS");
-        return db.tx(a,()->{ enabled(a.tenantId()); db.outlet(a,outletId); return db.list("select q.id,q.table_id,t.name as table_name,q.active,q.created_at,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active) as link_active,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active and l.token_ciphertext is not null) as can_reprint from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id where q.tenant_id=? and q.outlet_id=? order by t.name",a.tenantId(),outletId); });
+        return db.tx(a,()->{ enabled(a.tenantId()); db.outlet(a,outletId); return db.list("select q.id,q.table_id,t.name as table_name,t.section as table_section,q.active,q.created_at,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active) as link_active,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active and l.token_ciphertext is not null) as can_reprint from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id where q.tenant_id=? and q.outlet_id=? order by t.section,t.name",a.tenantId(),outletId); });
     }
 
     @GetMapping("/codes/{id}/link")
@@ -96,7 +99,33 @@ public class QrOrderingController {
     @GetMapping("/public/{token}")
     Map<String,Object> publicMenu(@PathVariable String token) {
         Map<String,Object> table=resolve(token); UUID tenant=UUID.fromString(String.valueOf(table.get("tenant_id"))), outlet=UUID.fromString(String.valueOf(table.get("outlet_id")));
-        return db.asTenant(tenant,()->{ table.put("items",db.list("select m.id,m.category_id,c.name as category_name,c.sort_order as category_sort_order,c.group_id,g.name as group_name,m.name,m.description,m.price,m.tax_rate,m.available,m.vegetarian,m.variants,m.modifiers from menu_items m join categories c on c.tenant_id=m.tenant_id and c.outlet_id=m.outlet_id and c.id=m.category_id join menu_groups g on g.tenant_id=c.tenant_id and g.outlet_id=c.outlet_id and g.id=c.group_id where m.tenant_id=? and m.outlet_id=? and m.available order by g.name,c.sort_order,c.name,m.name",tenant,outlet)); return table; });
+        return db.asTenant(tenant,()->{ table.put("items",db.list("""
+                select m.id,m.category_id,c.name as category_name,c.sort_order as category_sort_order,
+                  (select image.entity_id from menu_images image where image.tenant_id=c.tenant_id and image.outlet_id=c.outlet_id and image.entity_type='CATEGORY' and image.entity_id=c.id) as category_image_id,
+                  c.group_id,g.name as group_name,m.name,m.description,m.price,m.tax_rate,m.available,m.vegetarian,m.variants,m.modifiers,
+                  (select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id
+                from menu_items m join categories c on c.tenant_id=m.tenant_id and c.outlet_id=m.outlet_id and c.id=m.category_id
+                join menu_groups g on g.tenant_id=c.tenant_id and g.outlet_id=c.outlet_id and g.id=c.group_id
+                where m.tenant_id=? and m.outlet_id=? and m.available order by g.name,c.sort_order,c.name,m.name
+                """,tenant,outlet));
+            table.put("customer_page", customerPages.publicContent(tenant, outlet));
+            return table; });
+    }
+
+    @GetMapping("/public/{token}/images/{type}/{id}")
+    ResponseEntity<byte[]> publicMenuImage(@PathVariable String token,@PathVariable String type,@PathVariable UUID id) {
+        Map<String,Object> table=resolve(token);
+        UUID tenant=UUID.fromString(String.valueOf(table.get("tenant_id")));
+        UUID outlet=UUID.fromString(String.valueOf(table.get("outlet_id")));
+        return MenuImageController.response(menuImages.readPublic(tenant,outlet,type,id));
+    }
+
+    @GetMapping("/public/{token}/customer-page/images/{id}")
+    ResponseEntity<byte[]> publicCustomerPageImage(@PathVariable String token,@PathVariable UUID id) {
+        Map<String,Object> table=resolve(token);
+        UUID tenant=UUID.fromString(String.valueOf(table.get("tenant_id")));
+        UUID outlet=UUID.fromString(String.valueOf(table.get("outlet_id")));
+        return MenuImageController.response(customerPages.readPublicImage(tenant,outlet,id));
     }
 
     @PostMapping("/public/{token}/session")
@@ -107,7 +136,7 @@ public class QrOrderingController {
         Instant expires=Instant.now().plusSeconds(8*60*60); String tokenHash=AuthService.sha256(raw);
         db.asTenant(tenant,()->{ db.update("insert into qr_guest_sessions(id,tenant_id,outlet_id,table_id,qr_id,name,mobile,token_hash,expires_at) values(?,?,?,?,?,?,?,?,?)",id,tenant,UUID.fromString(String.valueOf(table.get("outlet_id"))),UUID.fromString(String.valueOf(table.get("table_id"))),UUID.fromString(String.valueOf(table.get("id"))),guest.name().strip(),guest.mobile().strip(),tokenHash,Timestamp.from(expires)); db.update("insert into qr_guest_session_lookup(token_hash,tenant_id,guest_session_id,expires_at) values(?,?,?,?)",tokenHash,tenant,id,Timestamp.from(expires)); return null; });
         Cookie cookie=new Cookie(GUEST_COOKIE,raw); cookie.setHttpOnly(true); cookie.setSecure(request.isSecure()); cookie.setPath("/api/qr/public"); cookie.setMaxAge(8*60*60); cookie.setAttribute("SameSite","Lax"); response.addCookie(cookie);
-        return Map.of("ok",true,"name",guest.name().strip(),"tableName",table.get("table_name"));
+        return Map.of("ok",true,"name",guest.name().strip(),"tableName",table.get("table_name"),"tableSection",table.get("table_section"));
     }
 
     @GetMapping("/public/{token}/session")
@@ -116,7 +145,7 @@ public class QrOrderingController {
         try {
             Map<String,Object> g=guest(request);
             if(!String.valueOf(table.get("id")).equals(String.valueOf(g.get("qr_id")))) return Map.of("authenticated",false);
-            return Map.of("authenticated",true,"name",g.get("name"),"tableName",table.get("table_name"));
+            return Map.of("authenticated",true,"name",g.get("name"),"tableName",table.get("table_name"),"tableSection",table.get("table_section"));
         } catch(ApiException e) {
             if(e.status()==401 || e.status()==404) return Map.of("authenticated",false);
             throw e;
@@ -208,7 +237,7 @@ public class QrOrderingController {
                       and r.order_id=o.id and o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.status='CANCELLED'
                     """,a.tenantId(),outletId);
             List<Map<String,Object>> rows=db.list("""
-                select r.*,t.name as table_name,g.name as guest_name,g.mobile as guest_mobile,
+                select r.*,t.name as table_name,t.section as table_section,g.name as guest_name,g.mobile as guest_mobile,
                   (r.request_type='ORDER' and r.status='ACCEPTED' and r.order_id is not null and exists(
                     select 1 from order_items oi where oi.tenant_id=r.tenant_id and oi.order_id=r.order_id
                       and not oi.cancelled and oi.sent_quantity<oi.quantity

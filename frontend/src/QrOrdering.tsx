@@ -6,8 +6,8 @@ import type { Catalog, ID, Outlet } from './types';
 import { qrSvgData } from './qrCode';
 
 type OutletCatalog = { outlet: Outlet; catalog: Catalog };
-type Code = { id: ID; outlet_id: ID; outlet_name: string; table_id: ID; table_name: string; active: boolean; link_active: boolean; can_reprint: boolean };
-type Request = { id: ID; outlet_id: ID; outlet_name: string; order_id?: ID; bill_id?: ID; bill_numbers?: string; request_type: 'ORDER' | 'BILL'; status: string; has_unsent_kot?: boolean; table_name: string; guest_name: string; guest_mobile: string; created_at: string; reason: string; items: { id: ID; name: string; quantity: number; declined_quantity?: number; decline_reason?: string; variant: string; notes: string; modifiers: { name: string }[] }[] };
+type Code = { id: ID; outlet_id: ID; outlet_name: string; table_id: ID; table_name: string; table_section?: string; active: boolean; link_active: boolean; can_reprint: boolean };
+type Request = { id: ID; outlet_id: ID; outlet_name: string; order_id?: ID; bill_id?: ID; bill_numbers?: string; request_type: 'ORDER' | 'BILL'; status: string; has_unsent_kot?: boolean; table_name: string; table_section?: string; guest_name: string; guest_mobile: string; created_at: string; reason: string; items: { id: ID; name: string; quantity: number; declined_quantity?: number; decline_reason?: string; variant: string; notes: string; modifiers: { name: string }[] }[] };
 const ALL_OUTLETS = 'ALL';
 const sameRequests = (left: Request[], right: Request[]) => left.length === right.length && left.every((row, index) => JSON.stringify(row) === JSON.stringify(right[index]));
 const tableKey = (outletId: ID, tableId: ID) => `${outletId}|${tableId}`;
@@ -37,13 +37,14 @@ export function QrRequestsPage() {
 
   const branchOutlets = useMemo(() => session.outlets.filter(outlet => allBranches || outlet.branch_id === branchId), [session.outlets, allBranches, branchId]);
   const activeOutlets = useMemo(() => outletFilter === ALL_OUTLETS ? branchOutlets : branchOutlets.filter(outlet => outlet.id === outletFilter), [branchOutlets, outletFilter]);
-  const tableOptions = useMemo(() => outletCatalogs.flatMap(({ outlet, catalog }) => catalog.tables.map(table => ({ outlet, table }))), [outletCatalogs]);
+  const tableOptions = useMemo(() => outletCatalogs.flatMap(({ outlet, catalog }) => catalog.tables.map(table => ({ outlet, table })))
+    .sort((a, b) => a.outlet.name.localeCompare(b.outlet.name) || a.table.section.localeCompare(b.table.section) || a.table.name.localeCompare(b.table.name)), [outletCatalogs]);
   const selectedTableOption = tableOptions.find(({ outlet, table }) => tableKey(outlet.id, table.id) === selectedTable);
   const requestRows = rows.filter(row => !['COMPLETED', 'REJECTED'].includes(row.status));
   const completedRows = rows.filter(row => ['COMPLETED', 'REJECTED'].includes(row.status));
   const filteredCompletedRows = completedRows.filter(row => {
     const query = completedSearch.trim().toLocaleLowerCase();
-    return !query || [row.bill_numbers, row.guest_name, row.guest_mobile, row.table_name, row.outlet_name, row.id]
+    return !query || [row.bill_numbers, row.guest_name, row.guest_mobile, row.table_name, row.table_section, row.outlet_name, row.id]
       .some(value => String(value || '').toLocaleLowerCase().includes(query));
   });
   const catalogForRequest = (row: Request) => outletCatalogs.find(entry => entry.outlet.id === row.outlet_id)?.catalog;
@@ -229,14 +230,14 @@ export function QrRequestsPage() {
           <select value={selectedTable} onChange={event => { setSelectedTable(event.target.value); setNewUrl(''); }}>
             <option value="">Select a table</option>
             {tableOptions.map(({ outlet, table }) => <option key={tableKey(outlet.id, table.id)} value={tableKey(outlet.id, table.id)}>
-              {outletFilter === ALL_OUTLETS ? `${outlet.name} · ${table.name}` : table.name}
+              {outletFilter === ALL_OUTLETS ? `${outlet.name} · ${table.section} · ${table.name}` : `${table.section} · ${table.name}`}
             </option>)}
           </select>
         </Field>
         <div className="field"><span>&nbsp;</span><Button disabled={!selectedTableOption || busy} busy={busy} onClick={() => void makeLink()}><Link2 size={16} />Create / rotate link</Button></div>
       </div>
       {newUrl && selectedTableOption && <div className="notice info qr-ready qr-print-target">
-        <div><strong>{selectedTableOption.outlet.name} · {selectedTableOption.table.name}</strong>
+        <div><strong>{selectedTableOption.outlet.name} · {selectedTableOption.table.section} · {selectedTableOption.table.name}</strong>
           <div className="qr-link-output"><a href={newUrl} target="_blank" rel="noreferrer">{newUrl}</a>
             <Button className="secondary" onClick={() => void navigator.clipboard.writeText(newUrl)}><Copy size={15} />Copy link</Button>
             <Button className="secondary" onClick={() => window.open(newUrl, '_blank', 'noopener,noreferrer')}><ExternalLink size={15} />Open</Button>
@@ -244,12 +245,12 @@ export function QrRequestsPage() {
           </div>
           <small>Customer orders stay pending until a staff member accepts them.</small>
         </div>
-        <img className="table-qr-image" alt={`Scannable QR code for ${selectedTableOption.outlet.name}, ${selectedTableOption.table.name}`} src={'data:image/svg+xml,' + encodeURIComponent(qrSvgData(newUrl))} />
+        <img className="table-qr-image" alt={`Scannable QR code for ${selectedTableOption.outlet.name}, ${selectedTableOption.table.section}, ${selectedTableOption.table.name}`} src={'data:image/svg+xml,' + encodeURIComponent(qrSvgData(newUrl))} />
       </div>}
       {codes.length > 0 && <div className="table-scroll mobile-card-table"><table className="data-table"><thead><tr>
-        {outletFilter === ALL_OUTLETS && <th>Outlet</th>}<th>Table</th><th>Link</th><th>Action</th>
-      </tr></thead><tbody><PaginatedRows rows={codes} columns={outletFilter === ALL_OUTLETS ? 4 : 3} renderRow={code => <tr key={code.id}>
-        {outletFilter === ALL_OUTLETS && <td data-label="Outlet">{code.outlet_name}</td>}<td data-label="Table">{code.table_name}</td><td data-label="Link">{code.link_active ? 'Active' : 'Disabled'}</td>
+        {outletFilter === ALL_OUTLETS && <th>Outlet</th>}<th>Table</th><th>Section</th><th>Link</th><th>Action</th>
+      </tr></thead><tbody><PaginatedRows rows={codes} columns={outletFilter === ALL_OUTLETS ? 5 : 4} renderRow={code => <tr key={code.id}>
+        {outletFilter === ALL_OUTLETS && <td data-label="Outlet">{code.outlet_name}</td>}<td data-label="Table">{code.table_name}</td><td data-label="Section">{code.table_section || 'Tables'}</td><td data-label="Link">{code.link_active ? 'Active' : 'Disabled'}</td>
         <td data-label="Actions">{code.link_active && <div className="heading-actions">
           {code.can_reprint ? <Button className="secondary" disabled={busy} onClick={() => void showQrLink(code)}><Printer size={15} />View / print</Button> : <span className="muted">Reprint unavailable for this older link. Create / rotate to replace it.</span>}
           <Button className="subtle" disabled={busy} onClick={async () => { setBusy(true); try { await api.disableQrCode(code.id); await refreshCodes(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable the link.'); } finally { setBusy(false); } }}><X size={15} />Disable</Button>
@@ -276,7 +277,7 @@ export function QrRequestsPage() {
           : row.status;
         return <article className={`card qr-request-card${needsAction ? ' needs-action' : ''}`} key={row.id}>
           <div className="section-heading"><div>
-            <h3>{row.request_type === 'ORDER' ? 'Order request' : 'Bill request'} · {row.table_name}</h3>
+            <h3>{row.request_type === 'ORDER' ? 'Order request' : 'Bill request'} · {row.table_name}{row.table_section ? ` · ${row.table_section}` : ''}</h3>
             {outletFilter === ALL_OUTLETS && <p>{row.outlet_name}</p>}<div className="qr-request-guest"><strong>Guest: {row.guest_name}</strong><a href={`tel:${row.guest_mobile}`}>{row.guest_mobile}</a><span>{new Date(row.created_at).toLocaleString()}</span></div>
             {row.bill_numbers && <p className="qr-request-bills">Bills: {row.bill_numbers.split(',').map(number => `#${number}`).join(', ')}</p>}
           </div><div className="qr-request-badges">{needsAction && <span className="qr-action-needed"><span aria-hidden="true" />Action needed</span>}<span className={`badge ${displayedStatus.toLowerCase().replaceAll(' ', '-')}`}>{displayedStatus}</span></div></div>

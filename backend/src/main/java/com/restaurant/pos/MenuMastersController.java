@@ -24,7 +24,7 @@ public class MenuMastersController {
     record Master(@NotNull UUID outletId, @NotBlank @Size(max=80) String name,
                   @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal rate) {}
     record BillChargeMaster(@NotNull UUID outletId, @NotBlank @Size(max=120) String name,
-                  @NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=10,fraction=2) BigDecimal amount, @NotNull Boolean active) {}
+                  @NotNull @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal rate, @NotNull Boolean active) {}
     record NamedMaster(@NotNull UUID outletId, @NotBlank @Size(max=120) String name, @NotNull Boolean active) {}
     record BranchNamedMaster(@NotNull UUID branchId, @NotBlank @Size(max=120) String name, @NotNull Boolean active) {}
 
@@ -34,7 +34,7 @@ public class MenuMastersController {
         if(!actor.can("BILL") && !actor.can("SETTINGS")) throw new ApiException(403,"You do not have permission to view bill charge options.");
         return db.tx(actor,()-> {
             db.outlet(actor,outletId);
-            return db.list("select id,outlet_id,name,amount,active from bill_charge_masters where tenant_id=? and outlet_id=? order by active desc,name,id",actor.tenantId(),outletId);
+            return db.list("select id,outlet_id,name,rate,active from bill_charge_masters where tenant_id=? and outlet_id=? order by active desc,name,id",actor.tenantId(),outletId);
         });
     }
 
@@ -64,10 +64,10 @@ public class MenuMastersController {
             db.outlet(actor,value.outletId());
             UUID masterId=id==null?UUID.randomUUID():id; String name=value.name().strip();
             if(!db.list("select id from bill_charge_masters where tenant_id=? and outlet_id=? and lower(name)=lower(?) and id<>?",actor.tenantId(),value.outletId(),name,masterId).isEmpty())
-                throw new ApiException(409,"An extra charge with this name already exists in this outlet.",Map.of("name","Choose a unique charge name."));
+                throw new ApiException(409,"A service charge with this name already exists in this outlet.",Map.of("name","Choose a unique service charge name."));
             Map<String,Object> row=id==null
-                ? db.one("insert into bill_charge_masters(id,tenant_id,outlet_id,name,amount,active) values(?,?,?,?,?,?) returning id,outlet_id,name,amount,active",masterId,actor.tenantId(),value.outletId(),name,value.amount(),value.active())
-                : db.one("update bill_charge_masters set name=?,amount=?,active=?,updated_at=now() where tenant_id=? and outlet_id=? and id=? returning id,outlet_id,name,amount,active",name,value.amount(),value.active(),actor.tenantId(),value.outletId(),id);
+                ? db.one("insert into bill_charge_masters(id,tenant_id,outlet_id,name,amount,rate,active) values(?,?,?,?,null,?,?) returning id,outlet_id,name,rate,active",masterId,actor.tenantId(),value.outletId(),name,value.rate(),value.active())
+                : db.one("update bill_charge_masters set name=?,amount=null,rate=?,active=?,updated_at=now() where tenant_id=? and outlet_id=? and id=? returning id,outlet_id,name,rate,active",name,value.rate(),value.active(),actor.tenantId(),value.outletId(),id);
             db.audit(actor,value.outletId(),id==null?"BILL_CHARGE_MASTER_CREATE":"BILL_CHARGE_MASTER_UPDATE","BILL_CHARGE_MASTER",masterId,"",row);
             return row;
         });

@@ -1,5 +1,5 @@
 import { pcPrinting, type ClaimedJob, type PrintResult } from './pcPrinting';
-import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, Tenant } from './types';
+import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, Tenant } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code = 'NETWORK_ERROR', public requestId?: string,
@@ -56,6 +56,30 @@ async function request<T>(path: string, method = 'GET', body?: unknown, extraHea
     return value as T;
   } catch { throw new ApiError(`The response for ${method} ${path} was interrupted. Retry the same request to recover its result.`, 0, 'NETWORK_ERROR', undefined, {}, method, path); }
 }
+async function uploadMenuImage(type: 'ITEM' | 'CATEGORY', id: ID, outletId: ID, file: File) {
+  const form = new FormData(); form.append('file',file,file.name);
+  const response=await fetch(`/api/settings/menu-images/${type}/${id}${query({outletId})}`,{
+    method:'PUT',credentials:'include',body:form,
+    headers:{Accept:'application/json',...(csrfToken?{'X-CSRF-Token':csrfToken}:{}),...(Date.now()-lastUserActivityAt<60_000?{'X-User-Activity':'true'}:{})},
+  });
+  if(!response.ok) {
+    const problem=await response.json().catch(()=>({})) as {message?:string;requestId?:string};
+    throw new ApiError(problem.message || `Image upload failed (${response.status}).`,response.status,'UPLOAD_FAILED',problem.requestId,{},'PUT',`/settings/menu-images/${type}/${id}`);
+  }
+  return response.json() as Promise<{ok:boolean;sizeBytes:number;contentType:string}>;
+}
+async function uploadCustomerPageImage(outletId: ID, file: File) {
+  const form = new FormData(); form.append('file', file, file.name);
+  const response = await fetch(`/api/settings/customer-page/images${query({outletId})}`, {
+    method: 'POST', credentials: 'include', body: form,
+    headers: { Accept: 'application/json', ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}), ...(Date.now() - lastUserActivityAt < 60_000 ? { 'X-User-Activity': 'true' } : {}) },
+  });
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({})) as { message?: string; requestId?: string };
+    throw new ApiError(problem.message || `Image upload failed (${response.status}).`, response.status, 'UPLOAD_FAILED', problem.requestId, {}, 'POST', '/settings/customer-page/images');
+  }
+  return response.json() as Promise<CustomerPageContent>;
+}
 const versionReason = (version: number, reason: string) => ({ version, reason });
 export type BranchPrintState = {
   paired: boolean;
@@ -89,6 +113,17 @@ export const api = {
   outletPrices: (body: { outletId: ID; changes: { itemId: ID; expectedPrice?: number; price?: number; expectedAvailable?: boolean; available?: boolean }[] }) =>
     request<{ updated: number }>('/settings/items/prices', 'PUT', body),
   saveSetup: <K extends SetupKind>(kind: K, body: SetupInputs[K], id?: ID) => request<{ id?: ID; ok?: boolean }>(`/settings/${kind}${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', body),
+  uploadMenuImage,
+  customerPage: (outletId: ID) => request<CustomerPageContent>(`/settings/customer-page${query({outletId})}`),
+  saveCustomerPageLinks: (outletId: ID, instagramUrl: string, facebookUrl: string) => request<CustomerPageContent>(`/settings/customer-page${query({outletId})}`, 'PUT', { instagramUrl, facebookUrl }),
+  uploadCustomerPageImage,
+  deleteCustomerPageImage: (outletId: ID, imageId: ID) => request<CustomerPageContent>(`/settings/customer-page/images/${imageId}${query({outletId})}`, 'DELETE'),
+  reorderCustomerPageImages: (outletId: ID, imageIds: ID[]) => request<CustomerPageContent>(`/settings/customer-page/images/order${query({outletId})}`, 'PUT', { imageIds }),
+  customerPageImageUrl: (token: string, imageId: ID, outletId?: ID) => token === 'preview'
+    ? `/api/settings/customer-page/images/${imageId}${query({outletId})}`
+    : `/api/qr/public/${encodeURIComponent(token)}/customer-page/images/${imageId}`,
+  deleteMenuImage: (type: 'ITEM' | 'CATEGORY', id: ID, outletId: ID) => request<{ok:boolean}>(`/settings/menu-images/${type}/${id}${query({outletId})}`,'DELETE'),
+  menuImageUrl: (type: 'ITEM' | 'CATEGORY', id: ID, outletId: ID) => `/api/menu-images/${type}/${id}${query({outletId})}`,
   addPaymentMethod: (name: string) => request<{ id: ID; code: string; name: string }>('/settings/payment-methods', 'POST', { name }),
   saveBranchPaymentMethods: (branchId: ID, paymentMethods: string[]) => request<Branch>(`/settings/branches/${branchId}/payment-methods`, 'PUT', { paymentMethods }),
   savePrintPolicy: (branchId: ID, policy: Omit<PrintPolicy, 'branch_id'>) =>
@@ -131,7 +166,7 @@ export const api = {
   bills: (outletId: ID) => request<Bill[]>(`/bills${query({ outletId })}`),
   bill: (id: ID) => request<Bill>(`/bills/${id}`),
   billChargeMasters: (outletId: ID) => request<BillChargeMaster[]>(`/settings/bill-charges${query({ outletId })}`),
-  saveBillChargeMaster: (outletId: ID, body: { name: string; amount: number; active: boolean }, id?: ID) => request<BillChargeMaster>(`/settings/bill-charges${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', { outletId, ...body }),
+  saveBillChargeMaster: (outletId: ID, body: { name: string; rate: number; active: boolean }, id?: ID) => request<BillChargeMaster>(`/settings/bill-charges${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', { outletId, ...body }),
   deleteBillChargeMaster: (outletId: ID, id: ID) => request<{ status: 'DELETED' | 'DEACTIVATED' }>(`/settings/bill-charges/${id}${query({ outletId })}`, 'DELETE', {}),
   settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: { discountType: 'AMOUNT' | 'PERCENT'; discountValue: number; extraChargeIds: ID[] }) => request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? { discountType: billing.discountType, discountValue: billing.discountValue, extraCharges: billing.extraChargeIds.map(masterId => ({ masterId })) } : {}) }),
   correctBillPayment: (id: ID, version: number, payments: Payment[], reason: string, cashTendered?: number) =>

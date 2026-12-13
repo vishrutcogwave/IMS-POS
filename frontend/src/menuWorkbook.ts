@@ -7,6 +7,7 @@ const columns = [
 
 export async function exportMenuWorkbook(
   items: MenuItem[], categories: Category[], units: MenuUnit[], taxes: MenuTax[], groups: MenuGroup[], filename: string,
+  includeExample = false,
 ) {
   const { Workbook } = await import('exceljs');
   const book = new Workbook();
@@ -23,6 +24,22 @@ export async function exportMenuWorkbook(
       JSON.stringify(item.variants ?? []), JSON.stringify(item.modifiers ?? []),
       groups.find(row => row.id === category?.group_id)?.name ?? '',
     ]);
+  }
+  if (includeExample) {
+    const example = book.addWorksheet('Example');
+    example.mergeCells(1, 1, 1, columns.length);
+    example.getCell(1, 1).value = 'Reference only — this row is not imported. Copy it to the Items sheet and replace the sample values.';
+    example.getCell(1, 1).font = { bold: true, color: { argb: 'FF8C3F1D' } };
+    example.getRow(1).height = 30;
+    example.addRow([]);
+    const header = example.addRow(columns);
+    header.font = { bold: true, color: { argb: 'FF493326' } };
+    example.addRow([
+      'Sample Masala Chai', 'Beverages', 'Kitchen', 'Example item — replace with your dish details.', 50,
+      'Each', 'GST 5%', 5, 'Yes', 'Yes', '', '', 'Beverages',
+    ]);
+    example.views = [{ state: 'frozen', ySplit: 3 }];
+    example.columns.forEach((column, index) => { column.width = index === 3 ? 48 : 22; });
   }
   const file = await book.xlsx.writeBuffer();
   const url = URL.createObjectURL(new Blob([file], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));

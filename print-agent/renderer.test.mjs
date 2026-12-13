@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { render, renderLines, renderStyledLines } from './renderer.mjs';
 const job = {
   document_type: 'KOT', paper_width: 80, template: 'STANDARD',
-  payload: { title: 'KOT', reference: 'K-00001', outlet: 'Garden', order: 'O-00001', table: 'T2', createdAt: '2026-11-18T12:00:00Z',
+  payload: { title: 'KOT', reference: 'K-00001', outlet: 'Garden', order: 'O-00001', table: 'T2', tableSection: 'VIP Bar', createdAt: '2026-11-18T12:00:00Z',
     lines: [{ name: 'Thali', quantity: 2, variant: 'Large', modifiers: [{ name: 'Extra rice' }], notes: 'Less spicy' }] },
 };
 test('KOT includes immutable reference, table, quantities, options and notes', () => {
   const text = render(job).toString('ascii');
-  for (const value of ['K-00001','Garden','O-00001','T2','2 x Thali','Large','Extra rice','Less spicy']) assert.ok(text.includes(value));
+  for (const value of ['K-00001','Garden','O-00001','T2','VIP Bar','2 x Thali','Large','Extra rice','Less spicy']) assert.ok(text.includes(value));
 });
 test('untrusted fields cannot inject ESC/POS control commands', () => {
   const injected = render({ ...job, payload: { ...job.payload, lines: [{ name: 'Food\x1b@\x1dV', quantity: 1, notes: '\x00\x07' }] } });
@@ -45,15 +45,15 @@ test('bill prints signed round-off separately from the final total', () => {
   assert.match(negative, /Round off.*- Rs 0\.01/);
   assert.match(positive, /NET AMOUNT.*Rs 105\.00/);
 });
-test('bill prints extra charges as named lines separate from item subtotal', () => {
+test('bill prints percentage service charges as named rate lines separate from item subtotal', () => {
   const text = render({ ...job, document_type: 'BILL', payload: { ...job.payload,
-    subtotal: 998, discount: 9.98, tax: 49.4, total: 1160,
-    extraCharges: [{ name: 'package extra', amount: 123 }],
+    subtotal: 1088.02, discount: 9.98, tax: 49.4, total: 1127.44,
+    extraCharges: [{ name: 'Service charge', rate: 12, amount: 108 }],
   } }).toString('ascii');
-  assert.match(text, /Items subtotal.*Rs 875\.00/);
-  assert.match(text, /package extra.*\+ Rs 123\.00/);
-  assert.match(text, /Taxable Amount.*Rs 988\.02/);
-  assert.match(text, /NET AMOUNT.*Rs 1160\.00/);
+  assert.match(text, /Items subtotal.*Rs 980\.02/);
+  assert.match(text, /Service charge \(12%\).*\+ Rs 108\.00/);
+  assert.match(text, /Taxable Amount.*Rs 970\.04/);
+  assert.match(text, /NET AMOUNT.*Rs 1127\.44/);
 });
 test('receipt displays a friendly method label while keeping the payment code separate', () => {
   const text = render({ ...job, document_type: 'BILL', payload: { ...job.payload, subtotal: 100, discount: 0, tax: 5, total: 105, payments: [{ method: 'CASH', methodLabel: 'Cash', amount: 105 }] } }).toString('ascii');

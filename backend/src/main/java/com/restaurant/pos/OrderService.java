@@ -22,7 +22,7 @@ public class OrderService {
             if(!Set.of("DRAFT","OPEN","BILL_PENDING","SETTLED","CANCELLED").contains(value)) throw new ApiException(400,"Invalid order status filter");
             filter=" and o.status='"+value+"'";
         }
-        List<Map<String,Object>> orders=db.list("select o.*,o.number as order_number,t.name as table_name from orders o left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where o.tenant_id=? and o.outlet_id=?"+filter+" order by o.created_at desc,o.id",a.tenantId(),outlet);
+        List<Map<String,Object>> orders=db.list("select o.*,o.number as order_number,t.name as table_name,t.section as table_section from orders o left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where o.tenant_id=? and o.outlet_id=?"+filter+" order by o.created_at desc,o.id",a.tenantId(),outlet);
         for(Map<String,Object> order:orders) {
             List<Map<String,Object>> lines=support.lines(a,order,true);
             order.putAll(OperationsMoney.totals(OperationsMoney.price(lines,OperationsMoney.amount(order.get("discount")))));
@@ -35,11 +35,13 @@ public class OrderService {
         order.put("order_number",order.get("number"));
         order.put("items",lines);
         order.putAll(OperationsMoney.totals(OperationsMoney.price(lines.stream().filter(l -> !Boolean.TRUE.equals(l.get("cancelled"))).toList(),OperationsMoney.amount(order.get("discount")))));
-        order.put("table_name",order.get("table_id")==null?null:db.one("select name from restaurant_tables where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,id(order.get("table_id"))).get("name"));
+        Map<String,Object> table=order.get("table_id")==null?Map.of():db.one("select name,section from restaurant_tables where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,id(order.get("table_id")));
+        order.put("table_name",table.get("name")); order.put("table_section",table.get("section"));
         List<Map<String,Object>> kots=db.list("select *,number as kot_number from kots where tenant_id=? and outlet_id=? and order_id=? order by created_at,id",a.tenantId(),outlet,orderId);
         for(Map<String,Object> kot:kots) {
             kot.put("order_number",order.get("number"));
             kot.put("table_name",order.get("table_name"));
+            kot.put("table_section",order.get("table_section"));
             kot.put("service_mode",order.get("service_mode"));
             kot.put("items",kotLines(a,kot));
         }
@@ -265,7 +267,7 @@ public class OrderService {
     }
     public List<Map<String,Object>> kots(Actor a,UUID outlet) {
         db.outlet(a,outlet);
-        List<Map<String,Object>> result=db.list("select k.*,k.number as kot_number,o.number as order_number,o.status as order_status,o.service_mode,t.name as table_name from kots k join orders o on o.tenant_id=k.tenant_id and o.outlet_id=k.outlet_id and o.id=k.order_id left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where k.tenant_id=? and o.tenant_id=? and k.outlet_id=? order by k.created_at desc,k.id",a.tenantId(),a.tenantId(),outlet);
+        List<Map<String,Object>> result=db.list("select k.*,k.number as kot_number,o.number as order_number,o.status as order_status,o.service_mode,t.name as table_name,t.section as table_section from kots k join orders o on o.tenant_id=k.tenant_id and o.outlet_id=k.outlet_id and o.id=k.order_id left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where k.tenant_id=? and o.tenant_id=? and k.outlet_id=? order by k.created_at desc,k.id",a.tenantId(),a.tenantId(),outlet);
         for(Map<String,Object> kot:result) kot.put("items",kotLines(a,kot)); return result;
     }
     private List<Map<String,Object>> kotLines(Actor a,Map<String,Object> kot) {

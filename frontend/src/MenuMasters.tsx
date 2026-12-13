@@ -66,9 +66,9 @@ export function ItemWorkbookActions({ outletId, items, categories, units, taxes,
       {!open && action.feedback}
     </div>
     {open && <Modal title="Import outlet items" onClose={() => setOpen(false)} wide noClose={action.busy}>
-      <p>This workbook can add items and create missing groups, categories, units and tax records for this outlet. Outlets and tables are set up separately.</p>
+      <p>This workbook can add items and create missing groups, categories, units and tax records for this outlet. The template includes a separate Example sheet; only rows in the Items sheet are imported. Outlets and tables are set up separately.</p>
       <div className="toolbar"><Button className="secondary" disabled={action.busy} onClick={() =>
-        void action.run(() => exportMenuWorkbook([], [], [], [], [], 'pos-item-import-template'))}>Download template</Button></div>
+        void action.run(() => exportMenuWorkbook([], [], [], [], [], 'pos-item-import-template', true))}>Download template</Button></div>
       <Field label="Item workbook" hint=".xlsx, up to 200 items and 2 MB.">
         <input type="file" accept=".xlsx" disabled={action.busy} onChange={event => {
           setFile(event.target.files?.[0]); setPreview(undefined); setRows([]); setRevalidate(false); action.clear();

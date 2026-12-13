@@ -46,8 +46,14 @@ public class CatalogService {
         catalogOutlet.put("payment_method_labels", methodLabels);
         result.put("outlet", catalogOutlet);
         result.put("groups", db.list("select id,outlet_id,name from menu_groups where tenant_id=? and outlet_id=? order by name,id", actor.tenantId(), outletId));
-        result.put("categories", db.list("select * from categories where tenant_id=? and outlet_id=? order by sort_order,name", actor.tenantId(), outletId));
-        result.put("items", db.list("select * from menu_items where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
+        result.put("categories", db.list("""
+                select c.*,(select image.entity_id from menu_images image where image.tenant_id=c.tenant_id and image.outlet_id=c.outlet_id and image.entity_type='CATEGORY' and image.entity_id=c.id) as image_id
+                from categories c where c.tenant_id=? and c.outlet_id=? order by c.sort_order,c.name
+                """, actor.tenantId(), outletId));
+        result.put("items", db.list("""
+                select m.*,(select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id
+                from menu_items m where m.tenant_id=? and m.outlet_id=? order by m.name
+                """, actor.tenantId(), outletId));
         result.put("units", db.list("select id,outlet_id,name from menu_units where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         result.put("taxes", db.list("select id,outlet_id,name,rate from menu_taxes where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
         List<Map<String, Object>> tables = db.list("""
@@ -201,6 +207,8 @@ public class CatalogService {
             } else {
                 if (outletId == null) throw new ApiException(400, "Select an outlet to manage this master.");
                 db.outlet(actor, outletId);
+                if ("items".equals(kind)) db.update("delete from menu_images where tenant_id=? and outlet_id=? and entity_type='ITEM' and entity_id=?",actor.tenantId(),outletId,id);
+                if ("categories".equals(kind)) db.update("delete from menu_images where tenant_id=? and outlet_id=? and entity_type='CATEGORY' and entity_id=?",actor.tenantId(),outletId,id);
                 removed = db.update("delete from " + table + " where tenant_id=? and outlet_id=? and id=?", actor.tenantId(), outletId, id);
             }
             if (removed == 0) throw new ApiException(404, "Master not found in the selected scope.");
@@ -236,6 +244,7 @@ public class CatalogService {
             }
             db.update("delete from category_routes where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("delete from branch_printer_settings where tenant_id=? and outlet_id=?", actor.tenantId(), id);
+            db.update("delete from menu_images where tenant_id=? and outlet_id=?",actor.tenantId(),id);
             db.update("delete from menu_items where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("delete from categories where tenant_id=? and outlet_id=?", actor.tenantId(), id);
             db.update("delete from menu_groups where tenant_id=? and outlet_id=?", actor.tenantId(), id);

@@ -36,15 +36,27 @@ public final class SessionFilter extends OncePerRequestFilter {
         try {
             boolean write = !SAFE.contains(request.getMethod());
             if (write) {
+                String path = request.getRequestURI();
+                boolean menuImageUpload = "PUT".equals(request.getMethod())
+                        && path.matches("^/api/settings/menu-images/(ITEM|CATEGORY)/[0-9a-fA-F-]{36}$");
+                boolean customerPageImageUpload = "POST".equals(request.getMethod())
+                        && path.equals("/api/settings/customer-page/images");
+                boolean imageUpload = menuImageUpload || customerPageImageUpload;
                 sameOrigin(request);
-                if (request.getContentLengthLong() > 1_048_576) throw new ApiException(413, "Request body is too large.");
+                long maxBodyBytes = imageUpload ? 11L * 1024 * 1024 : 1_048_576L;
+                if (request.getContentLengthLong() > maxBodyBytes) throw new ApiException(413, "Request body is too large.");
                 String type = request.getContentType();
                 try {
-                    if (type == null || !MediaType.APPLICATION_JSON.isCompatibleWith(MediaType.parseMediaType(type))) {
-                        throw new ApiException(415, "Use application/json for API writes.");
+                    MediaType expected = imageUpload ? MediaType.MULTIPART_FORM_DATA : MediaType.APPLICATION_JSON;
+                    if (type == null || !expected.isCompatibleWith(MediaType.parseMediaType(type))) {
+                        throw new ApiException(415, imageUpload
+                                ? "Use multipart/form-data for menu image uploads."
+                                : "Use application/json for API writes.");
                     }
                 } catch (org.springframework.http.InvalidMediaTypeException ex) {
-                    throw new ApiException(415, "Use application/json for API writes.");
+                    throw new ApiException(415, imageUpload
+                            ? "Use multipart/form-data for menu image uploads."
+                            : "Use application/json for API writes.");
                 }
             }
             String path = request.getRequestURI();

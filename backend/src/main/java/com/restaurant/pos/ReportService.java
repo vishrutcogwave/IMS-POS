@@ -172,6 +172,23 @@ public class ReportService {
                 columns=List.of("outlet","bill_number","date","time","before_rounding","rounding","grand","status");
                 sums=List.of("before_rounding","rounding","grand"); order="outlet,date desc,time desc,bill_number";
             }
+            case "service-charges" -> {
+                sql="""
+                    select o.name as outlet,b.number as bill_number,
+                           charge->>'name' as service_charge,
+                           nullif(charge->>'rate','')::numeric as rate,
+                           to_char(b.settled_at at time zone o.timezone,'DD/MM/YYYY') as date,
+                           to_char(b.settled_at at time zone o.timezone,'HH24:MI:SS') as time,
+                           (charge->>'amount')::numeric as amount
+                    from bills b join outlets o on (o.tenant_id,o.id)=(b.tenant_id,b.outlet_id)
+                    cross join scope s cross join lateral jsonb_array_elements(b.extra_charges) charge
+                    where b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id
+                      and b.status='PAID' and not b.non_chargeable
+                      and b.settled_at>=s.from_at and b.settled_at<s.to_at
+                    """;
+                columns=List.of("outlet","bill_number","date","time","service_charge","rate","amount");
+                sums=List.of("amount"); order="outlet,date desc,time desc,bill_number,service_charge";
+            }
             case "chance-outlet-summary" -> {
                 sql="""
                     select o.id as outlet_id,o.name,count(b.id) as bill_count,
@@ -212,9 +229,9 @@ public class ReportService {
                 columns=List.of("method","payment_count","bill_count","total"); sums=List.of("payment_count","total"); order="total desc,method";
             }
             case "payment-details" -> {
-                sql="select p.id,"+branchColumn+" as branch,b.settled_at,b.number as bill_number,o.number as order_number,t.name as table_name,p.method,p.reference,p.amount"
+                sql="select p.id,"+branchColumn+" as branch,b.settled_at,b.number as bill_number,o.number as order_number,t.name as table_name,t.section as table_section,p.method,p.reference,p.amount"
                         +paymentRows;
-                columns=List.of("id","branch","settled_at","bill_number","order_number","table_name","method","reference","amount");
+                columns=List.of("id","branch","settled_at","bill_number","order_number","table_name","table_section","method","reference","amount");
                 sums=List.of("amount"); order="settled_at desc,bill_number,id";
             }
             case "tax-settlement" -> {
@@ -222,13 +239,13 @@ public class ReportService {
                 columns=List.of("tax_rate","quantity","subtotal","discount","taxable","tax","total"); sums=List.of("quantity","subtotal","discount","taxable","tax","total"); order="tax_rate";
             }
             case "kot-register" -> {
-                sql="select k.id,k.number,k.order_id,j.payload->>'order' as order_number,j.payload->>'table' as table_name,j.payload->>'serviceMode' as service_mode,k.status,k.reason,k.created_at,j.payload->'lines' as items,"+branchColumn+" as branch,coalesce((select sum(ki.quantity) from kot_items ki where ki.tenant_id=s.tenant_id and ki.kot_id=k.id),0) as quantity from kots k join print_jobs j on j.tenant_id=k.tenant_id and j.outlet_id=k.outlet_id and j.reference_id=k.id and j.document_type='KOT' and j.original_job_id is null cross join scope s where k.tenant_id=s.tenant_id and j.tenant_id=s.tenant_id and k.outlet_id=s.outlet_id and k.created_at>=s.from_at and k.created_at<s.to_at";
-                columns=List.of("id","number","order_id","order_number","table_name","service_mode","status","reason","created_at","items","branch","quantity"); sums=List.of("quantity"); order="created_at desc,id";
+                sql="select k.id,k.number,k.order_id,j.payload->>'order' as order_number,j.payload->>'table' as table_name,coalesce(j.payload->>'tableSection',t.section) as table_section,j.payload->>'serviceMode' as service_mode,k.status,k.reason,k.created_at,j.payload->'lines' as items,"+branchColumn+" as branch,coalesce((select sum(ki.quantity) from kot_items ki where ki.tenant_id=s.tenant_id and ki.kot_id=k.id),0) as quantity from kots k join print_jobs j on j.tenant_id=k.tenant_id and j.outlet_id=k.outlet_id and j.reference_id=k.id and j.document_type='KOT' and j.original_job_id is null join orders o on (o.tenant_id,o.outlet_id,o.id)=(k.tenant_id,k.outlet_id,k.order_id) left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id) cross join scope s where k.tenant_id=s.tenant_id and j.tenant_id=s.tenant_id and k.outlet_id=s.outlet_id and k.created_at>=s.from_at and k.created_at<s.to_at";
+                columns=List.of("id","number","order_id","order_number","table_name","table_section","service_mode","status","reason","created_at","items","branch","quantity"); sums=List.of("quantity"); order="created_at desc,id";
             }
             case "nc-kots" -> {
                 sql="""
                     select k.id,k.nc_department_name as department,k.number as kot_number,o.number as order_number,
-                           t.name as table_name,k.status,k.nc_reason as nc_reason,k.reason as void_reason,k.created_at,%s as branch,
+                           t.name as table_name,t.section as table_section,k.status,k.nc_reason as nc_reason,k.reason as void_reason,k.created_at,%s as branch,
                            (select sum(i.quantity) from kot_items i where i.tenant_id=k.tenant_id and i.kot_id=k.id) as quantity
                     from kots k join orders o on (o.tenant_id,o.outlet_id,o.id)=(k.tenant_id,k.outlet_id,k.order_id)
                     left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id)
@@ -236,7 +253,7 @@ public class ReportService {
                     where k.tenant_id=s.tenant_id and k.outlet_id=s.outlet_id and k.nc_department_id is not null
                       and k.created_at>=s.from_at and k.created_at<s.to_at
                     """.formatted(branchColumn);
-                columns=List.of("id","department","kot_number","order_number","table_name","status","nc_reason","void_reason","created_at","branch","quantity");
+                columns=List.of("id","department","kot_number","order_number","table_name","table_section","status","nc_reason","void_reason","created_at","branch","quantity");
                 sums=List.of("quantity"); order="department,created_at desc,id";
             }
             case "kot-cancellations","bill-reprints","bill-cancellations","bill-modifications","table-activity" -> {

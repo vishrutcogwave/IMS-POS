@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Minus, Plus, ReceiptText, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import { Button, Field, Modal, money } from './ui';
+import { MenuItemImage } from './MenuItemImage';
 import type { PriceOption } from './types';
 
 type Item = {
@@ -10,7 +11,9 @@ type Item = {
   category_id: string;
   category_name: string;
   category_sort_order: number;
+  category_image_id?: string | null;
   name: string;
+  image_id?: string | null;
   description: string;
   price: number | string;
   available: boolean;
@@ -18,12 +21,36 @@ type Item = {
   variants: PriceOption[];
   modifiers: PriceOption[];
 };
-type TableInfo = { table_name: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[] };
+type CustomerPage = { instagramUrl?: string; facebookUrl?: string; images?: { id: string; sort_order: number }[] };
+type TableInfo = { table_name: string; table_section?: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[]; customer_page?: CustomerPage };
 type CartLine = { key: string; menuItemId: string; quantity: number; variant: string; modifiers: string[] };
 type Cart = Record<string, CartLine>;
 type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number; variant?: string; modifiers?: { name: string }[]; declined_quantity?: number; decline_reason?: string }[] };
-type MenuCategory = { id: string; name: string; sortOrder: number; items: Item[] };
+type MenuCategory = { id: string; name: string; sortOrder: number; imageId?: string | null; items: Item[] };
 type MenuGroup = { id: string; name: string; categories: MenuCategory[] };
+
+function CustomerPageShowcase({ page, token, outletName }: { page?: CustomerPage; token: string; outletName: string }) {
+  const images = page?.images || [];
+  const [active, setActive] = useState(0);
+  useEffect(() => { setActive(0); }, [token, images.length]);
+  if (!images.length && !page?.instagramUrl && !page?.facebookUrl) return null;
+  const move = (delta: number) => setActive(index => (index + delta + images.length) % images.length);
+  return <section className="customer-showcase" aria-label={`${outletName} highlights`}>
+    {images.length > 0 && <div className="customer-showcase-slider">
+      <img src={`/api/qr/public/${encodeURIComponent(token)}/customer-page/images/${images[active]?.id}`} alt={`${outletName} highlight ${active + 1}`} />
+      {images.length > 1 && <>
+        <button type="button" className="customer-slide-arrow previous" aria-label="Previous photo" onClick={() => move(-1)}>‹</button>
+        <button type="button" className="customer-slide-arrow next" aria-label="Next photo" onClick={() => move(1)}>›</button>
+        <div className="customer-slide-dots" role="tablist" aria-label="Choose a photo">{images.map((image, index) => <button key={image.id} type="button" role="tab" aria-label={`Show photo ${index + 1}`} aria-selected={active === index} className={active === index ? 'active' : ''} onClick={() => setActive(index)} />)}</div>
+      </>}
+    </div>}
+    {(page?.instagramUrl || page?.facebookUrl) && <nav className="customer-social-links" aria-label="Social media">
+      <span>Follow us</span>
+      {page.instagramUrl && <a href={page.instagramUrl} target="_blank" rel="noopener noreferrer" aria-label="Open Instagram profile"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle className="social-icon-dot" cx="17.5" cy="6.8" r="1"/></svg></a>}
+      {page.facebookUrl && <a href={page.facebookUrl} target="_blank" rel="noopener noreferrer" aria-label="Open Facebook page"><svg viewBox="0 0 24 24" aria-hidden="true"><path className="facebook-mark" d="M14.1 21v-8.2h2.8l.4-3.2h-3.2V7.5c0-.9.3-1.5 1.6-1.5h1.7V3.1c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.3H8v3.2h2.8V21z"/></svg></a>}
+    </nav>}
+  </section>;
+}
 
 const call = async <T,>(path: string, method = 'GET', body?: unknown): Promise<T> => {
   const response = await fetch('/api/qr/public/' + path, {
@@ -108,7 +135,7 @@ export default function QrGuestPage({ token }: { token: string }) {
       if (!matches) continue;
       if (!groups.has(item.group_id)) groups.set(item.group_id, new Map());
       const categories = groups.get(item.group_id)!;
-      if (!categories.has(item.category_id)) categories.set(item.category_id, { id: item.category_id, name: item.category_name, sortOrder: Number(item.category_sort_order || 0), items: [] });
+      if (!categories.has(item.category_id)) categories.set(item.category_id, { id: item.category_id, name: item.category_name, sortOrder: Number(item.category_sort_order || 0), imageId: item.category_image_id, items: [] });
       categories.get(item.category_id)!.items.push(item);
     }
     return [...groups.entries()].map(([groupId, categories]) => {
@@ -204,7 +231,8 @@ export default function QrGuestPage({ token }: { token: string }) {
 
   if (!table && !error) return <div className="qr-guest-shell"><p>Opening table menu…</p></div>;
   return <main className="qr-guest-shell">
-    <header className="qr-guest-header"><div className="qr-restaurant-mark" aria-hidden="true">{(table?.restaurant_name || 'R').slice(0, 1).toLocaleUpperCase()}</div><div className="qr-restaurant-copy"><span className="eyebrow">{table?.restaurant_name || 'RESTAURANT'}</span><h1>{table?.outlet_name || 'Menu'}</h1><p>Freshly prepared, just for you</p></div>{table && <span className="qr-table-pill">Table {table.table_name}</span>}</header>
+    <header className="qr-guest-header"><div className="qr-restaurant-mark" aria-hidden="true">{(table?.restaurant_name || 'R').slice(0, 1).toLocaleUpperCase()}</div><div className="qr-restaurant-copy"><span className="eyebrow">{table?.restaurant_name || 'RESTAURANT'}</span><h1>{table?.outlet_name || 'Menu'}</h1><p>Freshly prepared, just for you</p></div>{table && <span className="qr-table-pill">{table.table_section ? `${table.table_section} · ` : ''}Table {table.table_name}</span>}</header>
+    <CustomerPageShowcase page={table?.customer_page} token={token} outletName={table?.outlet_name || 'Our outlet'} />
     {error && <div className="notice error" role="alert">{error}</div>}
     {notice && <div className="notice success" role="status">{notice}</div>}
     {!signed ? <form className="card qr-guest-card" onSubmit={event => void signIn(event)}>
@@ -228,8 +256,9 @@ export default function QrGuestPage({ token }: { token: string }) {
         {visibleGroups.length ? visibleGroups.map(group => <section className="qr-menu-group" id={`qr-menu-group-${group.id}`} key={group.id}>
           <h3>{group.name}</h3>
           {group.categories.map(category => <section className="qr-menu-category" id={`qr-menu-category-${category.id}`} key={category.id}>
-            <h4>{category.name}</h4>
+          <div className="qr-category-heading"><h4>{category.name}</h4>{category.imageId && <img className="qr-category-image" loading="lazy" src={`/api/qr/public/${encodeURIComponent(token)}/images/CATEGORY/${category.imageId}`} alt={`${category.name} category`} />}</div>
             {category.items.map(item => <article className="qr-menu-item" key={item.id}>
+              <MenuItemImage className="qr-menu-item-image" src={item.image_id ? `/api/qr/public/${encodeURIComponent(token)}/images/ITEM/${item.image_id}` : null} alt={item.name} />
               <div className="qr-menu-item-info"><div className="qr-diet-tag"><span className={`diet-mark ${item.vegetarian ? 'veg' : 'nonveg'}`} aria-hidden="true"><i /></span><span>{item.vegetarian ? 'Vegetarian' : 'Non-vegetarian'}</span></div><strong>{item.name}</strong>{item.description && <p>{item.description}</p>}
                 <div className="qr-menu-item-bottom"><b>{money(item.variants?.length ? Math.min(...item.variants.map(option => Number(option.price))) : item.price, table?.currency || 'INR')}{item.variants?.length ? <small className="qr-price-from"> · variants</small> : null}</b>{item.available ? (item.variants?.length || item.modifiers?.length ? <button type="button" className="qr-add-button" onClick={() => chooseItem(item)}><Plus size={16} />Choose options</button> : cart[lineKey(item.id, '', [])]?.quantity ? <div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(lineKey(item.id, '', []), -1)}><Minus size={16} /></button><span aria-live="polite">{cart[lineKey(item.id, '', [])]?.quantity || 0}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(lineKey(item.id, '', []), 1)}><Plus size={16} /></button></div> : <button type="button" className="qr-add-button" onClick={() => addToCart(item)}><Plus size={16} />Add</button>) : <span className="qr-unavailable">Currently unavailable</span>}</div>
               </div>

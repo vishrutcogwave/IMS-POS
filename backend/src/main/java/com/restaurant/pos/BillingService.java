@@ -23,7 +23,7 @@ public class BillingService {
         for(Map<String,Object> row:rows) { Object billItemId=row.get("id"); Map<String,Object> snapshot=object(row.get("snapshot")); snapshot.remove("id"); snapshot.remove("quantity"); snapshot.remove("tenant_id"); row.putAll(snapshot); row.put("bill_item_id",billItemId); }
         return rows;
     }
-    private List<Map<String,Object>> resolveCharges(Actor a,UUID outlet,List<OperationsDtos.ExtraCharge> requested,List<Map<String,Object>> existing) {
+    private List<Map<String,Object>> resolveCharges(Actor a,UUID outlet,List<OperationsDtos.ExtraCharge> requested,List<Map<String,Object>> existing,BigDecimal discountedSubtotal) {
         if(requested==null) return existing==null?List.of():existing;
         Map<String,Map<String,Object>> prior=new HashMap<>();
         for(Map<String,Object> charge:existing==null?List.<Map<String,Object>>of():existing) prior.put(text(charge.get("masterId")),charge);
@@ -32,11 +32,20 @@ public class BillingService {
             UUID master=selection.masterId();
             if(!unique.add(master)) throw new ApiException(422,"Select each extra charge only once.");
             Map<String,Object> old=prior.get(master.toString());
+            if(old!=null && old.get("rate")!=null) {
+                BigDecimal rate=OperationsMoney.amount(old.get("rate"));
+                BigDecimal amount=OperationsMoney.money(discountedSubtotal.multiply(rate).divide(new BigDecimal("100"),2,java.math.RoundingMode.HALF_UP));
+                Map<String,Object> snapshot=new LinkedHashMap<>(old); snapshot.put("amount",amount); result.add(snapshot); continue;
+            }
             if(old!=null) { result.add(old); continue; }
-            List<Map<String,Object>> rows=db.list("select id,name,amount from bill_charge_masters where tenant_id=? and outlet_id=? and id=? and active=true",a.tenantId(),outlet,master);
-            if(rows.isEmpty()) throw new ApiException(422,"An extra charge is unavailable in this outlet. Refresh the charge list and retry.");
+            List<Map<String,Object>> rows=db.list("select id,name,rate from bill_charge_masters where tenant_id=? and outlet_id=? and id=? and active=true and rate is not null",a.tenantId(),outlet,master);
+            if(rows.isEmpty()) {
+                throw new ApiException(422,"A service charge is unavailable in this outlet. Refresh the service-charge list and retry.");
+            }
             Map<String,Object> row=rows.getFirst();
-            result.add(Map.of("masterId",master.toString(),"name",text(row.get("name")),"amount",OperationsMoney.amount(row.get("amount"))));
+            BigDecimal rate=OperationsMoney.amount(row.get("rate"));
+            BigDecimal amount=OperationsMoney.money(discountedSubtotal.multiply(rate).divide(new BigDecimal("100"),2,java.math.RoundingMode.HALF_UP));
+            Map<String,Object> snapshot=new LinkedHashMap<>(); snapshot.put("masterId",master.toString()); snapshot.put("name",text(row.get("name"))); snapshot.put("rate",rate); snapshot.put("amount",amount); result.add(snapshot);
         }
         return result;
     }
@@ -52,6 +61,19 @@ public class BillingService {
     }
     private BigDecimal chargeTotal(List<Map<String,Object>> charges) {
         return OperationsMoney.money(charges.stream().map(charge->OperationsMoney.amount(charge.get("amount"))).reduce(OperationsMoney.ZERO,BigDecimal::add));
+    }
+    private List<Map<String,Object>> repriceCharges(List<Map<String,Object>> lines,List<Map<String,Object>> charges) {
+        BigDecimal discountedSubtotal=OperationsMoney.money(lines.stream().map(line->OperationsMoney.amount(line.get("subtotal")).subtract(OperationsMoney.amount(line.get("discount")))).reduce(OperationsMoney.ZERO,BigDecimal::add));
+        List<Map<String,Object>> result=new ArrayList<>();
+        for(Map<String,Object> charge:charges) {
+            Map<String,Object> snapshot=new LinkedHashMap<>(charge);
+            if(snapshot.get("rate")!=null) {
+                BigDecimal rate=OperationsMoney.amount(snapshot.get("rate"));
+                snapshot.put("amount",OperationsMoney.money(discountedSubtotal.multiply(rate).divide(new BigDecimal("100"),2,java.math.RoundingMode.HALF_UP)));
+            }
+            result.add(snapshot);
+        }
+        return result;
     }
     private Map<String,Object> totalsWithCharges(List<Map<String,Object>> lines,List<Map<String,Object>> charges,boolean roundOffEnabled) {
         Map<String,Object> totals=OperationsMoney.totals(lines); BigDecimal amount=chargeTotal(charges);
@@ -78,8 +100,9 @@ public class BillingService {
         Map<String,Object> order = new LinkedHashMap<>(support.order(a,id(bill.get("order_id")),false));
         order.put("order_number",order.get("number"));
         if (order.get("table_id") != null) {
-            order.put("table_name",db.one("select name from restaurant_tables where tenant_id=? and outlet_id=? and id=?",
-                    a.tenantId(),outlet,id(order.get("table_id"))).get("name"));
+            Map<String,Object> table=db.one("select name,section from restaurant_tables where tenant_id=? and outlet_id=? and id=?",
+                    a.tenantId(),outlet,id(order.get("table_id")));
+            order.put("table_name",table.get("name")); order.put("table_section",table.get("section"));
         }
         bill.put("bill_number",bill.get("number"));
         bill.put("order_number",order.get("number"));
@@ -119,8 +142,7 @@ public class BillingService {
         List<Map<String,Object>> priced=OperationsMoney.price(snapshots,chosenDiscount);
         if(request.ncBill() && (request.groups()!=null || lines.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable")))))
             throw new ApiException(422,"An NC bill requires a single bill containing only items sent on NC KOTs.");
-        if(request.groups()!=null && request.extraCharges()!=null && !request.extraCharges().isEmpty()) throw new ApiException(422,"Extra charges can be added only to a single bill, not split bills.");
-        if(request.ncBill() && request.extraCharges()!=null && !request.extraCharges().isEmpty()) throw new ApiException(422,"Extra charges cannot be added to a zero-amount NC bill.");
+        if(request.ncBill() && request.extraCharges()!=null && !request.extraCharges().isEmpty()) throw new ApiException(422,"Service charges cannot be added to a zero-amount NC bill.");
         List<List<Map<String,Object>>> groups=split(priced,request.groups());
         List<Map<String,Object>> receiptPrinters=printing.receiptPrinters(a,outlet);
         boolean printBeforePayment=printing.autoPrint(a,outlet,"bill_before_payment");
@@ -131,7 +153,8 @@ public class BillingService {
         for(List<Map<String,Object>> group:groups) {
             boolean nc=group.stream().allMatch(line -> Boolean.TRUE.equals(line.get("non_chargeable")));
             List<Map<String,Object>> oldCharges=editingBill==null?List.of():objects(editingBill.get("extra_charges"));
-            List<Map<String,Object>> charges=request.groups()==null?resolveCharges(a,outlet,request.extraCharges(),oldCharges):List.of();
+            BigDecimal chargeBase=OperationsMoney.amount(group.stream().map(line->OperationsMoney.amount(line.get("subtotal")).subtract(OperationsMoney.amount(line.get("discount")))).reduce(OperationsMoney.ZERO,BigDecimal::add));
+            List<Map<String,Object>> charges=resolveCharges(a,outlet,request.extraCharges(),oldCharges,chargeBase);
             Map<String,Object> totals=totalsWithCharges(group,charges,roundingEnabled);
             UUID bill=editingBill==null?UUID.randomUUID():id(editingBill);
             OperationsSupport.NumberedDocument allocated=editingBill==null?support.billNumber(a,outlet,nc):null;
@@ -216,14 +239,15 @@ public class BillingService {
         Map<String,Object> order=support.order(a,id(bill.get("order_id")),true);
         if(!"BILL_PENDING".equals(order.get("status"))) throw new ApiException(409,"Order is not awaiting payment");
         List<Map<String,Object>> beforeCharges=objects(bill.get("extra_charges"));
-        List<Map<String,Object>> charges=resolveCharges(a,outletId,request.extraCharges(),beforeCharges);
-        if(Boolean.TRUE.equals(bill.get("non_chargeable")) && !charges.isEmpty()) throw new ApiException(422,"NC bills cannot include extra charges.");
         List<Map<String,Object>> existingItems=items(a,bill);
         List<Map<String,Object>> lineSnapshots=existingItems.stream().map(row->object(row.get("snapshot"))).toList();
         BigDecimal itemsSubtotal=lineSnapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
         BigDecimal requestedDiscount=request.discountValue()==null?OperationsMoney.amount(bill.get("discount")):discountAmount(request.discountType(),request.discountValue(),itemsSubtotal);
         support.assertDiscountIncrease(a,itemsSubtotal,OperationsMoney.amount(bill.get("discount")),requestedDiscount);
         List<Map<String,Object>> priced=OperationsMoney.price(lineSnapshots,requestedDiscount);
+        BigDecimal chargeBase=OperationsMoney.amount(priced.stream().map(line->OperationsMoney.amount(line.get("subtotal")).subtract(OperationsMoney.amount(line.get("discount")))).reduce(OperationsMoney.ZERO,BigDecimal::add));
+        List<Map<String,Object>> charges=resolveCharges(a,outletId,request.extraCharges(),beforeCharges,chargeBase);
+        if(Boolean.TRUE.equals(bill.get("non_chargeable")) && !charges.isEmpty()) throw new ApiException(422,"NC bills cannot include service charges.");
         Map<String,Object> totals=totalsWithCharges(priced,charges,Boolean.TRUE.equals(bill.get("rounding_enabled")));
         Map<String,Object> settledBill=new LinkedHashMap<>(bill);
         for(String key:List.of("subtotal","discount","tax","total")) settledBill.put(key,totals.get(key));
@@ -389,9 +413,9 @@ public class BillingService {
         List<Map<String,Object>> snapshots=rows.stream().map(row -> object(row.get("snapshot"))).toList();
         BigDecimal itemSubtotal=snapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
         BigDecimal newDiscount=OperationsMoney.money(request.discount()); support.assertDiscountIncrease(a,itemSubtotal,OperationsMoney.amount(bill.get("discount")),newDiscount);
-        List<Map<String,Object>> priced=OperationsMoney.price(snapshots,newDiscount); Map<String,Object> totals=totalsWithCharges(priced,objects(bill.get("extra_charges")),Boolean.TRUE.equals(bill.get("rounding_enabled")));
+        List<Map<String,Object>> priced=OperationsMoney.price(snapshots,newDiscount); List<Map<String,Object>> charges=repriceCharges(priced,objects(bill.get("extra_charges"))); Map<String,Object> totals=totalsWithCharges(priced,charges,Boolean.TRUE.equals(bill.get("rounding_enabled")));
         for(int i=0;i<rows.size();i++) db.update("update bill_items set snapshot=?::jsonb where tenant_id=? and bill_id=? and id=?",db.json(priced.get(i)),a.tenantId(),billId,id(rows.get(i)));
-        db.update("update bills set subtotal=?,discount=?,tax=?,total=?,round_off_amount=?,reason=?,version=version+1 where tenant_id=? and outlet_id=? and id=?",totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),request.reason(),a.tenantId(),outlet,billId);
+        db.update("update bills set subtotal=?,discount=?,tax=?,total=?,round_off_amount=?,extra_charges=?::jsonb,reason=?,version=version+1 where tenant_id=? and outlet_id=? and id=?",totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),db.json(charges),request.reason(),a.tenantId(),outlet,billId);
         db.update("update orders set discount=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.discount(),a.tenantId(),outlet,id(bill.get("order_id")));
         db.audit(a,outlet,"BILL_MODIFY","BILL",billId,request.reason(),Map.of("number",bill.get("number"),"before",Map.of("subtotal",bill.get("subtotal"),"discount",bill.get("discount"),"tax",bill.get("tax"),"total",bill.get("total")),"after",totals));
         return detail(a,billId);
@@ -447,14 +471,15 @@ public class BillingService {
             snapshots.add(snapshot); rowIds.add(rowId); orderItemIds.add(orderItem);
         }
         List<Map<String,Object>> priced=OperationsMoney.price(snapshots,OperationsMoney.amount(bill.get("discount")));
-        Map<String,Object> totals=totalsWithCharges(priced,objects(bill.get("extra_charges")),Boolean.TRUE.equals(bill.get("rounding_enabled")));
+        List<Map<String,Object>> charges=repriceCharges(priced,objects(bill.get("extra_charges")));
+        Map<String,Object> totals=totalsWithCharges(priced,charges,Boolean.TRUE.equals(bill.get("rounding_enabled")));
         if(Boolean.TRUE.equals(bill.get("non_chargeable")) && priced.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable"))))
             throw new ApiException(422,"An NC bill can only contain non-chargeable items.");
         Map<String,Object> before=Map.of("subtotal",bill.get("subtotal"),"discount",bill.get("discount"),"tax",bill.get("tax"),"total",bill.get("total"),"items",beforeRows.stream().map(r -> r.get("snapshot")).toList());
         db.update("delete from bill_items where tenant_id=? and bill_id=?",a.tenantId(),billId);
         for(int i=0;i<priced.size();i++) db.update("insert into bill_items(id,tenant_id,bill_id,order_item_id,quantity,snapshot) values(?,?,?,?,?,?::jsonb)",rowIds.get(i),a.tenantId(),billId,orderItemIds.get(i),priced.get(i).get("quantity"),db.json(priced.get(i)));
-        db.update("update bills set subtotal=?,discount=?,tax=?,total=?,round_off_amount=?,reason=?,status=case when status='EDITING' then 'OPEN' else status end,version=version+1 where tenant_id=? and outlet_id=? and id=?",
-                totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),request.reason(),a.tenantId(),outlet,billId);
+        db.update("update bills set subtotal=?,discount=?,tax=?,total=?,round_off_amount=?,extra_charges=?::jsonb,reason=?,status=case when status='EDITING' then 'OPEN' else status end,version=version+1 where tenant_id=? and outlet_id=? and id=?",
+                totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),db.json(charges),request.reason(),a.tenantId(),outlet,billId);
         if("EDITING".equals(status)) db.update("update orders set status='BILL_PENDING',version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=? and status='OPEN'",a.tenantId(),outlet,id(bill.get("order_id")));
         printing.supersedePendingBillPreviews(a,outlet,billId,"Superseded by modified bill items");
         Map<String,Object> after=Map.of("subtotal",totals.get("subtotal"),"discount",totals.get("discount"),"tax",totals.get("tax"),"total",totals.get("total"),"items",priced);

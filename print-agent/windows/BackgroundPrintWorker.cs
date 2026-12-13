@@ -278,6 +278,7 @@ internal sealed class BackgroundPrintWorker
         Labeled("Order",Text(payload,"order"));
         Labeled(kot ? "KOT No" : "Bill No",Text(payload,"reference"));
         Labeled("Table",Text(payload,"table"));
+        Labeled("Section",Text(payload,"tableSection"));
         Labeled("Service",Text(payload,"serviceMode"));
         Labeled("Steward",Text(payload,"waiterName"));
         Labeled("Pax",Text(payload,"covers"));
@@ -367,11 +368,11 @@ internal sealed class BackgroundPrintWorker
             Pair("Items subtotal",currency+" "+FormatAmount(itemSubtotal));
             if (chargeRows.ValueKind==JsonValueKind.Array)
                 foreach (var charge in chargeRows.EnumerateArray())
-                    Pair(Text(charge,"name") is { Length: > 0 } chargeName ? chargeName : "Extra charge",
+                    Pair((Text(charge,"name") is { Length: > 0 } chargeName ? chargeName : "Service charge")+(Text(charge,"rate") is { Length: > 0 } chargeRate ? " ("+chargeRate+"%)" : ""),
                         "+ "+currency+" "+FormatAmount(Text(charge,"amount")));
             decimal discount=ToDecimal(Text(payload,"discount"));
             if (discount!=0) Pair("Discount","- "+currency+" "+FormatAmount(discount));
-            Pair("Taxable Amount",currency+" "+FormatAmount(subtotal-discount));
+            Pair("Taxable Amount",currency+" "+FormatAmount(subtotal-discount-chargeTotal));
             Pair("Tax",currency+" "+FormatAmount(Text(payload,"tax")));
             decimal rounding=ToDecimal(Text(payload,"rounding"));
             if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+" "+FormatAmount(Math.Abs(rounding)));
