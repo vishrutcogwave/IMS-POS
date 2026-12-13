@@ -78,9 +78,26 @@ test('customer QR menu shows item photos and SVG defaults without narrow-screen 
       documentWidth: document.documentElement.scrollWidth,
       items: document.querySelectorAll('.qr-menu-item').length,
       imageAreas: [...document.querySelectorAll('.qr-menu-item-image')].map(image => Math.round(image.getBoundingClientRect().width)),
+      header: (() => {
+        const rect = selector => {
+          const element = document.querySelector(selector);
+          if (!element || getComputedStyle(element).display === 'none') return null;
+          const box = element.getBoundingClientRect();
+          return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+        };
+        return { mark: rect('.qr-restaurant-mark'), copy: rect('.qr-restaurant-copy'), table: rect('.qr-table-pill'), logout: rect('.qr-guest-logout') };
+      })(),
     }));
     expect(layout.documentWidth, `customer menu horizontal overflow at ${width}px`).toBeLessThanOrEqual(width + 1);
     expect(layout.items).toBe(13);
     expect(new Set(layout.imageAreas).size, `inconsistent QR thumbnail widths at ${width}px`).toBe(1);
+    if (width <= 600) {
+      expect(layout.header.mark.right).toBeLessThanOrEqual(layout.header.copy.left + 1);
+      expect(layout.header.copy.bottom).toBeLessThanOrEqual(layout.header.table.top + 1);
+      expect(layout.header.table.right).toBeLessThanOrEqual(width + 1);
+      expect(layout.header.logout.right).toBeLessThanOrEqual(width + 1);
+      if (width > 360) expect(layout.header.table.right).toBeLessThanOrEqual(layout.header.logout.left + 1);
+      else expect(layout.header.table.bottom).toBeLessThanOrEqual(layout.header.logout.top + 1);
+    }
   }
 });

@@ -25,6 +25,7 @@ public class OrderService {
         List<Map<String,Object>> orders=db.list("select o.*,o.number as order_number,t.name as table_name,t.section as table_section from orders o left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where o.tenant_id=? and o.outlet_id=?"+filter+" order by o.created_at desc,o.id",a.tenantId(),outlet);
         for(Map<String,Object> order:orders) {
             List<Map<String,Object>> lines=support.lines(a,order,true);
+            order.put("items",lines);
             order.putAll(OperationsMoney.totals(OperationsMoney.price(lines,OperationsMoney.amount(order.get("discount")))));
         }
         return orders;

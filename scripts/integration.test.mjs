@@ -633,6 +633,9 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     denied(await request(a, '/orders', { outletId: outlet.id, serviceMode: 'DELIVERY', covers: 1, notes: '', customerName: '' }), [400,422]);
     order = await ok(a, `/orders/${order.id}/items`, { version: order.version, menuItemId: itemA.id, quantity: 2, variant: '', modifiers: [], notes: 'Less spicy' });
     assert.equal(order.status, 'OPEN');
+    const liveOrder = (await ok(a, '/orders?outletId=' + outlet.id)).find(row => row.id === order.id);
+    assert.equal(liveOrder.items[0].name, itemA.name, 'active order lists should include the current item lines for live floor monitoring');
+    assert.equal(Number(liveOrder.items[0].quantity), 2);
     assert.equal((await ok(a, '/catalog?outletId=' + outlet.id)).tables.find(row => row.id === table.id).active_order_id, order.id);
     denied(await request(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: table.id, covers: 2, notes: '', customerName: '' }), [409]);
     const sharedWaiterOrder = await ok(a, '/orders', { outletId: secondOutlet.id, serviceMode: 'DINE_IN',
@@ -803,7 +806,15 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     other = await ok(a, `/orders/${other.id}/send`, { version: other.version });
     other = await ok(a, `/orders/${other.id}/bills`, { version: other.version });
     let invoice = await ok(a, `/bills/${other.bills.find(x => x.status !== 'CANCELLED').id}`);
-    invoice = await ok(a, `/bills/${invoice.id}/modify`, { version: invoice.version, reason: 'Manager approved guest discount', discount: 10 });
+    const limitedEmail = 'bill-limited-' + suffix + '@saffron.test';
+    const limitedUser = await ok(a, '/settings/users', { name: 'Bill limited', email: limitedEmail, password, role: 'MANAGER', outletIds: [outlet.id], permissions: ['BILL', 'CANCEL', 'DISCOUNT', 'ORDER'] });
+    const limited = await login(testStore.slug, limitedEmail, password);
+    const limitedAttempt = await request(limited, `/bills/${invoice.id}/modify`, { version: invoice.version, reason: 'Attempt without bill edit grant', discount: 10 }, 'POST');
+    assert.equal(limitedAttempt.status, 403, `bill and discount access alone must not authorize editing an issued bill: ${JSON.stringify(limitedAttempt.data)}`);
+    await ok(a, `/settings/users/${limitedUser.id}`, { name: 'Bill limited', email: limitedEmail, role: 'MANAGER', active: true, outletIds: [outlet.id], permissions: ['BILL', 'BILL_MODIFY', 'CANCEL', 'DISCOUNT', 'ORDER'], discountLimitType: 'AMOUNT', discountLimitValue: 20 }, 'PUT');
+    const editor = await login(testStore.slug, limitedEmail, password);
+    assert.ok(editor.data.user.permissions.includes('BILL_MODIFY'), 'owner-granted bill edit permission is returned to the login');
+    invoice = await ok(editor, `/bills/${invoice.id}/modify`, { version: invoice.version, reason: 'Manager approved guest discount', discount: 10 });
     assert.equal(Number(invoice.total), 94.5);
     await ok(a, `/bills/${invoice.id}/cancel`, { version: invoice.version, reason: 'Guest cancelled before payment' });
     other = await ok(a, `/orders/${other.id}`);
@@ -996,6 +1007,14 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const secondBill = groupBills.find(bill => bill.items.some(line => line.menu_item_id === itemB.id));
     assert.equal(Number(firstBill.extra_charges[0].amount), 10);
     assert.equal(Number(secondBill.extra_charges[0].amount), 8);
+    const groupBillPreviews = await ok(a, `/printing/jobs?outletId=${outlet.id}`);
+    for (const bill of [firstBill, secondBill]) {
+      const preview = groupBillPreviews.find(job => job.reference_id === bill.id && job.document_type === 'BILL_PREVIEW');
+      assert.equal(Number(preview?.payload?.extraCharges?.[0]?.amount), Number(bill.extra_charges[0].amount),
+        'each group bill print preview carries its own service-charge amount');
+      assert.equal(Number(preview?.payload?.total), Number(bill.total),
+        'each group bill print preview carries its own total');
+    }
   });
   await t.test('branch-wide printer settings use Windows default when assignments are empty', async () => {
     const pcId = '5'.repeat(32);

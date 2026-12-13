@@ -6,7 +6,7 @@ import { api, ApiError, clearSession, configureSession, type BranchPrintState } 
 import { Auth, Profile } from './Auth';
 import { Brand, brandTitle } from './Brand';
 import Platform from './Platform';
-import { DashboardPage, TablesPage, ReportsPage } from './Overview';
+import { DashboardPage, OwnerDashboardPage, TablesPage, ReportsPage } from './Overview';
 import { POSPage } from './POS';
 import { BillsPage } from './Bills';
 import { KitchenPage, OrderDisplayPage, PrintingPage } from './Operations';
@@ -22,6 +22,7 @@ import type { Navigation, Page } from './ui';
 
 const navigation: { page: Page; title: string; permission?: Permission; Icon: typeof Store; group: string }[] = [
   { page: 'dashboard', title: 'Dashboard', permission: 'DASHBOARD', Icon: LayoutDashboard, group: 'WORKSPACE' },
+  { page: 'owner-dashboard', title: 'Owner Dashboard', Icon: ChartNoAxesCombined, group: 'MANAGEMENT' },
   { page: 'floor', title: 'Tables', permission: 'ORDER', Icon: LayoutGrid, group: 'WORKSPACE' },
 
 
@@ -116,19 +117,20 @@ function WorkspaceApp() {
   if (bootError && !session) return <div className="boot-screen"><div className="boot-brand"><Brand /></div><h2>Your workspace is taking a moment.</h2><p>{bootError}</p><Button onClick={() => void bootstrap()}>Reconnect to the server</Button></div>;
   if (platformToken) return <Platform token={platformToken} onSignOut={() => { updatePlatformToken(''); setMessage('You have signed out.'); }} />;
   if (!session) return <Auth onSession={acceptSession} onPlatformSession={updatePlatformToken} message={message} />;
-  const allowed = navigation.filter(n => (['kitchen','order-display'].includes(n.page) ? (can('KITCHEN') || can('REPRINT_KOT') || can('REPRINT_NC_KOT')) && session.tenant.kds_enabled : !n.permission || can(n.permission)) && (!['inventory','inventory-reports'].includes(n.page) || session.tenant.inventory_enabled) && (n.page !== 'qr-requests' || session.tenant.qr_ordering_enabled));
+  const allowed = navigation.filter(n => (n.page !== 'owner-dashboard' || session.user.role === 'OWNER') && (['kitchen','order-display'].includes(n.page) ? (can('KITCHEN') || can('REPRINT_KOT') || can('REPRINT_NC_KOT')) && session.tenant.kds_enabled : !n.permission || can(n.permission)) && (!['inventory','inventory-reports'].includes(n.page) || session.tenant.inventory_enabled) && (n.page !== 'qr-requests' || session.tenant.qr_ordering_enabled));
   const page = location.page === 'profile' || (location.page === 'pos' && can('ORDER') && !!(location.orderId || location.tableId)) || allowed.some(n => n.page === location.page) ? location.page : allowed[0]?.page || 'profile';
   const current = navigation.find(n => n.page === (page === 'pos' ? 'floor' : page)); const outlet = session.outlets.find(o => o.id === outletId); const branches = (session.branches?.length ? session.branches.map(branch => [branch.id, branch.name] as const) : [...new Map(session.outlets.map(o => [o.branch_id, o.branch_name || o.branch_id] as const)).entries()]); const allBranches = branchId === 'ALL' && session.user.role === 'OWNER'; const selectedBranchId = allBranches ? 'ALL' : branchId; const branchName = allBranches ? 'All branches' : branches.find(([id]) => id === branchId)?.[1] || 'Select branch';
   const navigate = (to: Navigation) => { setLocation(to); setMobileNav(false); setSearchOpen(false); };
   const refreshSession = async () => acceptSession(await api.me());
   const renderPage = () => {
-    if (allBranches && !['dashboard','reports','inventory-reports','profile','floor','kitchen','order-display'].includes(page)) return <div className="page"><Empty title="Choose one branch to continue" text="Floor, bills, inventory and purchasing work within one hotel branch at a time. Select a branch from the top menu." /></div>;
+    if (allBranches && !['dashboard','owner-dashboard','reports','inventory-reports','profile','floor','kitchen','order-display'].includes(page)) return <div className="page"><Empty title="Choose one branch to continue" text="Floor, bills, inventory and purchasing work within one hotel branch at a time. Select a branch from the top menu." /></div>;
     if (page === 'profile') return <Profile />;
     if (page === 'settings') return <SettingsPage onOutletChange={setOutletId} />;
     if (page === 'utility') return <PrintUtilityPage />;
-    if (!outletId && !['dashboard','reports','inventory-reports','settings','profile','floor'].includes(page)) return <div className="page"><Empty title="A branch setup is waiting for you" text="This branch has no service setup yet. Ask an owner to configure it in Masters." action={allowed.some(n => n.page === 'settings') ? <Button onClick={() => navigate({ page: 'settings' })}>Set up an outlet <ArrowRight size={17} /></Button> : <Button className="secondary" onClick={() => navigate({ page: 'profile' })}>View your profile</Button>} /></div>;
+    if (!outletId && !['dashboard','owner-dashboard','reports','inventory-reports','settings','profile','floor'].includes(page)) return <div className="page"><Empty title="A branch setup is waiting for you" text="This branch has no service setup yet. Ask an owner to configure it in Masters." action={allowed.some(n => n.page === 'settings') ? <Button onClick={() => navigate({ page: 'settings' })}>Set up an outlet <ArrowRight size={17} /></Button> : <Button className="secondary" onClick={() => navigate({ page: 'profile' })}>View your profile</Button>} /></div>;
     switch (page) {
       case 'dashboard': return <DashboardPage />;
+      case 'owner-dashboard': return session.user.role === 'OWNER' ? <OwnerDashboardPage /> : <DashboardPage />;
       case 'floor': return <TablesPage />;
       case 'pos': return <POSPage key={`${outletId}-${location.orderId || ''}-${location.tableId || ''}-${location.newTableOrder ? 'new' : 'open'}`} initialOrderId={location.orderId} initialTableId={location.tableId} initialNewTableOrder={location.newTableOrder} />;
 

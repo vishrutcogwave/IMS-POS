@@ -152,6 +152,27 @@ public class QrOrderingController {
         }
     }
 
+    @DeleteMapping("/public/{token}/session")
+    Map<String,Object> logoutGuestSession(@PathVariable String token,HttpServletRequest request,HttpServletResponse response) {
+        Map<String,Object> table=resolve(token);
+        String raw=null;
+        if(request.getCookies()!=null) for(Cookie c:request.getCookies()) if(GUEST_COOKIE.equals(c.getName())) raw=c.getValue();
+        if(raw!=null && raw.matches("[A-Za-z0-9_-]{43}")) {
+            String tokenHash=AuthService.sha256(raw);
+            List<Map<String,Object>> lookups=db.list("select tenant_id,guest_session_id from qr_guest_session_lookup where token_hash=? and active",tokenHash);
+            if(!lookups.isEmpty()) {
+                UUID tenant=UUID.fromString(String.valueOf(lookups.get(0).get("tenant_id")));
+                UUID guestSessionId=UUID.fromString(String.valueOf(lookups.get(0).get("guest_session_id")));
+                db.asTenant(tenant,()->{
+                    db.update("update qr_guest_session_lookup set active=false where token_hash=? and guest_session_id=?",tokenHash,guestSessionId);
+                    return null;
+                });
+            }
+        }
+        Cookie cookie=new Cookie(GUEST_COOKIE,""); cookie.setHttpOnly(true); cookie.setSecure(request.isSecure()); cookie.setPath("/api/qr/public"); cookie.setMaxAge(0); cookie.setAttribute("SameSite","Lax"); response.addCookie(cookie);
+        return Map.of("ok",true);
+    }
+
     private Map<String,Object> guest(HttpServletRequest request) {
         String token=null; if(request.getCookies()!=null) for(Cookie c:request.getCookies()) if(GUEST_COOKIE.equals(c.getName())) token=c.getValue();
         if(token==null || !token.matches("[A-Za-z0-9_-]{43}")) throw new ApiException(401,"Enter your name and mobile number to continue.");

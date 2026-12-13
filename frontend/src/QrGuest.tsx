@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Minus, Plus, ReceiptText, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, LogOut, Minus, Plus, ReceiptText, Search, ShoppingBag, ShoppingCart, Trash2, X } from 'lucide-react';
 import { Button, Field, Modal, money } from './ui';
 import { MenuItemImage } from './MenuItemImage';
 import type { PriceOption } from './types';
@@ -74,6 +74,8 @@ export default function QrGuestPage({ token }: { token: string }) {
   const [mobile, setMobile] = useState('');
   const [signed, setSigned] = useState(false);
   const [cart, setCart] = useState<Cart>({});
+  const [cartMinimized, setCartMinimized] = useState(false);
+  useEffect(() => { const mobile = window.matchMedia('(max-width: 600px)'); const sync = () => setCartMinimized(mobile.matches); sync(); mobile.addEventListener('change', sync); return () => mobile.removeEventListener('change', sync); }, []);
   const [selectedItem, setSelectedItem] = useState<Item>();
   const [selectedVariant, setSelectedVariant] = useState('');
   const [selectedModifiers, setSelectedModifiers] = useState<string[]>([]);
@@ -167,8 +169,28 @@ export default function QrGuestPage({ token }: { token: string }) {
     }
   };
 
+  const signOut = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await call(`${encodeURIComponent(token)}/session`, 'DELETE', {});
+      setSigned(false);
+      setName('');
+      setMobile('');
+      setRequests([]);
+      setCart({});
+      setCartMinimized(false);
+      setNotice('You have been signed out. Enter your details to continue again.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not sign out. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const cartLines = Object.values(cart).filter(line => line.quantity > 0);
   const quantity = cartLines.reduce((sum, line) => sum + line.quantity, 0);
+  useEffect(() => { if (quantity === 0) setCartMinimized(window.matchMedia('(max-width: 600px)').matches); }, [quantity]);
   const cartItems = cartLines.map(line => ({ line, item: table?.items.find(item => item.id === line.menuItemId) })).filter((entry): entry is { line: CartLine; item: Item } => !!entry.item);
   const priceFor = (item: Item, variant: string, modifiers: string[]) => {
     const variantPrice = variant ? item.variants?.find(option => option.name === variant)?.price : undefined;
@@ -231,7 +253,7 @@ export default function QrGuestPage({ token }: { token: string }) {
 
   if (!table && !error) return <div className="qr-guest-shell"><p>Opening table menu…</p></div>;
   return <main className="qr-guest-shell">
-    <header className="qr-guest-header"><div className="qr-restaurant-mark" aria-hidden="true">{(table?.restaurant_name || 'R').slice(0, 1).toLocaleUpperCase()}</div><div className="qr-restaurant-copy"><span className="eyebrow">{table?.restaurant_name || 'RESTAURANT'}</span><h1>{table?.outlet_name || 'Menu'}</h1><p>Freshly prepared, just for you</p></div>{table && <span className="qr-table-pill">{table.table_section ? `${table.table_section} · ` : ''}Table {table.table_name}</span>}</header>
+    <header className="qr-guest-header"><div className="qr-restaurant-mark" aria-hidden="true">{(table?.restaurant_name || 'R').slice(0, 1).toLocaleUpperCase()}</div><div className="qr-restaurant-copy"><span className="eyebrow">{table?.restaurant_name || 'RESTAURANT'}</span><h1>{table?.outlet_name || 'Menu'}</h1><p>Freshly prepared, just for you</p></div>{table && <span className="qr-table-pill">{table.table_section ? `${table.table_section} · ` : ''}Table {table.table_name}</span>}{signed && <button type="button" className="qr-guest-logout" onClick={() => void signOut()} disabled={busy}><LogOut size={16} /><span>Sign out</span></button>}</header>
     <CustomerPageShowcase page={table?.customer_page} token={token} outletName={table?.outlet_name || 'Our outlet'} />
     {error && <div className="notice error" role="alert">{error}</div>}
     {notice && <div className="notice success" role="status">{notice}</div>}
@@ -266,14 +288,16 @@ export default function QrGuestPage({ token }: { token: string }) {
           </section>)}
         </section>) : menuGroups.length ? <p className="qr-menu-no-results">No dishes are available in this section.</p> : table?.items.length ? <p className="qr-menu-no-results">No menu items match “{search}”. Try another name or category.</p> : <p>No menu items are available at this table yet.</p>}
       </section>
-      {quantity > 0 && <section className="card qr-cart" aria-label="Your cart">
-        <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><ShoppingBag size={17} />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>Review before sending</span></div>
-        <div className="qr-cart-lines">{cartItems.map(({ item, line }) => <article className="qr-cart-item" key={line.key}>
+      {quantity > 0 && !cartMinimized && <button type="button" className="qr-cart-scrim" aria-label="Close cart" onClick={() => setCartMinimized(true)} />}
+      {quantity > 0 && cartMinimized && <button type="button" className="qr-cart-floating-toggle" aria-label={`Open cart with ${quantity} ${quantity === 1 ? 'item' : 'items'}`} onClick={() => setCartMinimized(false)}><ShoppingCart size={22} /><span>Cart</span><b>{quantity}</b><strong>{money(total, table?.currency || 'INR')}</strong></button>}
+      {quantity > 0 && <section className={`card qr-cart${cartMinimized ? ' minimized' : ''}`} aria-label="Your cart" aria-expanded={!cartMinimized}>
+        <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><ShoppingBag size={17} />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>{cartMinimized ? money(total, table?.currency || 'INR') : 'Review before sending'}</span><button type="button" className="qr-cart-toggle" aria-label={cartMinimized ? 'Expand cart' : 'Close cart'} onClick={() => setCartMinimized(value => !value)}>{cartMinimized ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button></div>
+        {!cartMinimized && <><div className="qr-cart-lines">{cartItems.map(({ item, line }) => <article className="qr-cart-item" key={line.key}>
           <div className="qr-cart-item-copy"><strong>{item.name}</strong>{line.variant && <span>{line.variant}</span>}{line.modifiers.length > 0 && <span>+ {line.modifiers.join(', ')}</span>}<span>{money(priceFor(item, line.variant, line.modifiers), table?.currency || 'INR')} each</span></div>
           <div className="qr-cart-item-actions"><div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(line.key, -1)}><Minus size={15} /></button><span>{line.quantity}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(line.key, 1)}><Plus size={15} /></button></div>
             <strong>{money(priceFor(item, line.variant, line.modifiers) * line.quantity, table?.currency || 'INR')}</strong><button type="button" className="qr-remove-item" aria-label={`Remove ${item.name} from cart`} title={`Remove ${item.name}`} onClick={() => removeCartItem(line.key)}><Trash2 size={17} /></button></div>
         </article>)}</div>
-        <div className="qr-cart-footer"><div><span>Subtotal</span><strong>{money(total, table?.currency || 'INR')}</strong></div><button className="button" onClick={() => void submitOrder()} disabled={busy}>{busy ? 'Sending your order…' : 'Send order to staff'}<span aria-hidden="true">→</span></button></div>
+        <div className="qr-cart-footer"><div><span>Subtotal</span><strong>{money(total, table?.currency || 'INR')}</strong></div><button className="button" onClick={() => void submitOrder()} disabled={busy}>{busy ? 'Sending your order…' : 'Send order to staff'}<span aria-hidden="true">→</span></button></div></>}
       </section>}
       {selectedItem && <Modal title={selectedItem.name} subtitle={selectedItem.description || 'Choose your preferred options.'} onClose={() => setSelectedItem(undefined)}>
         <form onSubmit={event => { event.preventDefault(); addToCart(selectedItem, selectedVariant, selectedModifiers, selectedQuantity); setSelectedItem(undefined); }}>

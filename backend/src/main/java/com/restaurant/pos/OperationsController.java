@@ -127,12 +127,12 @@ public class OperationsController {
     }
     @PostMapping("/bills/{id}/reopen-for-edit")
     public Object reopenBillForEdit(@PathVariable UUID id,@Valid @RequestBody ReopenBillForEdit body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
-        Actor a=Actor.current(); a.require("BILL"); a.require("CANCEL"); a.require("ORDER");
+        Actor a=Actor.current(); a.require("BILL"); a.require("BILL_MODIFY"); a.require("CANCEL"); a.require("ORDER");
         return keys.execute(a,key,"POST /bills/"+id+"/reopen-for-edit",body,true,() -> scope.bill(a,id,false),() -> bills.reopenForEdit(a,id,body));
     }
     @PostMapping("/bills/{id}/correct-payment")
     public Object correctPayment(@PathVariable UUID id,@Valid @RequestBody CorrectPayment body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
-        Actor a=Actor.current(); a.require("BILL"); a.require("CANCEL");
+        Actor a=Actor.current(); a.require("BILL"); a.require("BILL_MODIFY"); a.require("CANCEL");
         return keys.execute(a,key,"POST /bills/"+id+"/correct-payment",body,true,() -> scope.bill(a,id,false),() -> bills.correctPayment(a,id,body));
     }
     @PostMapping("/bills/{id}/reverse")
@@ -143,17 +143,17 @@ public class OperationsController {
     }
     @PostMapping("/bills/{id}/modify")
     public Object modifyBill(@PathVariable UUID id,@Valid @RequestBody ModifyBill body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
-        Actor a=Actor.current(); a.require("DISCOUNT"); a.require("CANCEL");
+        Actor a=Actor.current(); a.require("DISCOUNT"); a.require("BILL_MODIFY"); a.require("CANCEL");
         return keys.execute(a,key,"POST /bills/"+id+"/modify",body,true,() -> scope.bill(a,id,false),() -> bills.modify(a,id,body));
     }
     @PutMapping("/bills/{id}/items")
     public Object modifyBillItems(@PathVariable UUID id,@Valid @RequestBody ModifyBillItems body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
-        Actor a=Actor.current(); a.require("BILL"); a.require("CANCEL");
+        Actor a=Actor.current(); a.require("BILL"); a.require("BILL_MODIFY"); a.require("CANCEL");
         return keys.execute(a,key,"PUT /bills/"+id+"/items",body,true,() -> scope.bill(a,id,false),() -> bills.modifyItems(a,id,body));
     }
     @PostMapping("/bills/{id}/adjustment")
     public Object adjustBillBalance(@PathVariable UUID id,@Valid @RequestBody BillAdjustment body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
-        Actor a=Actor.current(); a.require("BILL"); a.require("CANCEL");
+        Actor a=Actor.current(); a.require("BILL"); a.require("BILL_MODIFY"); a.require("CANCEL");
         return keys.execute(a,key,"POST /bills/"+id+"/adjustment",body,true,() -> scope.bill(a,id,false),() -> bills.adjustBalance(a,id,body));
     }
     @PostMapping("/bills/{id}/reprint")

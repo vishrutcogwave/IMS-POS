@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { uiLogin } from '../playwright.config.mjs';
 
 const pages = [
-  'Dashboard', 'Tables', 'Bills', 'Kitchen & KOTs', 'Order Display', 'QR Orders',
+  'Dashboard', 'Owner Dashboard', 'Tables', 'Bills', 'Kitchen & KOTs', 'Order Display', 'QR Orders',
   'Reports', 'Inventory & Purchases', 'Inventory Reports', 'Masters', 'Utility Settings',
 ];
 
@@ -75,3 +75,28 @@ for (const width of [320, 390, 768]) {
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   });
 }
+
+test('owner dashboard separates live floor from sales and stays responsive', async ({ page }) => {
+  await signIn(page);
+  await openPage(page, 'Dashboard');
+  await expect(page.locator('.owner-live-floor')).toHaveCount(0);
+  await openPage(page, 'Owner Dashboard');
+  await expect(page.getByRole('heading', { name: 'Bill changes', exact: true })).toBeVisible();
+  const liveFloor = page.locator('.owner-live-floor');
+  await expect(liveFloor).toBeVisible();
+  await expect(liveFloor.getByRole('heading', { name: 'Live floor' })).toBeVisible();
+  await expect(liveFloor.locator('.owner-live-table').first()).toBeVisible();
+  await expect(liveFloor.locator('.owner-live-table.active').first()).toBeVisible();
+  await expect(liveFloor.locator('.owner-live-order li').first()).toBeVisible();
+
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    const cards = await liveFloor.locator('.owner-live-table').evaluateAll(elements => elements.map(element => {
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, width: rect.width };
+    }));
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards.every(card => card.left >= 0 && card.right <= width + 1 && card.width > 0)).toBe(true);
+  }
+});

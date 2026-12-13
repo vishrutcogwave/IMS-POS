@@ -17,7 +17,7 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
     }
     private static final List<String> PRINT_ADMIN = List.of("PRINT_JOBS", "PRINT_TEST", "PRINT_RETRY", "PRINT_BILL",
             "REPRINT_KOT", "REPRINT_NC_KOT", "REPRINT_BILL");
-    private static final List<String> ADMIN = List.of("DASHBOARD", "ORDER", "DISCOUNT", "TRANSFER",
+    private static final List<String> ADMIN = List.of("DASHBOARD", "ORDER", "DISCOUNT", "BILL_MODIFY", "TRANSFER",
             "KITCHEN", "BILL", "CANCEL", "REPORT", "SETTINGS", "USERS", "PRINT",
             "INVENTORY", "INVENTORY_MANAGE", "PURCHASE_VIEW", "PURCHASE_CREATE", "PURCHASE_EDIT", "PURCHASE_APPROVE", "PURCHASE_RECEIVE", "PURCHASE_RETURN", "SUPPLIER_MANAGE", "QR_REQUESTS");
     private static final Map<String, List<String>> PERMISSIONS = Map.of(

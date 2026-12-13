@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowRight, Banknote, ChartNoAxesCombined, ChevronLeft, ChevronRight, Clock3, CreditCard, FileSpreadsheet, FileText, LayoutGrid, Plus, ReceiptText, Search, Users } from 'lucide-react';
+import { ArrowRight, Banknote, ChartNoAxesCombined, ChevronLeft, ChevronRight, Clock3, CreditCard, FileSpreadsheet, FileText, LayoutGrid, Plus, ReceiptText, RefreshCw, Search, Users } from 'lucide-react';
 import { api } from './api';
 import { reportTypes } from './types';
-import type { PaymentModeTotal, ReportType, RestaurantTable } from './types';
+import type { Order, Outlet, PaymentModeTotal, ReportType, RestaurantTable } from './types';
 import { Badge, Button, DateFilters, Empty, label, LoadError, Loading, number, PageHeader, Refresh, useAction, useDateRange, useLoad, useMoney, useWorkspace } from './ui';
 import { downloadReportPdf } from './reportPdf';
 import { downloadReportExcel } from './reportExcel';
@@ -19,6 +19,132 @@ export function DashboardPage() {
   <div><dt>Tax</dt><dd>{format(data.tax)}</dd></div>
   <div><dt>Net sales</dt><dd>{format(data.sales)}</dd></div>
 </dl>}{data.daily.length ? <div className="sales-chart-scroll" tabIndex={0} aria-label="Daily sales chart"><div className="bar-chart" style={{ minWidth: data.daily.length * 72 }}>{data.daily.map(day => <div className="chart-column" key={day.date} title={`${day.date}: ${format(day.total)}`}><span className="chart-value">{format(day.total)}</span><div className="chart-track"><div className="chart-bar" style={{ height: `${Math.max(2, number(day.total) / maxSales * 100)}%` }} /></div><span>{day.date.slice(5)}</span></div>)}</div></div> : <Empty title="A new service awaits" text="Your daily sales will appear here when your first bill is settled." />}</section><section className="card"><div className="section-heading"><div><h2>How guests paid</h2><p>Confirmed payment allocations</p></div><CreditCard size={20} className="muted" /></div><PaymentModeChart payments={data.payments} methodLabels={outlet?.payment_method_labels} /><div className="insight-note"><Clock3 size={16} /><span>Only recorded confirmations are included. Card and UPI payments are confirmed externally.</span></div></section><section className="card"><div className="section-heading"><div><h2>Guest favourites</h2><p>Most ordered, by settled sales</p></div><span className="eyebrow">ON THE MENU</span></div>{data.topItems.length ? <div className="rank-list">{data.topItems.map((item, i) => <div key={`${item.name}-${i}`}><span className="rank">{String(i + 1).padStart(2, '0')}</span><span><strong>{item.name}</strong><small>{item.quantity} served</small></span><b>{format(item.total)}</b></div>)}</div> : <Empty title="Your favourites are still cooking" text="Menu insights appear after orders are paid." />}</section><section className="card"><div className="section-heading"><div><h2>Category & branch mix</h2><p>Sales across the selected hotel branches</p></div></div>{data.topCategories.length ? <div className="mix-list">{data.topCategories.map((c, i) => <div key={`${c.name}-${i}`}><div><span>{c.name}</span><strong>{format(c.total)}</strong></div><div className="meter"><span style={{ width: `${Math.min(100, number(c.total) / Math.max(1, number(data.sales)) * 100)}%` }} /></div></div>)}</div> : <p className="muted">No category sales in this period.</p>}<div className="section-divider" />{data.branches.length ? data.branches.map((b, i) => <div className="total-row" key={`${b.name}-${i}`}><span>{b.name}</span><strong>{format(b.total)}</strong></div>) : <p className="muted">No branch sales in this period.</p>}{can('REPORT') && <button className="text-button" onClick={() => navigate({ page: 'reports' })}>Explore detailed reports <ArrowRight size={16} /></button>}</section></div></>}</div>;
+}
+
+export function OwnerDashboardPage() {
+  const { session, branchId, branchName, outlet } = useWorkspace();
+  const [range, setRange] = useDateRange();
+  const audit = useLoad(() => api.report('bill-modifications', branchId, undefined, range, 0, 100), [branchId, range.from, range.to]);
+  const refresh = () => audit.reload();
+  const format = useMoney();
+  const grouped = new Map<string, Record<string, unknown>[]>();
+  for (const row of audit.data?.rows ?? []) {
+    const time = String(row.created_at || '');
+    const day = time ? new Date(time).toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : 'Date unavailable';
+    grouped.set(day, [...(grouped.get(day) || []), row]);
+  }
+  return <div className="page owner-dashboard-page">
+    <PageHeader eyebrow="OWNER CONTROL" title="Owner Dashboard" description="Live service across your tables and a date-wise record of bill changes." actions={<Refresh onClick={refresh} busy={audit.loading} />} />
+    <div className="overview-strip"><div><span className="tiny-dot" /><strong>{branchName}</strong><span className="muted">Live floor · {outlet?.timezone || 'all accessible outlets'}</span></div><DateFilters value={range} onChange={setRange} /></div>
+    <OwnerLiveFloor branchId={branchId} outlets={session.outlets} />
+    <section className="card owner-audit" aria-labelledby="owner-audit-title">
+      <div className="owner-audit-heading"><div><span className="eyebrow">AUDIT TRAIL</span><h2 id="owner-audit-title">Bill changes</h2><p>Who changed a bill, what changed, and the recorded reason.</p></div><Badge>{audit.data?.totalElements ?? 0} RECORDS</Badge></div>
+      {audit.error ? <LoadError error={audit.error} retry={audit.reload} /> : audit.loading && !audit.data ? <Loading /> : !audit.data?.rows.length ? <Empty title="No bill changes in this period" text="Discount, item, balance, and payment corrections will appear here when staff make them." /> : <div className="owner-audit-days">{[...grouped.entries()].map(([day, rows]) => <section className="owner-audit-day" key={day}><h3>{day}</h3><div className="owner-audit-list">{rows.map(row => <BillChangeRecord key={String(row.id)} row={row} format={format} />)}</div></section>)}{audit.data.totalElements > audit.data.rows.length && <p className="small-text muted">Showing the latest 100 changes in this date range. Narrow the dates to view older entries.</p>}</div>}
+    </section>
+  </div>;
+}
+
+function BillChangeRecord({ row, format }: { row: Record<string, unknown>; format: (value?: number | string | null) => string }) {
+  const details = (row.details && typeof row.details === 'object' ? row.details : {}) as Record<string, unknown>;
+  const before = (details.before && typeof details.before === 'object' ? details.before : {}) as Record<string, unknown>;
+  const after = (details.after && typeof details.after === 'object' ? details.after : {}) as Record<string, unknown>;
+  const action = String(row.action || 'BILL_MODIFY');
+  const phase = String(details.phase || '');
+  const billNumber = String(details.number || row.entity_id || 'Bill');
+  const amountFields = ['subtotal', 'discount', 'tax', 'total', 'round_off_amount'];
+  const amountChanges = amountFields.filter(key => before[key] !== undefined && after[key] !== undefined && Number(before[key]) !== Number(after[key]));
+  const itemsChanged = before.items !== undefined && after.items !== undefined && JSON.stringify(before.items) !== JSON.stringify(after.items);
+  const changeLabel = phase === 'EDIT_STARTED' ? 'Bill reopened for item edits' : action === 'BILL_PAYMENT_CORRECT' ? 'Payment method corrected' : itemsChanged ? 'Items or quantities changed' : amountChanges.length ? amountChanges.map(key => label(key)).join(', ') + ' changed' : 'Bill updated';
+  const formatValue = (key: string, value: unknown) => key === 'items' ? Array.isArray(value) ? value.map((item, index) => {
+    const line = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    return <li key={`${String(line.id || line.name || index)}-${index}`}>{String(line.name || line.item_name || line.menu_item_name || 'Item')} × {String(line.quantity ?? '—')}{line.variant ? ` · ${String(line.variant)}` : ''}</li>;
+  }) : String(value) : ['subtotal', 'discount', 'tax', 'total', 'round_off_amount'].includes(key) ? format(String(value)) : String(value ?? '—');
+  const time = String(row.created_at || '');
+  return <article className="owner-audit-record"><div className="owner-audit-record-top"><div><strong>Bill #{billNumber}</strong><span className="owner-audit-change">{changeLabel}</span></div><time>{time ? new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—'}</time></div>
+    <div className="owner-audit-meta"><span>{String(row.staff_name || 'Staff account unavailable')}</span>{Boolean(row.branch) && <span>{String(row.branch)}</span>}{Boolean(row.reason) && <span>Reason: {String(row.reason)}</span>}</div>
+    {(Object.keys(before).length > 0 || Object.keys(after).length > 0) && <details className="owner-audit-details"><summary>View before and after</summary><div className="owner-audit-snapshots">{Object.keys(before).length > 0 && <div><strong>Before</strong><dl>{Object.entries(before).map(([key, value]) => <div key={key}><dt>{label(key)}</dt><dd>{Array.isArray(value) ? <ul>{formatValue(key, value)}</ul> : formatValue(key, value)}</dd></div>)}</dl></div>}{Object.keys(after).length > 0 && <div><strong>After</strong><dl>{Object.entries(after).map(([key, value]) => <div key={key}><dt>{label(key)}</dt><dd>{Array.isArray(value) ? <ul>{formatValue(key, value)}</ul> : formatValue(key, value)}</dd></div>)}</dl></div>}</div></details>}
+  </article>;
+}
+
+function OwnerLiveFloor({ branchId, outlets }: { branchId: string; outlets: Outlet[] }) {
+  const format = useMoney();
+  const accessibleOutlets = outlets.filter(outlet => branchId === 'ALL' || outlet.branch_id === branchId);
+  const outletKey = accessibleOutlets.map(outlet => outlet.id).sort().join(',');
+  const state = useLoad(async () => Promise.all(accessibleOutlets.map(async outlet => {
+    const [catalog, orders] = await Promise.all([api.catalog(outlet.id), api.orders(outlet.id)]);
+    return { outlet, tables: catalog.tables, orders };
+  })), [outletKey]);
+
+  useEffect(() => {
+    if (state.loading) return;
+    const refreshVisible = () => { if (document.visibilityState === 'visible') state.reload(); };
+    const timer = window.setInterval(refreshVisible, 5000);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [state.loading, state.reload]);
+
+  const snapshots = state.data || [];
+  const activeTableCount = snapshots.reduce((count, snapshot) => count + snapshot.tables.filter(table => (table.active_order_count || 0) > 0).length, 0);
+  const activeOrderCount = snapshots.reduce((count, snapshot) => count + snapshot.orders.length, 0);
+  const awaitingKotCount = snapshots.reduce((count, snapshot) => count + snapshot.orders.reduce((sum, order) => sum + (order.items || []).reduce((itemSum, item) => itemSum + Math.max(0, Number(item.quantity) - Number(item.sent_quantity || 0) - Number(item.cancelled_quantity || 0)), 0), 0), 0);
+  const unpaidBillCount = snapshots.reduce((count, snapshot) => count + snapshot.tables.reduce((sum, table) => sum + (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005).length, 0), 0);
+
+  return <section className="card owner-live-floor" aria-labelledby="owner-live-floor-title">
+    <div className="owner-live-heading">
+      <div><span className="eyebrow">OWNER MONITOR</span><h2 id="owner-live-floor-title">Live floor</h2><p>Current service across your accessible outlets. Refreshes every 5 seconds.</p></div>
+      <button type="button" className="button subtle" onClick={state.reload} disabled={state.loading} aria-label="Refresh live floor"><RefreshCw size={16} className={state.loading ? 'spin' : ''} />Refresh</button>
+    </div>
+    {state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !state.data ? <Loading /> : !accessibleOutlets.length ? <Empty title="No outlets in this branch" text="Choose a branch with a service outlet to view its tables." /> : <>
+      <div className="owner-live-stats" aria-label="Live service summary">
+        <div><span>Tables in service</span><strong>{activeTableCount}</strong></div>
+        <div><span>Open orders</span><strong>{activeOrderCount}</strong></div>
+        <div><span>Items awaiting KOT</span><strong>{awaitingKotCount}</strong></div>
+        <div><span>Unpaid bills</span><strong>{unpaidBillCount}</strong></div>
+      </div>
+      {snapshots.map(({ outlet, tables, orders }) => {
+        const ordersByTable = new Map<string, Order[]>();
+        for (const order of orders) if (order.table_id) ordersByTable.set(order.table_id, [...(ordersByTable.get(order.table_id) || []), order]);
+        const sections = new Map<string, RestaurantTable[]>();
+        for (const table of [...tables].sort((a, b) => (a.section_order ?? 0) - (b.section_order ?? 0) || (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name, undefined, { numeric: true }))) {
+          const section = table.section?.trim() || 'Tables';
+          sections.set(section, [...(sections.get(section) || []), table]);
+        }
+        return <div className="owner-live-outlet" key={outlet.id}>
+          <div className="owner-live-outlet-title"><div><h3>{outlet.name}</h3><span>{outlet.branch_name || 'Branch'} · {tables.length} tables</span></div><span className="owner-live-live"><i />Live</span></div>
+          {tables.length ? [...sections.entries()].map(([section, sectionTables]) => <section className="owner-live-section" key={`${outlet.id}-${section}`}>
+            <h4>{section}</h4>
+            <div className="owner-live-grid">{sectionTables.map(table => {
+              const tableOrders = ordersByTable.get(table.id) || [];
+              const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
+              const active = tableOrders.length > 0;
+              return <article className={`owner-live-table${active ? ' active' : ''}`} key={table.id}>
+                <div className="owner-live-table-heading"><div><span className={`owner-live-dot${active ? ' occupied' : ''}`} /><strong>{table.name}</strong></div><span className={`owner-live-state${active ? ' occupied' : ''}`}>{active ? `${tableOrders.length} ${tableOrders.length === 1 ? 'order' : 'orders'}` : 'Available'}</span></div>
+                {active ? <div className="owner-live-orders">{tableOrders.map(order => {
+                  const waiting = (order.items || []).reduce((sum, item) => sum + Math.max(0, Number(item.quantity) - Number(item.sent_quantity || 0) - Number(item.cancelled_quantity || 0)), 0);
+                  return <div className="owner-live-order" key={order.id}>
+                    <div className="owner-live-order-meta"><strong>#{order.order_number}</strong><span>{order.waiter_name || 'Waiter not assigned'} · {order.covers} covers</span></div>
+                    <div className="owner-live-order-status"><Badge status={order.status}>{label(order.status)}</Badge>{waiting > 0 && <span className="owner-live-kot-pending">{waiting} awaiting KOT</span>}</div>
+                    <ul>{(order.items || []).map(item => {
+                      const cancelled = Number(item.cancelled_quantity || 0);
+                      const sent = Math.max(0, Number(item.sent_quantity || 0));
+                      const waitingQuantity = Math.max(0, Number(item.quantity) - sent - cancelled);
+                      const itemName = item.name || item.item_name || 'Menu item';
+                      return <li key={item.id}><span><strong>{itemName}</strong>{item.variant && <small>{item.variant}</small>}</span><span className="owner-live-quantity">× {item.quantity}{cancelled > 0 && <small className="cancelled"> · {cancelled} cancelled</small>}</span>{waitingQuantity > 0 && <small className="owner-live-item-state pending">{waitingQuantity} not sent</small>}{sent > 0 && <small className="owner-live-item-state sent">{sent} sent to kitchen</small>}</li>;
+                    })}</ul>
+                  </div>;
+                })}</div> : <p className="owner-live-empty">Ready for guests</p>}
+                {pendingBills.length > 0 && <div className="owner-live-bills"><strong><ReceiptText size={14} /> Awaiting payment</strong>{pendingBills.map(bill => <div key={bill.id}><span>#{bill.bill_number}</span><b>{format(bill.balance_due)}</b></div>)}</div>}
+              </article>;
+            })}</div>
+          </section>) : <Empty title="No tables configured" text="Add tables to this outlet to see its live floor." />}
+        </div>;
+      })}
+      <p className="owner-live-footnote"><Clock3 size={14} />Live floor is view-only. Order and bill changes remain in their usual workspace screens.</p>
+    </>}
+  </section>;
 }
 
 export function TablesPage() {
