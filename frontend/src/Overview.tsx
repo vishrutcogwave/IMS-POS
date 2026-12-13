@@ -72,7 +72,9 @@ export function TablesPage() {
       sections.set(section, [...(sections.get(section) || []), table]);
     });
     return [...sections.entries()]
-      .sort(([left], [right]) => left.localeCompare(right, undefined, { sensitivity: 'base' }))
+      .sort(([left, leftTables], [right, rightTables]) =>
+        (leftTables[0]?.section_order ?? Number.MAX_SAFE_INTEGER) - (rightTables[0]?.section_order ?? Number.MAX_SAFE_INTEGER) ||
+        left.localeCompare(right, undefined, { sensitivity: 'base' }))
       .map(([section, sectionTables]) => ({ section, tables: sectionTables }));
   };
 

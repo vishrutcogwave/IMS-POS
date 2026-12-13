@@ -61,7 +61,10 @@ public class CatalogService {
                   (select o.id from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING') order by o.created_at desc,o.id desc limit 1) as active_order_id,
                   (select o.status from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING') order by o.created_at desc,o.id desc limit 1) as order_status,
                   (select count(*) from orders o where o.tenant_id=t.tenant_id and o.outlet_id=t.outlet_id and o.table_id=t.id and o.status in ('OPEN','BILL_PENDING')) as active_order_count
-                from restaurant_tables t where t.tenant_id=? and t.outlet_id=? order by t.name
+                from restaurant_tables t where t.tenant_id=? and t.outlet_id=?
+                order by t.section_order, t.section, t.sort_order,
+                  regexp_replace(t.name, '[0-9]+$', ''),
+                  coalesce(nullif(substring(t.name from '([0-9]+)$'), '')::integer, 0), t.name
                 """, actor.tenantId(), outletId);
         Map<String, List<Map<String, Object>>> pendingBillsByTable = new HashMap<>();
         for (Map<String, Object> bill : db.list("""
@@ -626,8 +629,12 @@ public class CatalogService {
         return db.tx(actor, () -> {
             lockOutlet(actor, input.outletId());
             UUID saved = id == null ? UUID.randomUUID() : id;
-            if (id == null) db.update("insert into restaurant_tables(id,tenant_id,outlet_id,name,section,seats) values (?,?,?,?,?,?)",
-                    saved, actor.tenantId(), input.outletId(), input.name().strip(), input.section() == null || input.section().isBlank() ? "Tables" : input.section().strip(), input.seats());
+            if (id == null) {
+                String section = input.section() == null || input.section().isBlank() ? "Tables" : input.section().strip();
+                Map<String,Object> order = tableOrder(actor, input.outletId(), section);
+                db.update("insert into restaurant_tables(id,tenant_id,outlet_id,name,section,seats,section_order,sort_order) values (?,?,?,?,?,?,?,?)",
+                        saved, actor.tenantId(), input.outletId(), input.name().strip(), section, input.seats(), order.get("sectionOrder"), order.get("sortOrder"));
+            }
             else {
                 entity(actor, "restaurant_tables", id, input.outletId(), true);
                 if (!db.list("select id from orders where tenant_id=? and outlet_id=? and table_id=? and status in ('DRAFT','OPEN','BILL_PENDING')", actor.tenantId(), input.outletId(), id).isEmpty()) {
@@ -639,6 +646,88 @@ public class CatalogService {
             db.audit(actor, input.outletId(), id == null ? "TABLE_CREATE" : "TABLE_UPDATE", "TABLE", saved, "", Map.of());
             return entity(actor, "restaurant_tables", saved, input.outletId(), false);
         });
+    }
+
+    public Map<String,Object> previewTableImport(Actor actor, CatalogDtos.TableImport input) {
+        actor.require("SETTINGS");
+        return db.tx(actor, () -> {
+            lockOutlet(actor, input.outletId());
+            return tableImportPreviewInside(actor, input);
+        });
+    }
+
+    public Map<String,Object> confirmTableImport(Actor actor, CatalogDtos.TableImport input) {
+        actor.require("SETTINGS");
+        return db.tx(actor, () -> {
+            lockOutlet(actor, input.outletId());
+            Map<String,Object> preview = tableImportPreviewInside(actor, input);
+            @SuppressWarnings("unchecked") List<Map<String,Object>> issues = (List<Map<String,Object>>) preview.get("issues");
+            if (!issues.isEmpty()) throw new ApiException(422, "Fix the table workbook issues before importing.");
+
+            Map<String,Map<String,Object>> existing = new LinkedHashMap<>();
+            for (Map<String,Object> row : db.list("select id,name,section,seats from restaurant_tables where tenant_id=? and outlet_id=?", actor.tenantId(), input.outletId())) {
+                existing.put(String.valueOf(row.get("name")).toLowerCase(Locale.ROOT), row);
+            }
+            Map<String,Integer> sectionOrders = new LinkedHashMap<>();
+            Map<String,Integer> nextTableOrders = new HashMap<>();
+            int created = 0, matched = 0;
+            for (CatalogDtos.TableImportRow raw : input.rows()) {
+                String name = raw.name().strip(), section = raw.section().strip();
+                String sectionKey = section.toLowerCase(Locale.ROOT);
+                int sectionOrder = sectionOrders.computeIfAbsent(sectionKey, ignored -> sectionOrders.size());
+                int sortOrder = nextTableOrders.merge(sectionKey, 1, Integer::sum) - 1;
+                Map<String,Object> found = existing.get(name.toLowerCase(Locale.ROOT));
+                if (found == null) {
+                    UUID id = UUID.randomUUID();
+                    db.update("insert into restaurant_tables(id,tenant_id,outlet_id,name,section,seats,section_order,sort_order) values (?,?,?,?,?,?,?,?)",
+                            id, actor.tenantId(), input.outletId(), name, section, raw.seats(), sectionOrder, sortOrder);
+                    db.audit(actor, input.outletId(), "TABLE_CREATE", "TABLE", id, "Bulk table import", Map.of("name", name, "section", section));
+                    created++;
+                } else {
+                    UUID id = UUID.fromString(String.valueOf(found.get("id")));
+                    db.update("update restaurant_tables set section_order=?,sort_order=? where tenant_id=? and outlet_id=? and id=?",
+                            sectionOrder, sortOrder, actor.tenantId(), input.outletId(), id);
+                    matched++;
+                }
+            }
+            db.audit(actor, input.outletId(), "TABLE_BULK_IMPORT", "OUTLET", input.outletId(), "", Map.of("created", created, "existing", matched));
+            return Map.of("created", created, "existing", matched, "total", input.rows().size());
+        });
+    }
+
+    private Map<String,Object> tableImportPreviewInside(Actor actor, CatalogDtos.TableImport input) {
+        Map<String,Map<String,Object>> existing = new HashMap<>();
+        for (Map<String,Object> row : db.list("select id,name,section,seats from restaurant_tables where tenant_id=? and outlet_id=?", actor.tenantId(), input.outletId())) {
+            existing.put(String.valueOf(row.get("name")).toLowerCase(Locale.ROOT), row);
+        }
+        Set<String> seen = new HashSet<>();
+        List<Map<String,Object>> issues = new ArrayList<>();
+        List<Map<String,Object>> rows = new ArrayList<>();
+        int create = 0, matches = 0;
+        for (int i=0; i<input.rows().size(); i++) {
+            CatalogDtos.TableImportRow raw = input.rows().get(i);
+            String name = raw.name().strip(), section = raw.section().strip();
+            String key = name.toLowerCase(Locale.ROOT), sectionKey = section.toLowerCase(Locale.ROOT);
+            String issue = "";
+            if (!seen.add(key)) issue = "This table name appears more than once in the workbook.";
+            Map<String,Object> found = existing.get(key);
+            if (issue.isEmpty() && found != null && !sectionKey.equals(String.valueOf(found.get("section")).toLowerCase(Locale.ROOT)))
+                issue = "This name already exists in a different section; existing tables will not be moved between sections by import.";
+            String status = "CREATE";
+            if (!issue.isEmpty()) issues.add(Map.of("row", i+2, "name", name, "message", issue));
+            else if (found != null) { status = "EXISTS"; matches++; }
+            else create++;
+            rows.add(Map.of("row", i+2, "name", name, "section", section, "seats", raw.seats(), "status", status));
+        }
+        return Map.of("total", input.rows().size(), "create", create, "existing", matches, "rows", rows, "issues", issues);
+    }
+
+    private Map<String,Object> tableOrder(Actor actor, UUID outletId, String section) {
+        List<Map<String,Object>> sectionRows = db.list("select section_order,sort_order from restaurant_tables where tenant_id=? and outlet_id=? and lower(section)=lower(?) order by sort_order desc limit 1",
+                actor.tenantId(), outletId, section);
+        if (!sectionRows.isEmpty()) return Map.of("sectionOrder", sectionRows.getFirst().get("section_order"), "sortOrder", ((Number)sectionRows.getFirst().get("sort_order")).intValue()+1);
+        Map<String,Object> max = db.one("select coalesce(max(section_order),-1) as section_order from restaurant_tables where tenant_id=? and outlet_id=?", actor.tenantId(), outletId);
+        return Map.of("sectionOrder", ((Number)max.get("section_order")).intValue()+1, "sortOrder", 0);
     }
 
     public Map<String, Object> printer(Actor actor, UUID id, CatalogDtos.Printer input) {

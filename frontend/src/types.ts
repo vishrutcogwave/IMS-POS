@@ -24,7 +24,8 @@ export interface MenuImportPreview {
 }
 export interface MenuItem { id: ID; outlet_id: ID; category_id: ID; name: string; description: string; price: Amount; tax_rate: Amount; unit_id?: ID | null; tax_id?: ID | null; available: boolean; vegetarian: boolean; variants: PriceOption[]; modifiers: PriceOption[]; image_id?: ID | null }
 export interface PendingTableBill { id: ID; bill_number: string; status: string; total: Amount; balance_due: Amount }
-export interface RestaurantTable { id: ID; outlet_id: ID; name: string; section: string; seats: number; active_order_id?: ID | null; active_order_count?: number; order_status?: string; pending_bills?: PendingTableBill[] }
+export interface RestaurantTable { id: ID; outlet_id: ID; name: string; section: string; seats: number; section_order?: number; sort_order?: number; active_order_id?: ID | null; active_order_count?: number; order_status?: string; pending_bills?: PendingTableBill[] }
+export interface TableImportPreview { total: number; create: number; existing: number; rows: { row: number; name: string; section: string; seats: number; status: 'CREATE' | 'EXISTS' }[]; issues: { row: number; name: string; message: string }[] }
 export interface Printer { id: ID; outlet_id: ID; name: string; device_key: string; document_type: string; paper_width: number; copies: number; enabled: boolean; is_fallback: boolean; is_receipt: boolean; template: string; last_seen?: string; pc_id?: string | null }
 export interface PrintRoute { id?: ID; outlet_id?: ID; category_id: ID; printer_id: ID }
 export interface Steward { id: ID; branch_id: ID; name: string; active: boolean }

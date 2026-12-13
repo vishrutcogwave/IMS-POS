@@ -75,6 +75,10 @@ public final class CatalogDtos {
             @NotNull @Size(min=1,max=200) List<@NotNull @Valid PriceChange> changes) {}
     public record Table(@NotNull UUID outletId, @NotBlank @Size(max=40) String name,
             @Size(max=80) String section, @NotNull @Min(1) @Max(100) Integer seats) {}
+    public record TableImportRow(@NotBlank @Size(max=40) String name,
+            @NotBlank @Size(max=80) String section, @NotNull @Min(1) @Max(100) Integer seats) {}
+    public record TableImport(@NotNull UUID outletId,
+            @NotNull @Size(min=1,max=500) List<@NotNull @Valid TableImportRow> rows) {}
     public record Printer(@NotNull UUID outletId, @NotBlank @Size(max=100) String name,
             @NotBlank @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9_-]{0,99}") String deviceKey,
             @NotNull @Pattern(regexp="KOT|BILL|BOTH") String documentType,

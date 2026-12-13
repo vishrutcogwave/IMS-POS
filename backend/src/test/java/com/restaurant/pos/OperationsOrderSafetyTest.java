@@ -56,7 +56,7 @@ class OperationsOrderSafetyTest {
         when(support.number(actor,outlet,"ORD")).thenReturn("ORD-44");
         when(support.lines(eq(actor),anyMap(),eq(false))).thenReturn(List.of());
         when(support.order(eq(actor),any(UUID.class),eq(false))).thenAnswer(invocation -> Map.of("id",invocation.getArgument(1).toString(),"outlet_id",outlet.toString(),"table_id",table.toString(),"status","DRAFT","service_mode","DINE_IN","discount",BigDecimal.ZERO));
-        when(db.one(startsWith("select name from restaurant_tables"),any(Object[].class))).thenReturn(Map.of("name","T1"));
+        when(db.one(startsWith("select name,section from restaurant_tables"),any(Object[].class))).thenReturn(Map.of("name","T1","section","Dining"));
         when(db.list(anyString(),any(Object[].class))).thenReturn(List.of());
         when(db.update(startsWith("insert into orders"),any(Object[].class))).thenReturn(1);
 

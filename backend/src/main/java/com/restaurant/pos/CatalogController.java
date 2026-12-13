@@ -63,6 +63,10 @@ public class CatalogController {
     public Map<String, Object> updateItem(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.Item input) { return catalog.item(Actor.current(), id, input); }
     @PostMapping("/settings/tables")
     public Map<String, Object> createTable(@Valid @RequestBody CatalogDtos.Table input) { return catalog.table(Actor.current(), null, input); }
+    @PostMapping("/settings/tables/import/preview")
+    public Map<String, Object> previewTableImport(@Valid @RequestBody CatalogDtos.TableImport input) { return catalog.previewTableImport(Actor.current(), input); }
+    @PostMapping("/settings/tables/import/confirm")
+    public Map<String, Object> confirmTableImport(@Valid @RequestBody CatalogDtos.TableImport input) { return catalog.confirmTableImport(Actor.current(), input); }
     @PutMapping("/settings/tables/{id}")
     public Map<String, Object> updateTable(@PathVariable UUID id, @Valid @RequestBody CatalogDtos.Table input) { return catalog.table(Actor.current(), id, input); }
     @PostMapping("/settings/printers")

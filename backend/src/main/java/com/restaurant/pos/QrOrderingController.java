@@ -73,7 +73,7 @@ public class QrOrderingController {
     @GetMapping("/codes")
     List<Map<String,Object>> codes(@RequestParam UUID outletId) {
         Actor a=Actor.current(); a.require("SETTINGS");
-        return db.tx(a,()->{ enabled(a.tenantId()); db.outlet(a,outletId); return db.list("select q.id,q.table_id,t.name as table_name,t.section as table_section,q.active,q.created_at,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active) as link_active,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active and l.token_ciphertext is not null) as can_reprint from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id where q.tenant_id=? and q.outlet_id=? order by t.section,t.name",a.tenantId(),outletId); });
+        return db.tx(a,()->{ enabled(a.tenantId()); db.outlet(a,outletId); return db.list("select q.id,q.table_id,t.name as table_name,t.section as table_section,q.active,q.created_at,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active) as link_active,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active and l.token_ciphertext is not null) as can_reprint from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id where q.tenant_id=? and q.outlet_id=? order by t.section_order,t.section,t.sort_order,regexp_replace(t.name, '[0-9]+$', ''),coalesce(nullif(substring(t.name from '([0-9]+)$'), '')::integer,0),t.name",a.tenantId(),outletId); });
     }
 
     @GetMapping("/codes/{id}/link")

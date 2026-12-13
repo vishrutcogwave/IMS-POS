@@ -171,6 +171,33 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     await ok(a, '/settings/users', { name: 'Verification print agent', email: `printer-${suffix}@saffron.test`, password, role: 'KITCHEN', outletIds: [outlet.id] });
     printUser = await login(testStore.slug, `printer-${suffix}@saffron.test`, password);
   });
+  await t.test('table workbook import previews duplicates, preserves existing tables, and stores workbook order', async () => {
+    const rows = [
+      { name: 'B1', section: 'Bar Area', seats: 4 },
+      { name: 'VIP1', section: 'VIP', seats: 2 },
+      { name: 'VIP2', section: 'VIP', seats: 2 },
+    ];
+    denied(await request(b, '/settings/tables/import/preview', { outletId: secondOutlet.id, rows }));
+    const preview = await ok(a, '/settings/tables/import/preview', { outletId: secondOutlet.id, rows });
+    assert.equal(preview.total, 3);
+    assert.equal(preview.create, 3);
+    assert.equal(preview.existing, 0);
+    assert.deepEqual(preview.issues, []);
+    const imported = await ok(a, '/settings/tables/import/confirm', { outletId: secondOutlet.id, rows });
+    assert.deepEqual(imported, { created: 3, existing: 0, total: 3 });
+    const retry = await ok(a, '/settings/tables/import/confirm', { outletId: secondOutlet.id, rows });
+    assert.deepEqual(retry, { created: 0, existing: 3, total: 3 });
+    const catalog = await ok(a, `/catalog?outletId=${secondOutlet.id}`);
+    assert.deepEqual(catalog.tables.map(table => table.name), ['B1', 'VIP1', 'VIP2']);
+    assert.deepEqual(catalog.tables.map(table => table.section), ['Bar Area', 'VIP', 'VIP']);
+    const duplicateRows = [...rows, { name: 'B1', section: 'Bar Area', seats: 4 }];
+    const duplicatePreview = await ok(a, '/settings/tables/import/preview', { outletId: secondOutlet.id, rows: duplicateRows });
+    assert.equal(duplicatePreview.issues.length, 1);
+    assert.match(duplicatePreview.issues[0].message, /more than once/);
+    assert.equal((await request(a, '/settings/tables/import/confirm', { outletId: secondOutlet.id, rows: duplicateRows })).status, 422);
+    const afterConflict = await ok(a, `/catalog?outletId=${secondOutlet.id}`);
+    assert.equal(afterConflict.tables.length, 3, 'invalid import must not add or remove any table');
+  });
   await t.test('inventory purchase, partial receipt, supplier return and consumption reconcile stock', async () => {
     const branchId = outlet.branch_id;
     const featureDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });

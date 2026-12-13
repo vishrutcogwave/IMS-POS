@@ -1,5 +1,5 @@
 import { pcPrinting, type ClaimedJob, type PrintResult } from './pcPrinting';
-import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, Tenant } from './types';
+import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, TableImportPreview, Tenant } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code = 'NETWORK_ERROR', public requestId?: string,
@@ -113,6 +113,10 @@ export const api = {
   outletPrices: (body: { outletId: ID; changes: { itemId: ID; expectedPrice?: number; price?: number; expectedAvailable?: boolean; available?: boolean }[] }) =>
     request<{ updated: number }>('/settings/items/prices', 'PUT', body),
   saveSetup: <K extends SetupKind>(kind: K, body: SetupInputs[K], id?: ID) => request<{ id?: ID; ok?: boolean }>(`/settings/${kind}${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', body),
+  previewTableImport: (outletId: ID, rows: { name: string; section: string; seats: number }[]) =>
+    request<TableImportPreview>('/settings/tables/import/preview', 'POST', { outletId, rows }),
+  confirmTableImport: (outletId: ID, rows: { name: string; section: string; seats: number }[]) =>
+    request<{ created: number; existing: number; total: number }>('/settings/tables/import/confirm', 'POST', { outletId, rows }),
   uploadMenuImage,
   customerPage: (outletId: ID) => request<CustomerPageContent>(`/settings/customer-page${query({outletId})}`),
   saveCustomerPageLinks: (outletId: ID, instagramUrl: string, facebookUrl: string) => request<CustomerPageContent>(`/settings/customer-page${query({outletId})}`, 'PUT', { instagramUrl, facebookUrl }),
