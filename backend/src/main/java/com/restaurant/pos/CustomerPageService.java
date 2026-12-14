@@ -12,7 +12,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 @Service
 public class CustomerPageService {
-    private static final int MAX_IMAGES = 5;
+    private static final int MAX_IMAGES = 7;
     private static final int MAX_BYTES = 10 * 1024 * 1024;
     private final TenantJdbc db;
 
@@ -54,7 +54,7 @@ public class CustomerPageService {
             db.outlet(actor, outletId);
             db.one("select id from outlets where tenant_id=? and id=? for update", actor.tenantId(), outletId);
             int count = db.jdbc().queryForObject("select count(*) from customer_page_images where tenant_id=? and outlet_id=?", Integer.class, actor.tenantId(), outletId);
-            if (count >= MAX_IMAGES) throw new ApiException(409, "A customer menu can show up to five images. Remove one before adding another.");
+            if (count >= MAX_IMAGES) throw new ApiException(409, "A customer menu can show up to seven images. Remove one before adding another.");
             int position = db.jdbc().queryForObject("select coalesce(max(sort_order)+1,0) from customer_page_images where tenant_id=? and outlet_id=?", Integer.class, actor.tenantId(), outletId);
             UUID id = UUID.randomUUID();
             db.update("insert into customer_page_images(id,tenant_id,outlet_id,sort_order,content_type,size_bytes,image_data) values(?,?,?,?,?,?,?)",

@@ -27,7 +27,7 @@ public class CustomerPageController {
     public CustomerPageController(CustomerPageService pages) { this.pages = pages; }
 
     record Links(@Size(max=500) String instagramUrl, @Size(max=500) String facebookUrl, @Size(max=500) String whatsappUrl) {}
-    record ImageOrder(@NotNull @Size(max=5) List<@NotNull UUID> imageIds) {}
+    record ImageOrder(@NotNull @Size(max=7) List<@NotNull UUID> imageIds) {}
 
     @GetMapping
     Map<String,Object> get(@RequestParam UUID outletId) { return pages.get(Actor.current(), outletId); }

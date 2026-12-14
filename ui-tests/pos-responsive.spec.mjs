@@ -218,3 +218,55 @@ test('every inventory and POS report tab renders without mobile page overflow', 
   }
   expect(pageErrors, 'browser runtime errors while switching inventory and report tabs').toEqual([]);
 });
+
+test('customer page supports seven photos with numeric ordering and stays responsive', async ({ page }) => {
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page);
+  await openPage(page, 'Masters');
+  await page.locator('#main-content').getByRole('button', { name: 'Customer page', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Featured photos' })).toBeVisible();
+
+  const image = {
+    name: 'customer-slide-test.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
+  };
+  const cards = page.locator('.customer-image-card');
+  const initialCount = await cards.count();
+  expect(initialCount).toBeLessThanOrEqual(7);
+  const uploader = page.locator('.customer-image-upload input[type="file"]');
+  for (let count = initialCount + 1; count <= 7; count++) {
+    await uploader.setInputFiles(image);
+    await expect(page.locator('.customer-image-card')).toHaveCount(count);
+  }
+  await expect(page.getByText('7 / 7', { exact: true })).toBeVisible();
+  await expect(page.getByText('Seven images added')).toBeVisible();
+  await expect(uploader).toBeDisabled();
+
+  const firstOrder = page.getByRole('spinbutton', { name: 'Image 1 order' });
+  await firstOrder.fill('7');
+  await firstOrder.press('Enter');
+  await expect(page.locator('.customer-page-master [role="status"].notice.success')).toContainText('Image order updated.');
+  await expect(page.locator('.customer-image-card')).toHaveCount(7);
+  const lastOrder = page.getByRole('spinbutton', { name: 'Image 7 order' });
+  await lastOrder.fill('1');
+  await lastOrder.press('Enter');
+  await expect(page.locator('.customer-page-master [role="status"].notice.success')).toContainText('Image order updated.');
+  for (let index = 1; index <= 7; index++) {
+    await expect(page.getByRole('spinbutton', { name: `Image ${index} order` })).toHaveValue(String(index));
+  }
+
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => documentWidth(page), `customer image settings overflow at ${width}px`).toBeLessThanOrEqual(width + 1);
+  }
+
+  for (let remaining = 7; remaining > initialCount; remaining--) {
+    const firstAddedImagePosition = initialCount + 1;
+    await page.getByRole('button', { name: `Remove image ${firstAddedImagePosition}` }).click();
+    await expect(page.locator('.customer-image-card')).toHaveCount(remaining - 1);
+  }
+  expect(pageErrors, 'browser runtime errors on customer page image settings').toEqual([]);
+});
