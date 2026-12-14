@@ -26,7 +26,7 @@ public class CustomerPageController {
 
     public CustomerPageController(CustomerPageService pages) { this.pages = pages; }
 
-    record Links(@Size(max=500) String instagramUrl, @Size(max=500) String facebookUrl) {}
+    record Links(@Size(max=500) String instagramUrl, @Size(max=500) String facebookUrl, @Size(max=500) String whatsappUrl) {}
     record ImageOrder(@NotNull @Size(max=5) List<@NotNull UUID> imageIds) {}
 
     @GetMapping
@@ -39,7 +39,7 @@ public class CustomerPageController {
 
     @PutMapping
     Map<String,Object> saveLinks(@RequestParam UUID outletId, @Valid @RequestBody Links links) {
-        return pages.saveLinks(Actor.current(), outletId, links.instagramUrl(), links.facebookUrl());
+        return pages.saveLinks(Actor.current(), outletId, links.instagramUrl(), links.facebookUrl(), links.whatsappUrl());
     }
 
     @PostMapping(value="/images", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)

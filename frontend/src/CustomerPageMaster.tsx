@@ -19,6 +19,7 @@ export function CustomerPageMaster({ outletId, outletName }: { outletId: string;
   const [content, setContent] = useState<CustomerPageContent>();
   const [instagramUrl, setInstagramUrl] = useState('');
   const [facebookUrl, setFacebookUrl] = useState('');
+  const [whatsappUrl, setWhatsappUrl] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -28,7 +29,7 @@ export function CustomerPageMaster({ outletId, outletName }: { outletId: string;
     setLoading(true); setError('');
     try {
       const value = await api.customerPage(outletId);
-      setContent(value); setInstagramUrl(value.instagramUrl || ''); setFacebookUrl(value.facebookUrl || '');
+      setContent(value); setInstagramUrl(value.instagramUrl || ''); setFacebookUrl(value.facebookUrl || ''); setWhatsappUrl(value.whatsappUrl || '');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Customer page settings could not be loaded.'); }
     finally { setLoading(false); }
   };
@@ -38,9 +39,10 @@ export function CustomerPageMaster({ outletId, outletName }: { outletId: string;
     event.preventDefault();
     const instagramError = checkSocialUrl(instagramUrl, 'instagram.com');
     const facebookError = checkSocialUrl(facebookUrl, 'facebook.com');
-    if (instagramError || facebookError) { setError(instagramError || facebookError); return; }
+    const whatsappError = checkWhatsAppUrl(whatsappUrl);
+    if (instagramError || facebookError || whatsappError) { setError(instagramError || facebookError || whatsappError); return; }
     setBusy(true); setError(''); setNotice('');
-    try { setContent(await api.saveCustomerPageLinks(outletId, instagramUrl.trim(), facebookUrl.trim())); setNotice('Customer page links saved.'); }
+    try { setContent(await api.saveCustomerPageLinks(outletId, instagramUrl.trim(), facebookUrl.trim(), whatsappUrl.trim())); setNotice('Customer page links saved.'); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Links could not be saved.'); }
     finally { setBusy(false); }
   };
@@ -100,9 +102,19 @@ export function CustomerPageMaster({ outletId, outletName }: { outletId: string;
         <div className="customer-social-fields">
           <Field label="Instagram link"><input type="url" inputMode="url" autoComplete="url" placeholder="https://www.instagram.com/yourrestaurant" value={instagramUrl} maxLength={500} onChange={event => setInstagramUrl(event.target.value)} /></Field>
           <Field label="Facebook link"><input type="url" inputMode="url" autoComplete="url" placeholder="https://www.facebook.com/yourrestaurant" value={facebookUrl} maxLength={500} onChange={event => setFacebookUrl(event.target.value)} /></Field>
+          <Field label="WhatsApp link"><input type="url" inputMode="url" autoComplete="url" placeholder="https://wa.me/917760567070" value={whatsappUrl} maxLength={500} onChange={event => setWhatsappUrl(event.target.value)} /></Field>
         </div>
-        <div className="customer-social-footer"><p>Only secure Instagram and Facebook profile links are accepted. Blank links stay hidden from guests.</p><Button type="submit" disabled={busy}><Save size={16} />{busy ? 'Saving…' : 'Save social links'}</Button></div>
+        <div className="customer-social-footer"><p>Use secure Instagram, Facebook, or WhatsApp links. Blank links stay hidden from guests.</p><Button type="submit" disabled={busy}><Save size={16} />{busy ? 'Saving…' : 'Save social links'}</Button></div>
       </form>
     </>}
   </section>;
+}
+
+function checkWhatsAppUrl(value: string) {
+  if (!value.trim()) return '';
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === 'https:' && ['wa.me', 'whatsapp.com', 'www.whatsapp.com', 'api.whatsapp.com'].includes(url.hostname.toLowerCase()) && !url.username && !url.password
+      ? '' : 'Enter a secure WhatsApp link from wa.me or whatsapp.com.';
+  } catch { return 'Enter a valid WhatsApp URL.'; }
 }

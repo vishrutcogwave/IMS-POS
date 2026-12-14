@@ -41,7 +41,7 @@ export interface Kot { id: ID; outlet_id: ID; order_status?: string; ready_annou
 export interface Payment { method: string; amount: Amount; reference?: string }
 export interface PaymentQrTargets { upiId: string }
 export interface CustomerPageImage { id: ID; sort_order: number; content_type: string; size_bytes: number }
-export interface CustomerPageContent { instagramUrl: string; facebookUrl: string; images: CustomerPageImage[] }
+export interface CustomerPageContent { instagramUrl: string; facebookUrl: string; whatsappUrl: string; images: CustomerPageImage[] }
 export interface BillChargeMaster { id: ID; outlet_id: ID; name: string; rate: Amount | null; amount?: Amount | null; active: boolean }
 export interface BillExtraCharge { masterId: ID; name: string; rate?: Amount | null; amount: Amount }
 export interface Bill { print_job_ids?: ID[]; receipt_auto_printed?: boolean; id: ID; non_chargeable?: boolean; bill_number: string; order_id: ID; order_number?: string; status: string; version: number; subtotal: Amount; discount: Amount; tax: Amount; total: Amount; round_off_amount?: Amount; rounding?: Amount; rounding_enabled?: boolean; extra_charges?: BillExtraCharge[]; balance_due?: Amount; change?: Amount; reversal?: { reason: string; refund_reference: string; created_at: string }; created_at: string; items?: (OrderItem & { bill_item_id?: ID })[]; payments?: Payment[]; adjustments?: { id: ID; delta: Amount; method: string; reference?: string; reason: string; created_at: string }[]; tenant?: Tenant; outlet?: Outlet; order?: Order; receipt_address?: string; tax_number?: string; receipt_footer?: string }
@@ -49,9 +49,10 @@ export interface PrintJob { id: ID; printer_name?: string; device_key?: string; 
 export interface RoutingPreview { groups: { printer: Printer | string; items: { name?: string; menuItemId?: ID; menu_item_id?: ID; quantity: number }[] }[]; unmapped: (MenuItem | string)[] }
 export interface PaymentModeTotal { method: string; total: Amount; payment_count?: number; bill_count?: number }
 export interface Dashboard { sales: Amount; subtotal?: Amount; discount?: Amount; tax?: Amount; billCount: number; averageBill: Amount; activeTables: number; activeOrders: number; payments: PaymentModeTotal[]; topItems: { name: string; quantity: number; total: Amount }[]; topCategories: { name: string; total: Amount }[]; branches: { name: string; total: Amount }[]; daily: { date: string; total: Amount }[] }
-export const reportTypes = ['daily-sales', 'item-sales', 'category-sales', 'branch-sales', 'outlet-sales', 'chance-sheet', 'round-off', 'service-charges', 'payment-details', 'kot-register', 'nc-kots', 'kot-cancellations', 'bill-reprints', 'bill-cancellations', 'bill-modifications', 'table-activity', 'tax-settlement'] as const;
+export const reportTypes = ['daily-sales', 'item-sales', 'category-sales', 'branch-sales', 'outlet-sales', 'chance-sheet', 'round-off', 'service-charges', 'payment-details', 'table-bills', 'kot-register', 'nc-kots', 'nc-department-totals', 'kot-cancellations', 'bill-reprints', 'bill-cancellations', 'bill-modifications', 'table-activity', 'tax-settlement'] as const;
 export type ReportType = typeof reportTypes[number];
-export interface Report { paymentModes?: PaymentModeTotal[]; outletSummary?: Record<string, unknown>[]; paymentSummary?: Record<string, unknown>[]; rows: Record<string, unknown>[]; totalElements: number; page: number; size: number; totals: Record<string, Amount> }
+export interface Report { paymentModes?: PaymentModeTotal[]; outletSummary?: Record<string, unknown>[]; paymentSummary?: Record<string, unknown>[]; departments?: string[]; rows: Record<string, unknown>[]; totalElements: number; page: number; size: number; totals: Record<string, Amount> }
+export interface TableBillOption { table_id: ID; table_name: string; table_section: string; outlet_id: ID; outlet_name: string }
 export interface DateRange { from: string; to: string }
 export interface CreateOrder { outletId: ID; serviceMode: string; tableId?: ID; covers: number; notes: string; customerName: string; waiterName?: string; stewardId?: ID; newTableOrder?: boolean }
 export interface AddItem { version: number; menuItemId: ID; quantity: number; variant: string; modifiers: string[]; notes: string }

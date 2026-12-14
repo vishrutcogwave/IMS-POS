@@ -1,5 +1,5 @@
 import { pcPrinting, type ClaimedJob, type PrintResult } from './pcPrinting';
-import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, TableImportPreview, Tenant } from './types';
+import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, TableBillOption, TableImportPreview, Tenant } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code = 'NETWORK_ERROR', public requestId?: string,
@@ -119,7 +119,7 @@ export const api = {
     request<{ created: number; existing: number; total: number }>('/settings/tables/import/confirm', 'POST', { outletId, rows }),
   uploadMenuImage,
   customerPage: (outletId: ID) => request<CustomerPageContent>(`/settings/customer-page${query({outletId})}`),
-  saveCustomerPageLinks: (outletId: ID, instagramUrl: string, facebookUrl: string) => request<CustomerPageContent>(`/settings/customer-page${query({outletId})}`, 'PUT', { instagramUrl, facebookUrl }),
+  saveCustomerPageLinks: (outletId: ID, instagramUrl: string, facebookUrl: string, whatsappUrl: string) => request<CustomerPageContent>(`/settings/customer-page${query({outletId})}`, 'PUT', { instagramUrl, facebookUrl, whatsappUrl }),
   uploadCustomerPageImage,
   deleteCustomerPageImage: (outletId: ID, imageId: ID) => request<CustomerPageContent>(`/settings/customer-page/images/${imageId}${query({outletId})}`, 'DELETE'),
   reorderCustomerPageImages: (outletId: ID, imageIds: ID[]) => request<CustomerPageContent>(`/settings/customer-page/images/order${query({outletId})}`, 'PUT', { imageIds }),
@@ -194,7 +194,10 @@ export const api = {
   retryJob: (id: ID, reason: string) => request<PrintJob>(`/printing/jobs/${id}/retry`, 'POST', { reason }),
   preview: (outletId: ID, items: { menuItemId: ID; quantity: number }[]) => request<RoutingPreview>('/printing/preview', 'POST', { outletId, items }),
   dashboard: (branchId: ID | 'ALL', range: DateRange) => request<Dashboard>(`/dashboard${query({ branchId, ...range })}`),
-  report: (type: ReportType, branchId: ID | 'ALL', outletId: ID | undefined, range: DateRange, page: number, size = 25) => request<Report>(`/reports/${type}${query({ branchId, outletId, ...range, page, size })}`),
+  report: (type: ReportType, branchId: ID | 'ALL', outletId: ID | undefined, range: DateRange, page: number, size = 25, filters?: { search?: string; department?: string }) => request<Report>(`/reports/${type}${query({ branchId, outletId, ...range, page, size, ...filters })}`),
+  tableBillTables: (branchId: ID | 'ALL', outletId?: ID) => request<TableBillOption[]>(`/reports/table-bills/tables${query({ branchId, outletId })}`),
+  tableBills: (branchId: ID | 'ALL', outletId: ID | undefined, tableId: ID, range: DateRange, fromTime: string, toTime: string, page: number, size = 25) =>
+    request<Report>(`/reports/table-bills/data${query({ branchId, outletId, tableId, ...range, fromTime, toTime, page, size })}`),
   inventory: (branchId: ID) => request<{ items: { id: ID; name: string; base_unit: string; active: boolean; stock: number }[]; locationId: ID; branchId: ID }>(`/inventory${query({ branchId })}`),
   importOpeningStock: (branchId: ID, rows: { name: string; baseUnit: string; quantity: number; unitCost?: number }[]) => request<{ imported: number }>('/inventory/opening-stock/import', 'POST', { branchId, rows }),
   saveInventoryItem: (body: { name: string; baseUnit: string; active: boolean }, id?: ID) => request<{ id: ID }>(`/inventory/items${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', body),

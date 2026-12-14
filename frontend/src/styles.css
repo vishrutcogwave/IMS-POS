@@ -245,3 +245,8 @@
   .qr-table-pill{grid-column:2/4;grid-row:2}
   .qr-guest-logout{grid-column:2/4;grid-row:3;justify-self:start}
 }
+
+.customer-social-links a.whatsapp-social-link{border-color:#b7e2c8;background:#f2fff6;color:#138b4b}
+.customer-social-links a.whatsapp-social-link:hover{border-color:#5dbd82;background:#e7f9ee}
+
+.table-bill-filters{display:grid;grid-template-columns:minmax(220px,2fr) repeat(2,minmax(130px,1fr));gap:12px;width:100%;padding-top:14px;border-top:1px solid var(--line,#ead5c3)}.table-bill-filters .field{min-width:0;margin:0}.table-bill-filters input,.table-bill-filters select{width:100%}.report-item-detail>small{display:block;margin-top:3px;color:var(--muted,#8d796b)}@media(max-width:680px){.table-bill-filters{grid-template-columns:minmax(0,1fr);gap:10px}.table-bill-filters .field{width:100%}}

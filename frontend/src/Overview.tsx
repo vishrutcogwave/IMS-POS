@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowRight, Banknote, ChartNoAxesCombined, ChevronLeft, ChevronRight, Clock3, CreditCard, FileSpreadsheet, FileText, LayoutGrid, Plus, ReceiptText, RefreshCw, Search, Users } from 'lucide-react';
+import { ArrowRight, Banknote, ChartNoAxesCombined, ChevronLeft, ChevronRight, Clock3, CreditCard, FileSpreadsheet, FileText, LayoutGrid, Plus, Printer, ReceiptText, RefreshCw, Search, Users } from 'lucide-react';
 import { api } from './api';
 import { reportTypes } from './types';
-import type { Order, Outlet, PaymentModeTotal, ReportType, RestaurantTable } from './types';
+import type { Amount, Order, Outlet, PaymentModeTotal, ReportType, RestaurantTable } from './types';
 import { Badge, Button, DateFilters, Empty, label, LoadError, Loading, number, PageHeader, Refresh, useAction, useDateRange, useLoad, useMoney, useWorkspace } from './ui';
 import { downloadReportPdf } from './reportPdf';
 import { downloadReportExcel } from './reportExcel';
@@ -226,12 +226,12 @@ export function TablesPage() {
 }
 
 const paymentNames: Record<string, string> = { CASH: 'Cash', CARD: 'Card', UPI: 'UPI' };
-const moneyColumns = new Set(['amount', 'average_bill', 'subtotal', 'discount', 'sale', 'tax', 'cgst', 'sgst', 'taxable', 'total', 'before_rounding', 'rounding', 'grand', 'unit_price', 'unitPrice', 'cashTendered', 'change']);
+const moneyColumns = new Set(['amount', 'average_bill', 'subtotal', 'discount', 'sale', 'tax', 'cgst', 'sgst', 'taxable', 'total', 'before_rounding', 'rounding', 'round_off', 'grand', 'unit_price', 'unitPrice', 'cashTendered', 'change', 'subtotal_before_nc', 'tax_before_nc', 'total_value_before_nc']);
 const hiddenReportField = (key: string) => key === 'id' || /(?:_id|_ids|Id|Ids|Job)$/.test(key);
 const reportLabel = (type: ReportType) =>
   type === 'branch-sales' ? 'Branch sales' : type === 'outlet-sales' ? 'Outlet sales' : type === 'chance-sheet' ? 'Cash Sheet' : type === 'round-off' ? 'Round-off report' : type === 'service-charges' ? 'Service charges' :
-    type === 'nc-kots' ? 'NC KOTs by department' : type === 'kot-cancellations' ? 'KOT voids and cancellations' :
-      type === 'payment-details' ? 'Payment Details' : label(type);
+    type === 'nc-kots' ? 'NC KOTs by department' : type === 'nc-department-totals' ? 'NC bills by department' : type === 'kot-cancellations' ? 'KOT voids and cancellations' :
+    type === 'payment-details' ? 'Payment Details' : type === 'table-bills' ? 'Table-wise bills' : type === 'bill-reprints' ? 'All bills' : label(type);
 
 function PaymentModeChart({ payments, methodLabels }: { payments: PaymentModeTotal[]; methodLabels?: Record<string,string> }) {
   const format = useMoney();
@@ -304,6 +304,7 @@ function reportValue(field: string, value: unknown, timezone: string | undefined
     if (typeof entry.name === 'string') {
       return <div className="report-item-detail">
         <strong>{typeof entry.quantity === 'number' ? entry.quantity + ' × ' : ''}{entry.name}</strong>
+        {entry.amount !== null && entry.amount !== undefined && <small>{format(entry.amount as Amount)}</small>}
         {typeof entry.variant === 'string' && entry.variant && <small>{entry.variant}</small>}
         {Array.isArray(entry.modifiers) && entry.modifiers.length > 0 && reportValue('modifiers', entry.modifiers, timezone, format, methodLabels)}
         {typeof entry.notes === 'string' && entry.notes && <small>{entry.notes}</small>}
@@ -326,15 +327,24 @@ function reportValue(field: string, value: unknown, timezone: string | undefined
   return String(value);
 }
 export function ReportsPage() {
-  const { session, branchId, branchName, outlet } = useWorkspace();
+  const { session, branchId, branchName, outlet, can } = useWorkspace();
   const [type, setType] = useState<ReportType>('chance-sheet');
   const [range, setRange] = useDateRange(); const [page, setPage] = useState(0); const [outletFilter, setOutletFilter] = useState('ALL');
-  useEffect(() => { setOutletFilter('ALL'); setPage(0); }, [branchId]);
+  const [tableId, setTableId] = useState(''); const [fromTime, setFromTime] = useState('00:00'); const [toTime, setToTime] = useState('23:59');
+  const [billSearch, setBillSearch] = useState(''); const [departmentFilter, setDepartmentFilter] = useState('');
+  useEffect(() => { setOutletFilter('ALL'); setTableId(''); setPage(0); }, [branchId]);
+  useEffect(() => { setTableId(''); setPage(0); }, [outletFilter]);
   const availableOutlets = session.outlets.filter(item => branchId === 'ALL' || item.branch_id === branchId);
   const reportOutletId = outletFilter === 'ALL' ? undefined : outletFilter;
   const selectedOutlet = availableOutlets.find(item => item.id === outletFilter);
   const scopeName = selectedOutlet?.name ?? branchName;
-  const state = useLoad(() => api.report(type, branchId, reportOutletId, range, page), [type, branchId, reportOutletId, range.from, range.to, page]);
+  const tablesState = useLoad(() => type === 'table-bills' ? api.tableBillTables(branchId, reportOutletId) : Promise.resolve([]), [type, branchId, reportOutletId]);
+  const tableOptions = tablesState.data ?? [];
+  const selectedTable = tableOptions.find(item => item.table_id === tableId);
+  const state = useLoad(() => type === 'table-bills'
+    ? tableId ? api.tableBills(branchId, reportOutletId, tableId, range, fromTime, toTime, page) : Promise.resolve({ rows: [], totalElements: 0, page, size: 25, totals: { row_count: 0 } })
+    : api.report(type, branchId, reportOutletId, range, page, 25, { search: type === 'bill-reprints' ? billSearch : undefined, department: type === 'nc-department-totals' ? departmentFilter : undefined }),
+    [type, branchId, reportOutletId, range.from, range.to, page, tableId, fromTime, toTime, billSearch, departmentFilter]);
   const action = useAction(); const data = state.data;
 
   const rows = data?.rows ?? [];
@@ -345,13 +355,30 @@ export function ReportsPage() {
   }) : rows;
   const columns = type === 'chance-sheet'
     ? ['outlet','bill_number','date','time','sale','tax','cgst','sgst','total','rounding','grand',...chanceMethods,'status']
-    : [...new Set(rows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key));
+    : type === 'table-bills'
+      ? ['bill_number','status','bill_created','order_number','table_section','table_name','items','subtotal','discount','extra_charges','tax','round_off','total','payments']
+      : [...new Set(rows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key));
+  const reportColumns = type === 'bill-reprints' ? [...columns, 'print_action'] : columns;
+  const printBillFromReport = (row: Record<string, unknown>) => {
+    const reason = window.prompt(String(row.status) === 'PAID' ? 'Reason for receipt reprint:' : 'Reason for unpaid bill preview:');
+    if (reason === null) return;
+    if (reason.trim().length < 3) { window.alert('Enter a reason of at least 3 characters.'); return; }
+    void action.run(async () => {
+      if (String(row.status) === 'PAID') await api.reprintBill(String(row.id), reason.trim());
+      else await api.printBillPreview(String(row.id), reason.trim());
+      state.reload();
+    }, String(row.status) === 'PAID' ? 'Receipt reprint queued.' : 'Unpaid bill preview queued.');
+  };
   const loadAll = async () => {
-    const first = await api.report(type, branchId, reportOutletId, range, 0, 200);
+    const first = type === 'table-bills'
+      ? tableId ? await api.tableBills(branchId, reportOutletId, tableId, range, fromTime, toTime, 0, 200) : { rows: [], totalElements: 0, page: 0, size: 200, totals: { row_count: 0 } }
+      : await api.report(type, branchId, reportOutletId, range, 0, 200, { search: type === 'bill-reprints' ? billSearch : undefined, department: type === 'nc-department-totals' ? departmentFilter : undefined });
     if (first.totalElements > 10000) throw new Error('This report is over the 10,000-row export limit. Narrow the date range and try again.');
     const allRows = [...first.rows];
     for (let currentPage = 1; currentPage * first.size < first.totalElements; currentPage++) {
-      const next = await api.report(type, branchId, reportOutletId, range, currentPage, first.size);
+      const next = type === 'table-bills'
+        ? await api.tableBills(branchId, reportOutletId, tableId, range, fromTime, toTime, currentPage, first.size)
+        : await api.report(type, branchId, reportOutletId, range, currentPage, first.size, { search: type === 'bill-reprints' ? billSearch : undefined, department: type === 'nc-department-totals' ? departmentFilter : undefined });
       allRows.push(...next.rows);
     }
     return { ...first, rows: allRows };
@@ -365,24 +392,32 @@ export function ReportsPage() {
     }) : full.rows;
     const exportColumns = type === 'chance-sheet'
       ? ['outlet','bill_number','date','time','sale','tax','cgst','sgst','total','rounding','grand',...allMethods,'status']
-      : [...new Set(fullRows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key));
+      : type === 'table-bills' ? columns : [...new Set(fullRows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key));
     const title = reportLabel(type);
-    if (format === 'pdf') await downloadReportPdf({ title, scope: scopeName, range: `${range.from} — ${range.to}`, rows: fullRows,
+    const exportRange = type === 'table-bills' ? `${range.from} ${fromTime} — ${range.to} ${toTime}` : `${range.from} — ${range.to}`;
+    const exportScope = type === 'table-bills' && selectedTable ? `${scopeName} · ${selectedTable.table_section} ${selectedTable.table_name}` : scopeName;
+    if (format === 'pdf') await downloadReportPdf({ title, scope: exportScope, range: exportRange, rows: fullRows,
       columns: exportColumns, totals: full.totals, chanceSheet: type === 'chance-sheet', outletSummary: full.outletSummary, paymentSummary: full.paymentSummary });
-    else await downloadReportExcel({ title, scope: scopeName, from: range.from, to: range.to, rows: fullRows, columns: exportColumns,
+    else await downloadReportExcel({ title, scope: exportScope, from: type === 'table-bills' ? `${range.from} ${fromTime}` : range.from, to: type === 'table-bills' ? `${range.to} ${toTime}` : range.to, rows: fullRows, columns: exportColumns,
       totals: full.totals, chanceSheet: type === 'chance-sheet', outletSummary: full.outletSummary, paymentSummary: full.paymentSummary });
   }, `${format === 'pdf' ? 'PDF' : 'Excel'} report downloaded for ${scopeName}.`);
   const outletSummaryColumns = ['name','bill_count','sale','tax','cgst','sgst','grand'];
-  return <div className="page report-page"><PageHeader eyebrow="KNOW YOUR RESTAURANT" title="Clarity, on the record." description="Outlet-level sales and audit reports, with printable exports for your records." actions={<div className="report-download-actions"><Button className="secondary" onClick={() => exportAction('pdf')} busy={action.busy} disabled={action.blocked}><FileText size={16} />Download PDF</Button><Button onClick={() => exportAction('excel')} busy={action.busy} disabled={action.blocked}><FileSpreadsheet size={16} />Download Excel</Button></div>} />
+  return <div className="page report-page"><PageHeader eyebrow="KNOW YOUR RESTAURANT" title="Clarity, on the record." description="Outlet-level sales and audit reports, with printable exports for your records." actions={<div className="report-download-actions"><Button className="secondary" onClick={() => exportAction('pdf')} busy={action.busy} disabled={action.blocked || (type === 'table-bills' && !tableId)}><FileText size={16} />Download PDF</Button><Button onClick={() => exportAction('excel')} busy={action.busy} disabled={action.blocked || (type === 'table-bills' && !tableId)}><FileSpreadsheet size={16} />Download Excel</Button></div>} />
     <div className="report-page-body"><nav className="inventory-tabs report-type-tabs" role="tablist" aria-label="POS reports">{reportTypes.map(t => <button key={t} id={`pos-report-tab-${t}`} type="button" role="tab" aria-selected={t === type} aria-controls="pos-report-panel" className={t === type ? 'active' : ''} onClick={() => { setType(t); setPage(0); }}><ReceiptText size={16} />{reportLabel(t)}</button>)}</nav>
-      <section className="report-content" id="pos-report-panel" role="tabpanel" aria-labelledby={`pos-report-tab-${type}`}><div className="card report-filters"><div><h2>{reportLabel(type)}</h2><p>{scopeName} · {range.from} — {range.to}</p></div><label className="field report-outlet-filter"><span>Outlet</span><select aria-label="Report outlet" value={outletFilter} onChange={event => { setOutletFilter(event.target.value); setPage(0); }}><option value="ALL">All outlets</option>{availableOutlets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><DateFilters value={range} onChange={value => { setRange(value); setPage(0); }} /></div>
+      <section className="report-content" id="pos-report-panel" role="tabpanel" aria-labelledby={`pos-report-tab-${type}`}><div className="card report-filters"><div><h2>{reportLabel(type)}</h2><p>{scopeName} · {range.from} — {range.to}{type === 'table-bills' ? ` · ${fromTime}–${toTime}` : ''}</p></div><label className="field report-outlet-filter"><span>Outlet</span><select aria-label="Report outlet" value={outletFilter} onChange={event => { setOutletFilter(event.target.value); setPage(0); }}><option value="ALL">All outlets</option>{availableOutlets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><DateFilters value={range} onChange={value => { setRange(value); setPage(0); }} />
+        {type === 'table-bills' && <div className="table-bill-filters"><label className="field"><span>Table</span><select aria-label="Table for bill report" value={tableId} onChange={event => { setTableId(event.target.value); setPage(0); }}><option value="">Choose a table</option>{tableOptions.map(item => <option key={item.table_id} value={item.table_id}>{item.table_section} · {item.table_name}{outletFilter === 'ALL' ? ` — ${item.outlet_name}` : ''}</option>)}</select></label><label className="field"><span>From time</span><input aria-label="From time" type="time" value={fromTime} onChange={event => { setFromTime(event.target.value); setPage(0); }} /></label><label className="field"><span>To time</span><input aria-label="To time" type="time" value={toTime} onChange={event => { setToTime(event.target.value); setPage(0); }} /></label></div>}
+        {type === 'bill-reprints' && <label className="field report-search-filter"><span>Search bill number</span><input aria-label="Search bill number" value={billSearch} onChange={event => { setBillSearch(event.target.value); setPage(0); }} placeholder="Enter a bill number" /></label>}
+        {type === 'nc-department-totals' && <label className="field report-department-filter"><span>Department</span><select aria-label="NC department filter" value={departmentFilter} onChange={event => { setDepartmentFilter(event.target.value); setPage(0); }}><option value="">All departments</option>{(data?.departments ?? []).map(department => <option key={department} value={department}>{department}</option>)}</select></label>}
+      </div>
+        {type === 'table-bills' && tablesState.error && <LoadError error={tablesState.error} retry={tablesState.reload} />}
         {action.feedback}{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading ? <Loading text="Preparing your report…" /> : data && <>
           {type === 'payment-details' && <div className="card report-payment-card"><h3>Totals by payment mode</h3><PaymentModeChart payments={data.paymentModes ?? []} /></div>}
+          {type === 'table-bills' && !tableId ? <Empty title="Choose a table" text="Select a table and date and time range to view its bills." /> : <>
           <div className="report-totals">{Object.entries(data.totals).map(([key, value]) => <div key={key}><span>{label(key)}</span><strong><ReportValue field={key} value={value} /></strong></div>)}</div>
-          <div className="card report-table-card"><div className="section-heading"><h3>{data.totalElements.toLocaleString()} {data.totalElements === 1 ? 'record' : 'records'}</h3><Refresh onClick={state.reload} /></div>
-            {displayRows.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{columns.map(column => <th key={column}>{type === 'chance-sheet' && chanceMethods.includes(column) ? label(column) : label(column)}</th>)}</tr></thead><tbody>{displayRows.map((row, index) => <tr key={index}>{columns.map(column => <td className={moneyColumns.has(column) ? 'align-right' : undefined} key={column}><ReportValue field={column} value={row[column]} timezone={outlet?.timezone} /></td>)}</tr>)}</tbody></table></div> : <Empty title="Nothing in this period" text="Choose a different date range, or return after restaurant activity has been recorded." />}
+          <div className="card report-table-card"><div className="section-heading"><h3>{data.totalElements.toLocaleString()} {data.totalElements === 1 ? 'bill' : 'bills'}</h3><Refresh onClick={state.reload} /></div>
+            {displayRows.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{reportColumns.map(column => <th key={column}>{column === 'print_action' ? 'Action' : label(column)}</th>)}</tr></thead><tbody>{displayRows.map((row, index) => <tr key={String(row.id ?? index)}>{columns.map(column => <td className={moneyColumns.has(column) ? 'align-right' : undefined} key={column}><ReportValue field={column} value={row[column] as Amount} timezone={outlet?.timezone} /></td>)}{type === 'bill-reprints' && <td>{row.status === 'OPEN' && can('PRINT_BILL') ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Print bill</Button> : row.status === 'PAID' && can('REPRINT_BILL') && Math.abs(Number(row.balance_due ?? 0)) < 0.005 ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Reprint receipt</Button> : <span className="muted small-text">—</span>}</td>}</tr>)}</tbody></table></div> : <Empty title="Nothing in this period" text="Choose a different date range, or return after restaurant activity has been recorded." />}
             <div className="pagination"><span>Page {data.page + 1} of {Math.max(1, Math.ceil(data.totalElements / data.size))} · {data.size} per page</span><div><Button className="subtle" disabled={page === 0} onClick={() => setPage(value => value - 1)}><ChevronLeft size={16} />Previous</Button><Button className="subtle" disabled={(page + 1) * data.size >= data.totalElements} onClick={() => setPage(value => value + 1)}>Next<ChevronRight size={16} /></Button></div></div>
-          </div>
+          </div></>}
           {type === 'chance-sheet' && <div className="chance-summary-grid"><section className="card"><div className="section-heading"><h3>Remarks Summary</h3></div>{data.paymentSummary?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Particular</th><th className="align-right">Amount</th></tr></thead><tbody>{data.paymentSummary.map((row,index) => <tr key={index}><td>{outlet?.payment_method_labels?.[String(row.method ?? '')] || label(String(row.method ?? ''))}</td><td className="align-right"><ReportValue field="total" value={row.total} /></td></tr>)}</tbody></table></div> : <p className="muted">No payments or pending bills in this period.</p>}</section>
             <section className="card"><div className="section-heading"><h3>Outlet Wise Summary</h3></div>{data.outletSummary?.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{outletSummaryColumns.map(column => <th key={column}>{label(column)}</th>)}</tr></thead><tbody>{data.outletSummary.map((row,index) => <tr key={index}>{outletSummaryColumns.map(column => <td className={moneyColumns.has(column) || column === 'bill_count' ? 'align-right' : undefined} key={column}><ReportValue field={column} value={row[column]} /></td>)}</tr>)}</tbody></table></div> : <p className="muted">No outlets in this report scope.</p>}</section></div>}
           <p className="small-text muted">PDF and Excel downloads include the full result set, all summary rows, and the selected date and outlet filters. Exports are limited to 10,000 rows.</p>

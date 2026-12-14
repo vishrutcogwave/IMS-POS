@@ -256,10 +256,67 @@ public class ReportService {
                 columns=List.of("id","department","kot_number","order_number","table_name","table_section","status","nc_reason","void_reason","created_at","branch","quantity");
                 sums=List.of("quantity"); order="department,created_at desc,id";
             }
-            case "kot-cancellations","bill-reprints","bill-cancellations","bill-modifications","table-activity" -> {
+            case "nc-department-totals" -> {
+                sql="""
+                    , nc_kot_values as (
+                        select k.id,k.order_id,k.nc_department_name as department,k.status,%s as branch,
+                               sum(greatest(0,ki.quantity::numeric-coalesce(voided.quantity,0))) as quantity,
+                               sum(greatest(0,ki.quantity::numeric-coalesce(voided.quantity,0))
+                                   * coalesce((ki.snapshot->>'unit_price')::numeric,0)) as subtotal_before_nc,
+                               sum(greatest(0,ki.quantity::numeric-coalesce(voided.quantity,0))
+                                   * coalesce((ki.snapshot->>'unit_price')::numeric,0)
+                                   * coalesce((ki.snapshot->>'tax_rate')::numeric,0)/100) as tax_before_nc
+                        from kots k
+                        join kot_items ki on ki.tenant_id=k.tenant_id and ki.kot_id=k.id
+                        join orders o on (o.tenant_id,o.outlet_id,o.id)=(k.tenant_id,k.outlet_id,k.order_id)
+                        cross join scope s
+                        left join lateral (
+                            select sum((void_item->>'quantity')::numeric) as quantity
+                            from audit_log l
+                            cross join lateral jsonb_array_elements(coalesce(l.details->'items','[]'::jsonb)) void_item
+                            where l.tenant_id=k.tenant_id and l.outlet_id=k.outlet_id
+                              and l.entity_type='KOT' and l.entity_id=k.id and l.action='KOT_CANCEL'
+                              and void_item->>'order_item_id'=ki.order_item_id::text
+                        ) voided on true
+                        where k.tenant_id=s.tenant_id and k.outlet_id=s.outlet_id
+                          and k.nc_department_id is not null and k.created_at>=s.from_at and k.created_at<s.to_at
+                        group by k.id,k.order_id,k.nc_department_name,k.status,%s
+                    )
+                    select department,
+                           count(distinct id) filter (where status<>'CANCELLED' and quantity>0) as nc_kot_count,
+                           count(distinct order_id) filter (where status<>'CANCELLED' and quantity>0) as order_count,
+                           sum(quantity) filter (where status<>'CANCELLED') as quantity,
+                           sum(subtotal_before_nc) filter (where status<>'CANCELLED') as subtotal_before_nc,
+                           sum(tax_before_nc) filter (where status<>'CANCELLED') as tax_before_nc,
+                           sum(subtotal_before_nc+tax_before_nc) filter (where status<>'CANCELLED') as total_value_before_nc,
+                           max(branch) as branch
+                    from nc_kot_values
+                    group by department
+                    """.formatted(branchColumn,branchColumn);
+                columns=List.of("department","nc_kot_count","order_count","quantity","subtotal_before_nc","tax_before_nc","total_value_before_nc","branch");
+                // order_count is intentionally omitted from grand totals because one order may contain several NC departments.
+                sums=List.of("nc_kot_count","quantity","subtotal_before_nc","tax_before_nc","total_value_before_nc"); order="department";
+            }
+            case "bill-reprints" -> {
+                sql="""
+                    select b.id,b.number as bill_number,o.number as order_number,bill_outlet.name as outlet,
+                           t.section as table_section,t.name as table_name,b.status,b.created_at,
+                           to_char(b.created_at at time zone bill_outlet.timezone,'DD Mon YYYY, HH12:MI AM') as bill_created,
+                           b.subtotal,b.discount,b.extra_charges,b.tax,b.round_off_amount as round_off,b.total,
+                           b.total-coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)
+                             -coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) as balance_due
+                    from bills b join orders o on (o.tenant_id,o.outlet_id,o.id)=(b.tenant_id,b.outlet_id,b.order_id)
+                    left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id)
+                    join outlets bill_outlet on (bill_outlet.tenant_id,bill_outlet.id)=(b.tenant_id,b.outlet_id)
+                    join scope s on (s.tenant_id,s.outlet_id)=(b.tenant_id,b.outlet_id)
+                    where b.created_at>=s.from_at and b.created_at<s.to_at
+                    """;
+                columns=List.of("id","bill_number","order_number","outlet","table_section","table_name","status","created_at","bill_created","subtotal","discount","extra_charges","tax","round_off","total","balance_due");
+                sums=List.of("subtotal","discount","tax","round_off","total"); order="created_at desc,bill_number desc,id";
+            }
+            case "kot-cancellations","bill-cancellations","bill-modifications","table-activity" -> {
                 String actions=switch(type) {
                     case "kot-cancellations" -> "'KOT_CANCEL'";
-                    case "bill-reprints" -> "'BILL_REPRINT'";
                     case "bill-cancellations" -> "'BILL_CANCEL','BILL_PAYMENT_REVERSE'";
                     case "bill-modifications" -> "'BILL_MODIFY','BILL_PAYMENT_CORRECT'";
                     default -> "'ORDER_CREATE','ORDER_CANCEL','TABLE_TRANSFER','BILL_SETTLE'";
@@ -320,15 +377,75 @@ public class ReportService {
         return new Query(scope.sql()+"select count(distinct o.id) as active_orders,count(distinct o.table_id) as active_tables from orders o join scope s on s.tenant_id=o.tenant_id and s.outlet_id=o.outlet_id where o.status in ('OPEN','BILL_PENDING')",scope.args(),List.of("active_orders","active_tables"),List.of(),"");
     }
     public Map<String,Object> reportForBranch(Actor a,String branchId,String type,String from,String to,int page,int size) {
+        return reportForBranch(a,branchId,type,from,to,page,size,null,null);
+    }
+    public Map<String,Object> reportForBranch(Actor a,String branchId,String type,String from,String to,int page,int size,String search,String department) {
         if(page<0 || size<1 || size>200) throw new ApiException(400,"Page must be nonnegative and size must be between 1 and 200");
-        Query query=branchQuery(a,branchId,type,from,to); long count=count(query);
+        Query query=filteredQuery(branchQuery(a,branchId,type,from,to),type,search,department); long count=count(query);
         Map<String,Object> result=new LinkedHashMap<>(Map.of("rows",rows(query,size,(long)page*size),"totalElements",count,"page",page,"size",size,"totals",totals(query,count)));
+        if ("nc-department-totals".equals(type)) result.put("departments",reportDepartments(branchQuery(a,branchId,type,from,to)));
         if ("payment-details".equals(type)) result.put("paymentModes",rows(branchQuery(a,branchId,"payments",from,to),200,0));
         if ("chance-sheet".equals(type)) {
             result.put("outletSummary",rows(branchQuery(a,branchId,"chance-outlet-summary",from,to),10000,0));
             result.put("paymentSummary",rows(branchQuery(a,branchId,"chance-payment-summary",from,to),200,0));
         }
         return result;
+    }
+    public List<Map<String,Object>> tableBillTables(Actor a,String branchId,UUID outletId) {
+        BranchScope scope=branchScope(a,branchId,null,null);
+        List<Object> args=new ArrayList<>(Arrays.asList(scope.args()));
+        String outletFilter=outletId==null?"":" and s.outlet_id=?";
+        if(outletId!=null) args.add(outletId);
+        return db.list(scope.sql()+"select t.id as table_id,t.name as table_name,t.section as table_section,s.outlet_id,s.name as outlet_name "
+                +"from restaurant_tables t join scope s on (s.tenant_id,s.outlet_id)=(t.tenant_id,t.outlet_id) "
+                +"where true"+outletFilter+" order by s.name,t.section,t.sort_order,t.name,t.id",args.toArray());
+    }
+    public Map<String,Object> tableBills(Actor a,String branchId,UUID outletId,UUID tableId,String from,String to,
+            String fromTime,String toTime,int page,int size) {
+        if(page<0 || size<1 || size>200) throw new ApiException(400,"Page must be nonnegative and size must be between 1 and 200");
+        LocalDate startDate,endDate; LocalTime startTime,endTime;
+        try {
+            startDate=LocalDate.parse(from); endDate=LocalDate.parse(to);
+            startTime=LocalTime.parse(fromTime); endTime=LocalTime.parse(toTime);
+        } catch(DateTimeException ex) { throw new ApiException(400,"Use valid dates and times."); }
+        if(endDate.isBefore(startDate)) throw new ApiException(400,"Date range must be ordered.");
+        if(ChronoUnit.DAYS.between(startDate,endDate)>=MAX_RANGE_DAYS) throw new ApiException(400,"Date range must contain at most 3660 inclusive dates.");
+        LocalDateTime localStart=LocalDateTime.of(startDate,startTime);
+        // Time inputs have minute precision; include the full selected ending minute.
+        LocalDateTime localEnd=LocalDateTime.of(endDate,endTime).plusMinutes(1);
+        if(!localEnd.isAfter(localStart)) throw new ApiException(400,"The report end must be after its start.");
+        BranchScope scope=branchScope(a,branchId,localStart.toString(),localEnd.toString());
+        String outletFilter=outletId==null?"":" and s.outlet_id=?";
+        String sql=scope.sql()+"""
+            select b.id,b.number as bill_number,b.status,b.created_at,
+                   to_char(b.created_at at time zone s.tz,'DD Mon YYYY, HH12:MI AM') as bill_created,
+                   o.number as order_number,t.name as table_name,t.section as table_section,
+                   s.name as outlet_name,b.subtotal,b.discount,b.tax,b.round_off_amount as round_off,
+                   b.extra_charges,b.total,
+                   coalesce((select jsonb_agg(jsonb_build_object(
+                       'name',i.snapshot->>'name','quantity',i.quantity,
+                       'variant',coalesce(i.snapshot->>'variant',''),
+                       'modifiers',coalesce(i.snapshot->'modifiers','[]'::jsonb),
+                       'amount',coalesce((i.snapshot->>'total')::numeric,0)
+                   ) order by i.id) from bill_items i where i.tenant_id=b.tenant_id and i.bill_id=b.id),'[]'::jsonb) as items,
+                   coalesce((select jsonb_agg(jsonb_build_object('method',p.method,'amount',p.amount,'reference',p.reference) order by p.created_at,p.id)
+                     from (select id,tenant_id,bill_id,method,amount,reference,created_at from payments where reversed_at is null
+                           union all select id,tenant_id,bill_id,method,delta as amount,reference,created_at from bill_adjustments) p
+                     where p.tenant_id=b.tenant_id and p.bill_id=b.id),'[]'::jsonb) as payments
+            from bills b join orders o on (o.tenant_id,o.outlet_id,o.id)=(b.tenant_id,b.outlet_id,b.order_id)
+            join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id)
+            join scope s on (s.tenant_id,s.outlet_id)=(b.tenant_id,b.outlet_id)
+            where __TABLE_BILL_REPORT_FILTER__
+            """;
+        // Bills are linked to their table through the order; the scoped join prevents cross-outlet matches.
+        sql=sql.replace("where __TABLE_BILL_REPORT_FILTER__","where b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id"+outletFilter+" and o.table_id=?"+
+                " and b.created_at>=s.from_at and b.created_at<s.to_at and b.status<>'CANCELLED' and not b.non_chargeable");
+        List<Object> args=new ArrayList<>(Arrays.asList(scope.args()));
+        if(outletId!=null) args.add(outletId);
+        args.add(tableId);
+        Query query=new Query(sql,args.toArray(),List.of("id","bill_number","status","created_at","bill_created","order_number","table_name","table_section","outlet_name","subtotal","discount","tax","round_off","extra_charges","total","items","payments"),List.of("subtotal","discount","tax","round_off","total"),"created_at desc,bill_number desc,id");
+        long count=count(query);
+        return new LinkedHashMap<>(Map.of("rows",rows(query,size,(long)page*size),"totalElements",count,"page",page,"size",size,"totals",totals(query,count)));
     }
     public byte[] exportForBranch(Actor a,String branchId,String type,String from,String to) {
         Query query=branchQuery(a,branchId,type,from,to); long count=count(query);
@@ -365,15 +482,36 @@ public class ReportService {
         return db.list("select * from ("+query.sql()+") report_rows order by "+query.order()+" limit ? offset ?",args.toArray());
     }
     public Map<String,Object> report(Actor a,UUID outlet,String type,String from,String to,int page,int size) {
+        return report(a,outlet,type,from,to,page,size,null,null);
+    }
+    public Map<String,Object> report(Actor a,UUID outlet,String type,String from,String to,int page,int size,String search,String department) {
         if(page<0 || size<1 || size>200) throw new ApiException(400,"Page must be nonnegative and size must be between 1 and 200");
-        Query query=query(a,outlet,type,from,to); long count=count(query);
+        Query query=filteredQuery(query(a,outlet,type,from,to),type,search,department); long count=count(query);
         Map<String,Object> result=new LinkedHashMap<>(Map.of("rows",rows(query,size,(long)page*size),"totalElements",count,"page",page,"size",size,"totals",totals(query,count)));
+        if ("nc-department-totals".equals(type)) result.put("departments",reportDepartments(query(a,outlet,type,from,to)));
         if ("payment-details".equals(type)) result.put("paymentModes",rows(query(a,outlet,"payments",from,to),200,0));
         if ("chance-sheet".equals(type)) {
             result.put("outletSummary",rows(query(a,outlet,"chance-outlet-summary",from,to),10000,0));
             result.put("paymentSummary",rows(query(a,outlet,"chance-payment-summary",from,to),200,0));
         }
         return result;
+    }
+    private List<String> reportDepartments(Query query) {
+        return db.list("select distinct department from ("+query.sql()+") report_departments where department is not null and department<>'' order by department",query.args())
+                .stream().map(row -> String.valueOf(row.get("department"))).toList();
+    }
+    private Query filteredQuery(Query source,String type,String search,String department) {
+        String term=search==null?"":search.trim();
+        String dept=department==null?"":department.trim();
+        if ("bill-reprints".equals(type) && !term.isEmpty()) {
+            List<Object> args=new ArrayList<>(Arrays.asList(source.args())); args.add("%"+term.toLowerCase(Locale.ROOT)+"%");
+            return new Query("select * from ("+source.sql()+") report_filter where lower(bill_number) like ?",args.toArray(),source.columns(),source.sums(),source.order());
+        }
+        if ("nc-department-totals".equals(type) && !dept.isEmpty()) {
+            List<Object> args=new ArrayList<>(Arrays.asList(source.args())); args.add(dept);
+            return new Query("select * from ("+source.sql()+") report_filter where department=?",args.toArray(),source.columns(),source.sums(),source.order());
+        }
+        return source;
     }
     public byte[] export(Actor a,UUID outlet,String type,String from,String to) {
         Query query=query(a,outlet,type,from,to); long count=count(query);

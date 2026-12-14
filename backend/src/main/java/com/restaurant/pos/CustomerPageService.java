@@ -23,19 +23,20 @@ public class CustomerPageService {
         return db.tx(actor, () -> { db.outlet(actor, outletId); return content(actor.tenantId(), outletId); });
     }
 
-    public Map<String,Object> saveLinks(Actor actor, UUID outletId, String instagramUrl, String facebookUrl) {
+    public Map<String,Object> saveLinks(Actor actor, UUID outletId, String instagramUrl, String facebookUrl, String whatsappUrl) {
         actor.require("SETTINGS");
         String instagram = normalizeUrl(instagramUrl, "instagram.com", "Instagram");
         String facebook = normalizeUrl(facebookUrl, "facebook.com", "Facebook");
+        String whatsapp = normalizeWhatsAppUrl(whatsappUrl);
         return db.tx(actor, () -> {
             db.outlet(actor, outletId);
             db.update("""
-                insert into customer_page_settings(tenant_id,outlet_id,instagram_url,facebook_url,updated_at)
-                values(?,?,?,?,now()) on conflict(tenant_id,outlet_id) do update
-                set instagram_url=excluded.instagram_url,facebook_url=excluded.facebook_url,updated_at=now()
-                """, actor.tenantId(), outletId, instagram, facebook);
+                insert into customer_page_settings(tenant_id,outlet_id,instagram_url,facebook_url,whatsapp_url,updated_at)
+                values(?,?,?,?,?,now()) on conflict(tenant_id,outlet_id) do update
+                set instagram_url=excluded.instagram_url,facebook_url=excluded.facebook_url,whatsapp_url=excluded.whatsapp_url,updated_at=now()
+                """, actor.tenantId(), outletId, instagram, facebook, whatsapp);
             db.audit(actor, outletId, "CUSTOMER_PAGE_LINKS_SAVE", "CUSTOMER_PAGE", outletId, "",
-                Map.of("instagramConfigured", !instagram.isEmpty(), "facebookConfigured", !facebook.isEmpty()));
+                Map.of("instagramConfigured", !instagram.isEmpty(), "facebookConfigured", !facebook.isEmpty(), "whatsappConfigured", !whatsapp.isEmpty()));
             return content(actor.tenantId(), outletId);
         });
     }
@@ -116,11 +117,12 @@ public class CustomerPageService {
     }
 
     private Map<String,Object> content(UUID tenantId, UUID outletId) {
-        var settings = db.list("select instagram_url,facebook_url from customer_page_settings where tenant_id=? and outlet_id=?", tenantId, outletId);
+        var settings = db.list("select instagram_url,facebook_url,whatsapp_url from customer_page_settings where tenant_id=? and outlet_id=?", tenantId, outletId);
         String instagram = settings.isEmpty() ? "" : String.valueOf(settings.getFirst().get("instagram_url"));
         String facebook = settings.isEmpty() ? "" : String.valueOf(settings.getFirst().get("facebook_url"));
+        String whatsapp = settings.isEmpty() ? "" : String.valueOf(settings.getFirst().get("whatsapp_url"));
         List<Map<String,Object>> images = db.list("select id,sort_order,content_type,size_bytes from customer_page_images where tenant_id=? and outlet_id=? order by sort_order,id", tenantId, outletId);
-        return Map.of("instagramUrl", instagram, "facebookUrl", facebook, "images", images);
+        return Map.of("instagramUrl", instagram, "facebookUrl", facebook, "whatsappUrl", whatsapp, "images", images);
     }
 
     private void compact(UUID tenantId, UUID outletId) {
@@ -143,6 +145,23 @@ public class CustomerPageService {
         String host = uri.getHost();
         if (!"https".equalsIgnoreCase(uri.getScheme()) || host == null || !(host.equalsIgnoreCase(domain) || host.toLowerCase(Locale.ROOT).endsWith("." + domain)) || uri.getUserInfo() != null)
             throw new ApiException(422, "Enter a secure " + label + " URL from " + domain + ".");
+        return uri.toASCIIString();
+    }
+
+    private static String normalizeWhatsAppUrl(String raw) {
+        String value = raw == null ? "" : raw.strip();
+        if (value.isEmpty()) return "";
+        if (value.length() > 500) throw new ApiException(422, "WhatsApp URL must be 500 characters or fewer.");
+        URI uri;
+        try { uri = URI.create(value); }
+        catch (IllegalArgumentException error) { throw new ApiException(422, "Enter a valid WhatsApp URL."); }
+        String host = uri.getHost();
+        boolean allowedHost = host != null && switch (host.toLowerCase(Locale.ROOT)) {
+            case "wa.me", "whatsapp.com", "www.whatsapp.com", "api.whatsapp.com" -> true;
+            default -> false;
+        };
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || !allowedHost || uri.getUserInfo() != null)
+            throw new ApiException(422, "Enter a secure WhatsApp link from wa.me or whatsapp.com.");
         return uri.toASCIIString();
     }
 }

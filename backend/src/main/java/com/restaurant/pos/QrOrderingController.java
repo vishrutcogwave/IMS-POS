@@ -266,20 +266,20 @@ public class QrOrderingController {
                   (select b.id from bills b where b.tenant_id=r.tenant_id and b.order_id=coalesce(r.order_id,
                       (select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
                         where o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.table_id=r.table_id
-                          and regexp_replace(coalesce(o.customer_phone,''),'[^0-9]','','g')=regexp_replace(g.mobile,'[^0-9]','','g')
+                          and o.status in ('OPEN','BILL_PENDING')
                           and o.created_at<=r.created_at
                           and (o.created_at at time zone x.timezone)::date=(r.created_at at time zone x.timezone)::date
-                        order by o.created_at desc,o.id desc limit 1)) and b.status='OPEN'
+                        order by case o.status when 'BILL_PENDING' then 0 else 1 end,o.created_at desc,o.id desc limit 1)) and b.status='OPEN'
                     order by b.created_at desc,b.id desc limit 1) as bill_id,
                   (select string_agg(b.number, ', ' order by b.created_at,b.id)
                      from bills b
                     where b.tenant_id=r.tenant_id and b.order_id=coalesce(r.order_id,
                       (select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
                         where o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.table_id=r.table_id
-                          and regexp_replace(coalesce(o.customer_phone,''),'[^0-9]','','g')=regexp_replace(g.mobile,'[^0-9]','','g')
+                          and o.status in ('OPEN','BILL_PENDING')
                           and o.created_at<=r.created_at
                           and (o.created_at at time zone x.timezone)::date=(r.created_at at time zone x.timezone)::date
-                        order by o.created_at desc,o.id desc limit 1))) as bill_numbers
+                        order by case o.status when 'BILL_PENDING' then 0 else 1 end,o.created_at desc,o.id desc limit 1))) as bill_numbers
                 from qr_service_requests r
                 join restaurant_tables t on t.tenant_id=r.tenant_id and t.outlet_id=r.outlet_id and t.id=r.table_id
                 join qr_guest_sessions g on g.tenant_id=r.tenant_id and g.id=r.guest_session_id
@@ -300,14 +300,30 @@ public class QrOrderingController {
             if("REJECT".equals(input.action())) { db.update("update qr_service_requests set status='REJECTED',handled_by=?,reason=?,updated_at=now() where tenant_id=? and id=?",a.userId(),input.reason()==null?"":input.reason(),a.tenantId(),id); return Map.of("status","REJECTED"); }
             if("COMPLETE".equals(input.action())) throw new ApiException(409,"Guest requests are completed automatically after the linked order is fully settled.");
             if("BILL".equals(r.get("request_type"))) {
-                Map<String,Object> guest=db.one("select mobile from qr_guest_sessions where tenant_id=? and id=?",a.tenantId(),UUID.fromString(String.valueOf(r.get("guest_session_id"))));
+                UUID guestSessionId=UUID.fromString(String.valueOf(r.get("guest_session_id")));
+                // A table QR identifies the shared table order. A guest who joined
+                // that order from another phone must still be able to request its bill.
+                orders.lockQrOutlet(a,outlet);
+                db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),outlet,table);
                 List<Map<String,Object>> matchingOrders=db.list("""
                         select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
                         where o.tenant_id=? and o.outlet_id=? and o.table_id=? and o.status in ('OPEN','BILL_PENDING','SETTLED')
-                          and regexp_replace(coalesce(o.customer_phone,''),'[^0-9]','','g')=regexp_replace(?,'[^0-9]','','g')
+                          and exists(select 1 from qr_service_requests accepted
+                            where accepted.tenant_id=o.tenant_id and accepted.outlet_id=o.outlet_id
+                              and accepted.table_id=o.table_id and accepted.guest_session_id=?
+                              and accepted.request_type='ORDER' and accepted.order_id=o.id
+                              and accepted.status in ('ACCEPTED','COMPLETED'))
                           and (o.created_at at time zone x.timezone)::date=(now() at time zone x.timezone)::date
-                        order by o.updated_at desc,o.created_at desc,o.id desc limit 1
-                        """,a.tenantId(),outlet,table,String.valueOf(guest.get("mobile")));
+                        order by case o.status when 'BILL_PENDING' then 0 when 'OPEN' then 1 else 2 end,
+                          o.created_at desc,o.id desc limit 1 for update of o
+                        """,a.tenantId(),outlet,table,guestSessionId);
+                if(matchingOrders.isEmpty()) matchingOrders=db.list("""
+                        select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
+                        where o.tenant_id=? and o.outlet_id=? and o.table_id=? and o.status in ('OPEN','BILL_PENDING')
+                          and (o.created_at at time zone x.timezone)::date=(now() at time zone x.timezone)::date
+                        order by case o.status when 'BILL_PENDING' then 0 else 1 end,o.created_at asc,o.id
+                        limit 1 for update of o
+                        """,a.tenantId(),outlet,table);
                 if(matchingOrders.isEmpty()) throw new ApiException(409,"No active order was found for this guest today. Refresh the table and ask staff for help.");
                 UUID orderId=UUID.fromString(String.valueOf(matchingOrders.getFirst().get("id")));
                 db.update("update qr_service_requests set status='ACCEPTED',handled_by=?,order_id=?,updated_at=now() where tenant_id=? and id=?",a.userId(),orderId,a.tenantId(),id);
@@ -327,25 +343,34 @@ public class QrOrderingController {
             // when QR acceptance races with a regular staff order for the same outlet.
             orders.lockQrOutlet(a,outlet);
             db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),outlet,table);
-            List<Map<String,Object>> sameGuestOrders=db.list("""
-                    select id from orders where tenant_id=? and outlet_id=? and table_id=? and status='OPEN'
-                      and regexp_replace(coalesce(customer_phone,''),'[^0-9]','','g')=regexp_replace(?,'[^0-9]','','g')
-                    order by created_at desc,id desc limit 1 for update
-                    """,a.tenantId(),outlet,table,String.valueOf(guest.get("mobile")));
+            List<Map<String,Object>> activeTableOrders=db.list("""
+                    select id,status from orders where tenant_id=? and outlet_id=? and table_id=?
+                      and status in ('OPEN','DRAFT','BILL_PENDING')
+                    order by case when exists(select 1 from order_items oi where oi.tenant_id=orders.tenant_id
+                              and oi.order_id=orders.id and oi.qr_request_line_id is not null) then 0 else 1 end,
+                      case status when 'OPEN' then 0 when 'DRAFT' then 1 else 2 end,
+                      created_at asc,id limit 1 for update
+                    """,a.tenantId(),outlet,table);
             Map<String,Object> order;
-            boolean newGuestOrder=sameGuestOrders.isEmpty();
-            if(!newGuestOrder) order=orders.detail(a,UUID.fromString(String.valueOf(sameGuestOrders.getFirst().get("id"))));
-            else order=orders.createQrOrder(a,new OperationsDtos.CreateOrder(outlet,"DINE_IN",table,1,"","QR: "+guest.get("name"),null,input.stewardId(),null));
+            boolean newTableOrder=activeTableOrders.isEmpty();
+            if(!newTableOrder) {
+                Map<String,Object> active=activeTableOrders.getFirst();
+                if("BILL_PENDING".equals(active.get("status"))) throw new ApiException(409,"This table order is already being billed. Cancel the unpaid bill before accepting additional QR items.");
+                order=orders.detail(a,UUID.fromString(String.valueOf(active.get("id"))));
+            }
+            else order=orders.createQrOrder(a,new OperationsDtos.CreateOrder(outlet,"DINE_IN",table,1,"",String.valueOf(guest.get("name")),null,input.stewardId(),null));
             for(Map<String,Object> line:lines) {
                 if(!"OPEN".equals(order.get("status")) && !"DRAFT".equals(order.get("status"))) throw new ApiException(409,"The table is already being billed. Finish that bill before accepting this request.");
                 var addRequest=new OperationsDtos.AddItem(((Number)order.get("version")).intValue(),UUID.fromString(String.valueOf(line.get("menu_item_id"))),((Number)line.get("quantity")).intValue(),String.valueOf(line.get("variant")),modifierNames(line.get("modifiers")),String.valueOf(line.get("notes")));
                 order=orders.addQrItem(a,UUID.fromString(String.valueOf(order.get("id"))),addRequest,UUID.fromString(String.valueOf(line.get("id"))));
             }
             UUID orderId=UUID.fromString(String.valueOf(order.get("id")));
-            db.update("update orders set customer_name=?,customer_phone=? where tenant_id=? and outlet_id=? and id=?",guest.get("name"),guest.get("mobile"),a.tenantId(),outlet,orderId);
+            // The first guest remains the billing contact. Later guests share the
+            // table order without replacing its name or phone number.
+            db.update("update orders set customer_name=case when coalesce(trim(customer_name),'')='' then ? else customer_name end,customer_phone=case when coalesce(trim(customer_phone),'')='' then ? else customer_phone end where tenant_id=? and outlet_id=? and id=?",guest.get("name"),guest.get("mobile"),a.tenantId(),outlet,orderId);
             db.update("update qr_service_requests set status='ACCEPTED',handled_by=?,order_id=?,updated_at=now() where tenant_id=? and id=?",a.userId(),orderId,a.tenantId(),id);
             db.audit(a,outlet,"QR_ORDER_ACCEPT","QR_REQUEST",id,"",Map.of("order_id",order.get("id"),"table_id",table));
-            return Map.of("status","ACCEPTED","orderId",order.get("id"),"message",newGuestOrder?"Created a separate guest order for this table. Send its KOT from POS when ready.":"Added to this guest’s active order. Send the KOT from POS when ready.");
+            return Map.of("status","ACCEPTED","orderId",order.get("id"),"message",newTableOrder?"Created the table’s shared order. Send its KOT from POS when ready.":"Added to the table’s shared order. First guest details remain on the bill. Send the KOT from POS when ready.");
         });
     }
     private List<String> modifierNames(Object raw) { if(!(raw instanceof List<?> list)) return List.of(); return list.stream().filter(Map.class::isInstance).map(Map.class::cast).map(m->String.valueOf(m.get("name"))).toList(); }

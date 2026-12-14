@@ -21,7 +21,7 @@ type Item = {
   variants: PriceOption[];
   modifiers: PriceOption[];
 };
-type CustomerPage = { instagramUrl?: string; facebookUrl?: string; images?: { id: string; sort_order: number }[] };
+type CustomerPage = { instagramUrl?: string; facebookUrl?: string; whatsappUrl?: string; images?: { id: string; sort_order: number }[] };
 type TableInfo = { table_name: string; table_section?: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[]; customer_page?: CustomerPage };
 type CartLine = { key: string; menuItemId: string; quantity: number; variant: string; modifiers: string[] };
 type Cart = Record<string, CartLine>;
@@ -33,7 +33,7 @@ function CustomerPageShowcase({ page, token, outletName }: { page?: CustomerPage
   const images = page?.images || [];
   const [active, setActive] = useState(0);
   useEffect(() => { setActive(0); }, [token, images.length]);
-  if (!images.length && !page?.instagramUrl && !page?.facebookUrl) return null;
+  if (!images.length && !page?.instagramUrl && !page?.facebookUrl && !page?.whatsappUrl) return null;
   const move = (delta: number) => setActive(index => (index + delta + images.length) % images.length);
   return <section className="customer-showcase" aria-label={`${outletName} highlights`}>
     {images.length > 0 && <div className="customer-showcase-slider">
@@ -44,10 +44,11 @@ function CustomerPageShowcase({ page, token, outletName }: { page?: CustomerPage
         <div className="customer-slide-dots" role="tablist" aria-label="Choose a photo">{images.map((image, index) => <button key={image.id} type="button" role="tab" aria-label={`Show photo ${index + 1}`} aria-selected={active === index} className={active === index ? 'active' : ''} onClick={() => setActive(index)} />)}</div>
       </>}
     </div>}
-    {(page?.instagramUrl || page?.facebookUrl) && <nav className="customer-social-links" aria-label="Social media">
+    {(page?.instagramUrl || page?.facebookUrl || page?.whatsappUrl) && <nav className="customer-social-links" aria-label="Social media">
       <span>Follow us</span>
       {page.instagramUrl && <a href={page.instagramUrl} target="_blank" rel="noopener noreferrer" aria-label="Open Instagram profile"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle className="social-icon-dot" cx="17.5" cy="6.8" r="1"/></svg></a>}
       {page.facebookUrl && <a href={page.facebookUrl} target="_blank" rel="noopener noreferrer" aria-label="Open Facebook page"><svg viewBox="0 0 24 24" aria-hidden="true"><path className="facebook-mark" d="M14.1 21v-8.2h2.8l.4-3.2h-3.2V7.5c0-.9.3-1.5 1.6-1.5h1.7V3.1c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.3H8v3.2h2.8V21z"/></svg></a>}
+      {page.whatsappUrl && <a className="whatsapp-social-link" href={page.whatsappUrl} target="_blank" rel="noopener noreferrer" aria-label="Open WhatsApp chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.4 11.7a8.4 8.4 0 0 1-12.3 7.5L3 20l.9-5a8.4 8.4 0 1 1 16.5-3.3Z"/><path d="M8.4 7.8c-.3-.6-.6-.6-.9-.6h-.7c-.2 0-.6.1-.9.4-.3.4-1.1 1.1-1.1 2.7s1.2 3.1 1.4 3.3c.2.2 2.3 3.7 5.7 5 .7.3 1.3.5 1.7.6.7.2 1.4.2 1.9.1.6-.1 1.8-.7 2.1-1.4.3-.7.3-1.3.2-1.4-.1-.1-.3-.2-.7-.4l-2-.9c-.3-.1-.5-.2-.7.2-.2.3-.8.9-1 1.1-.2.2-.4.2-.7.1-.3-.2-1.2-.5-2.3-1.5-.8-.7-1.4-1.6-1.6-1.9-.2-.3 0-.5.1-.6.1-.1.3-.4.5-.5.2-.2.2-.3.3-.5.1-.2 0-.4 0-.5-.1-.1-.7-1.7-1-2.3Z"/></svg></a>}
     </nav>}
   </section>;
 }

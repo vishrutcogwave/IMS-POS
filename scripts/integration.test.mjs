@@ -171,6 +171,21 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     await ok(a, '/settings/users', { name: 'Verification print agent', email: `printer-${suffix}@saffron.test`, password, role: 'KITCHEN', outletIds: [outlet.id] });
     printUser = await login(testStore.slug, `printer-${suffix}@saffron.test`, password);
   });
+  await t.test('customer page WhatsApp link saves securely and stays outlet scoped', async () => {
+    const path = `/settings/customer-page?outletId=${outlet.id}`;
+    const initial = await ok(a, path);
+    assert.equal(initial.whatsappUrl, '');
+    const saved = await ok(a, path, {
+      instagramUrl: '', facebookUrl: '', whatsappUrl: 'https://wa.me/917760567070',
+    }, 'PUT');
+    assert.equal(saved.whatsappUrl, 'https://wa.me/917760567070');
+    assert.equal((await ok(a, path)).whatsappUrl, 'https://wa.me/917760567070');
+    const invalid = await request(a, path, {
+      instagramUrl: '', facebookUrl: '', whatsappUrl: 'https://wa.me.attacker.invalid/917760567070',
+    }, 'PUT');
+    assert.equal(invalid.status, 422, 'WhatsApp links must use an approved HTTPS WhatsApp host');
+    denied(await request(b, path), [403, 404]);
+  });
   await t.test('table workbook import previews duplicates, preserves existing tables, and stores workbook order', async () => {
     const rows = [
       { name: 'B1', section: 'Bar Area', seats: 4 },
@@ -583,6 +598,13 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(report.rows.length, 2);
     assert.ok(report.rows.every(row => row.department === 'Staff meals' && row.nc_reason === 'Staff lunch'));
     assert.equal(report.rows.find(row => row.id === voidKot.id).void_reason,'Duplicate staff meal');
+    const departmentTotals = await ok(a, '/reports/nc-department-totals' + dates + '&department=Staff%20meals&size=200');
+    assert.deepEqual(departmentTotals.departments, ['Staff meals']);
+    assert.equal(departmentTotals.rows.length, 1);
+    assert.equal(departmentTotals.rows[0].department, 'Staff meals');
+    assert.equal(Number(departmentTotals.rows[0].nc_kot_count), 1);
+    assert.equal(Number(departmentTotals.rows[0].quantity), 2);
+    assert.equal(Number(departmentTotals.rows[0].total_value_before_nc), 210);
     const printJobs = await ok(a,'/printing/jobs?outletId=' + first.loc.id);
     const originalJob = printJobs.find(job => job.reference_id === voidKot.id && job.document_type === 'KOT');
     const voidJob = printJobs.find(job => job.reference_id === voidKot.id && job.document_type === 'KOT_CANCEL');
@@ -778,6 +800,68 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.deepEqual(groupedDetails.map(bill => bill.items.map(line => line.menu_item_id)), [[itemA.id], [itemB.id]]);
     await ok(a, `/orders/${groupedOrder.id}/cancel`, { version: groupedOrder.version, reason: 'Automated group-split verification finished' });
   });
+  await t.test('different QR guests share one table order and retain the first billing contact', async () => {
+    const featureDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+    await featureDb.connect();
+    try { await featureDb.query('update tenants set qr_ordering_enabled=true where id=$1', [a.data.tenant.id]); }
+    finally { await featureDb.end(); }
+
+    const qrTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'QR shared ' + suffix, section: 'Dining', seats: 4 });
+    const branchId = (await ok(a, '/catalog?outletId=' + outlet.id)).outlet.branch_id;
+    const steward = await ok(a, '/settings/stewards', { branchId, name: 'QR shared waiter ' + suffix, active: true });
+    const code = await ok(a, '/qr/codes', { outletId: outlet.id, tableId: qrTable.id });
+    const token = new URL(code.url).pathname.split('/').at(-1);
+    async function guestLogin(name, mobile) {
+      const result = await request(null, `/qr/public/${token}/session`, { name, mobile });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+      return { cookie: result.headers.getSetCookie().find(value => value.startsWith('pos_qr_guest='))?.split(';')[0] };
+    }
+    const guestA = await guestLogin('Guest A', '6363145587');
+    const guestB = await guestLogin('Guest B', '9876501234');
+    assert.ok(guestA.cookie && guestB.cookie);
+    const firstRequest = await request(null, '/qr/public/requests', { type: 'ORDER', items: [
+      { menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [], notes: '' },
+    ] }, 'POST', { Cookie: guestA.cookie });
+    assert.equal(firstRequest.status, 200, JSON.stringify(firstRequest.data));
+    const secondRequest = await request(null, '/qr/public/requests', { type: 'ORDER', items: [
+      { menuItemId: itemB.id, quantity: 2, variant: '', modifiers: [], notes: '' },
+    ] }, 'POST', { Cookie: guestB.cookie });
+    assert.equal(secondRequest.status, 200, JSON.stringify(secondRequest.data));
+    const [acceptedA, acceptedB] = await Promise.all([
+      ok(a, `/qr/requests/${firstRequest.data.id}`, { action: 'ACCEPT', stewardId: steward.id }),
+      ok(a, `/qr/requests/${secondRequest.data.id}`, { action: 'ACCEPT', stewardId: steward.id }),
+    ]);
+    assert.equal(acceptedB.orderId, acceptedA.orderId, 'a second guest at the same QR table joins the active order');
+
+    let shared = await ok(a, `/orders/${acceptedA.orderId}`);
+    assert.deepEqual(shared.items.map(line => line.menu_item_id).sort(), [itemA.id, itemB.id].sort());
+    const firstContact = [
+      { name: 'Guest A', phone: '6363145587' },
+      { name: 'Guest B', phone: '9876501234' },
+    ].find(contact => contact.name === shared.customer_name && contact.phone === shared.customer_phone);
+    assert.ok(firstContact, 'the first accepted guest identity is preserved without being overwritten');
+    const secondGuestHistory = await request(null, '/qr/public/requests', undefined, 'GET', { Cookie: guestB.cookie });
+    assert.equal(secondGuestHistory.status, 200);
+    assert.ok(secondGuestHistory.data.some(row => row.id === secondRequest.data.id));
+
+    const billRequest = await request(null, '/qr/public/requests', { type: 'BILL', items: [] }, 'POST', { Cookie: guestB.cookie });
+    assert.equal(billRequest.status, 200, JSON.stringify(billRequest.data));
+    const acceptedBillRequest = await ok(a, `/qr/requests/${billRequest.data.id}`, { action: 'ACCEPT' });
+    assert.equal(acceptedBillRequest.orderId, acceptedA.orderId, 'a guest who joined the order can request the shared table bill');
+
+    shared = await ok(a, `/orders/${acceptedA.orderId}/send`, { version: shared.version });
+    const foodLine = shared.items.find(line => line.menu_item_id === itemA.id);
+    const drinksLine = shared.items.find(line => line.menu_item_id === itemB.id);
+    shared = await ok(a, `/orders/${acceptedA.orderId}/bills`, { version: shared.version, groups: [
+      { items: [{ itemId: foodLine.id, quantity: foodLine.quantity }] },
+      { items: [{ itemId: drinksLine.id, quantity: drinksLine.quantity }] },
+    ] });
+    assert.equal(shared.bills.length, 2, 'the shared order can still be split into bills');
+    const splitDetails = await Promise.all(shared.bills.map(bill => ok(a, `/bills/${bill.id}`)));
+    assert.ok(splitDetails.every(bill => bill.order.customer_name === firstContact.name && bill.order.customer_phone === firstContact.phone),
+      'all split bills retain the first guest as the billing contact');
+    await ok(a, `/orders/${acceptedA.orderId}/cancel`, { version: shared.version, reason: 'Automated shared QR order verification finished' });
+  });
   await t.test('transfer, kitchen cancellation and unpaid bill modification preserve history', async () => {
     const target = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'T2', section: 'Dining', seats: 4 });
     let other = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: table.id, covers: 2, notes: '', customerName: '' });
@@ -841,6 +925,25 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const dashboard = await ok(a, `/dashboard?${query}`);
     assert.equal(Number(dashboard.sales), 283.5);
     assert.equal(Number(dashboard.billCount), 2);
+    const branchId = (await ok(a, '/catalog?outletId=' + outlet.id)).outlet.branch_id;
+    const tableOptions = await ok(a, `/reports/table-bills/tables?branchId=${branchId}&outletId=${outlet.id}`);
+    assert.ok(tableOptions.some(row => row.table_id === table.id && row.table_name === 'T1'));
+    const tableReport = await ok(a, `/reports/table-bills/data?branchId=${branchId}&outletId=${outlet.id}&tableId=${table.id}&from=${today}&to=${today}&fromTime=00:00&toTime=23:59&size=200`);
+    assert.equal(tableReport.totalElements, 2, 'table report includes every non-cancelled bill created on the selected table');
+    assert.equal(Number(tableReport.totals.row_count), 2);
+    assert.ok(tableReport.rows.every(row => row.table_name === 'T1' && row.table_section === 'Dining' && row.items.length));
+    assert.ok(tableReport.rows.some(row => row.payments.some(payment => payment.method === 'CASH')));
+    const searchableBills = await ok(a, `/reports/bill-reprints?${query}&search=${encodeURIComponent(tableReport.rows[0].bill_number)}&size=200`);
+    assert.equal(searchableBills.totalElements, 1, 'all-bills report search matches a bill number');
+    assert.equal(searchableBills.rows[0].bill_number, tableReport.rows[0].bill_number);
+    const latestTableBill = tableReport.rows[0];
+    const billMinute = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Calcutta', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(latestTableBill.created_at));
+    const sameMinute = await ok(a, `/reports/table-bills/data?branchId=${branchId}&outletId=${outlet.id}&tableId=${table.id}&from=${today}&to=${today}&fromTime=${billMinute}&toTime=${billMinute}&size=200`);
+    assert.ok(sameMinute.rows.some(row => row.id === latestTableBill.id), 'selected time includes the full ending minute');
+    const otherTenantTableReport = await ok(b, `/reports/table-bills/data?tableId=${table.id}&from=${today}&to=${today}&fromTime=00:00&toTime=23:59&size=200`);
+    assert.equal(otherTenantTableReport.totalElements, 0, 'a table id from another tenant reveals no bills');
+    const badTableTime = await request(a, `/reports/table-bills/data?branchId=${branchId}&tableId=${table.id}&from=${today}&to=${today}&fromTime=18:00&toTime=09:00`);
+    assert.equal(badTableTime.status, 400, 'inverted time ranges are rejected');
     for (const type of ['daily-sales','item-sales','category-sales','outlet-sales','payments','payment-details','chance-sheet','round-off','service-charges','kot-register','nc-kots','kot-cancellations','bill-reprints','bill-cancellations','bill-modifications','table-activity','tax-settlement']) {
       const report = await ok(a, `/reports/${type}?${query}&page=0&size=10`);
       assert.ok(Array.isArray(report.rows), `${type} rows`);
@@ -868,7 +971,6 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(kotExport.status,200);
     assert.match(kotExport.data,/name: Test/);
     assert.ok(!kotExport.data.includes('[{'));
-    const branchId = (await ok(a, '/catalog?outletId=' + outlet.id)).outlet.branch_id;
     const outletReport = await ok(a, `/reports/outlet-sales?branchId=${branchId}&from=${today}&to=${today}&size=200`);
     assert.equal(Number(outletReport.rows.find(row => row.outlet_id === outlet.id).total), 283.5);
     assert.equal(Number(outletReport.rows.find(row => row.outlet_id === secondOutlet.id).total), 0);
