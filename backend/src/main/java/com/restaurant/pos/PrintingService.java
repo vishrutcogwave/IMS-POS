@@ -135,7 +135,7 @@ public class PrintingService {
             p.put("categoryId",line.get("category_id")); p.put("name",line.get("name")); p.put("quantity",line.get("quantity")); p.put("unitPrice",line.get("unit_price"));
             p.put("variant",line.get("variant")); p.put("modifiers",line.get("modifiers"));
             if(kitchenDocument) p.put("notes",line.get("notes"));
-            for(String key:List.of("subtotal","discount","tax","total")) if(line.containsKey(key)) p.put(key,line.get(key));
+            for(String key:List.of("subtotal","discount","tax","total","tax_rate")) if(line.containsKey(key)) p.put(key,line.get(key));
             printLines.add(p);
         }
         result.put("waiterName", text(order.get("waiter_name")));

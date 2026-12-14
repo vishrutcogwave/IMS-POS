@@ -84,12 +84,60 @@ function BillDialog({ id, initialSettle = false, onClose, onChanged }: { id: str
 }
 function Receipt({ bill }: { bill: Bill }) {
   const { session, outlet } = useWorkspace(); const format = useMoney(); const tenant = bill.tenant || session.tenant;
-  const charges = bill.extra_charges || []; const itemSubtotal = Math.max(0, number(bill.subtotal) - charges.reduce((sum, charge) => sum + number(charge.amount), 0));
+  const charges = bill.extra_charges || []; const items = (bill.items || []).filter(activeLine);
+  const itemSubtotal = Math.max(0, number(bill.subtotal) - charges.reduce((sum, charge) => sum + number(charge.amount), 0));
+  const totalQuantity = items.reduce((sum, item) => sum + number(item.quantity), 0);
   const roundOff = number(bill.round_off_amount ?? bill.rounding);
   const qrState = useLoad(() => api.paymentQrTargets(), [bill.id]);
   const qrPayload = bill.status === 'OPEN' && !bill.non_chargeable ? paymentQrPayload(qrState.data?.upiId, number(bill.total)) : '';
   const qr = qrImage(qrPayload);
-  return <article className="receipt printable-target"><header className="receipt-header"><div className="receipt-brand">{tenant.name}</div><p>{bill.outlet?.name || outlet?.name}</p>{(tenant.receipt_address || bill.receipt_address) && <p className="pre-line">{tenant.receipt_address || bill.receipt_address}</p>}{(tenant.tax_number || bill.tax_number) && <p>Tax ID: {tenant.tax_number || bill.tax_number}</p>}{tenant.phone && <p>{tenant.phone}</p>}<div className="receipt-title">{bill.status === 'CANCELLED' ? 'CANCELLED BILL' : bill.non_chargeable ? 'NC BILL' : bill.status === 'PAID' ? 'RECEIPT' : 'UNPAID BILL'}</div></header><div className="receipt-meta"><span>Bill #{bill.bill_number}</span><span>{dateTime(bill.created_at)}</span><span>Order #{bill.order?.order_number || bill.order_number || bill.order_id.slice(0, 8)}</span><span>{bill.order?.table_name ? `Table ${bill.order.table_name}${bill.order.table_section ? ` · ${bill.order.table_section}` : ''}` : (bill.order?.service_mode ? label(bill.order.service_mode) : '')}</span>{bill.order?.customer_name && <span>Customer: {bill.order.customer_name}</span>}{bill.order?.customer_phone && <span>Mobile: {bill.order.customer_phone}</span>}</div><table className="receipt-table"><thead><tr><th>Item</th><th>Qty</th><th className="align-right">Amount</th></tr></thead><tbody>{(bill.items || []).filter(activeLine).map((line, i) => <tr key={line.id || i}><td>{itemName(line)}{line.variant && <small>{line.variant}</small>}{!!line.modifiers?.length && <small>{line.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', ')}</small>}</td><td>{line.quantity}</td><td className="align-right">{format(line.total ?? line.line_total ?? number(line.unit_price) * line.quantity)}</td></tr>)}</tbody></table><div className="receipt-totals"><div><span>Items subtotal</span><span>{format(itemSubtotal)}</span></div>{charges.map(charge => <div key={charge.masterId}><span>{charge.name}{charge.rate != null ? ` (${charge.rate}%)` : ''}</span><span>{format(charge.amount)}</span></div>)}<div><span>Discount</span><span>− {format(bill.discount)}</span></div><div><span>Tax</span><span>{format(bill.tax)}</span></div>{roundOff !== 0 && <div><span>Round off</span><span>{roundOff > 0 ? '+ ' : '− '}{format(Math.abs(roundOff))}</span></div>}<div className="receipt-grand"><strong>Total</strong><strong>{format(bill.total)}</strong></div>{bill.payments?.map((p, i) => <div key={i}><span>{paymentLabel(p.method, bill.outlet || outlet)}{p.reference && <small>Ref: {p.reference}</small>}</span><span>{format(p.amount)}</span></div>)}{bill.adjustments?.map(a => <div key={a.id}><span>{number(a.delta) < 0 ? 'Refund' : 'Additional collection'}{a.method ? ' · ' + paymentLabel(a.method, bill.outlet || outlet) : ''}{a.reference && <small>Ref: {a.reference}</small>}</span><span>{format(Math.abs(number(a.delta)))}</span></div>)}{bill.change !== undefined && <div><span>Cash change</span><span>{format(bill.change)}</span></div>}</div>{qr && qr !== 'ERROR' && <div className="receipt-upi-qr"><img src={qr} alt={`Scan to pay ${format(bill.total)} by UPI`} /><strong>Scan to pay {format(bill.total)} by UPI</strong></div>}<footer>{tenant.receipt_footer || bill.receipt_footer || 'Thank you for dining with us.'}<small>{brandTitle}</small></footer></article>;
+  const outletName = bill.outlet?.name || outlet?.name || '';
+  const tableName = bill.order?.table_name
+    ? `Dine In: ${bill.order.table_section ? `${bill.order.table_section} · ` : ''}${bill.order.table_name}`
+    : bill.order?.service_mode ? label(bill.order.service_mode) : '';
+  const title = bill.status === 'CANCELLED' ? 'CANCELLED BILL' : bill.non_chargeable ? 'NC BILL' : bill.status === 'PAID' ? 'RECEIPT' : 'UNPAID BILL';
+  return <article className="receipt printable-target">
+    <header className="receipt-header">
+      <div className="receipt-brand">{tenant.name}</div>
+      {outletName && outletName.toLocaleLowerCase() !== tenant.name.toLocaleLowerCase() && <p>{outletName}</p>}
+      {(tenant.receipt_address || bill.receipt_address) && <p className="pre-line">{tenant.receipt_address || bill.receipt_address}</p>}
+      {(tenant.tax_number || bill.tax_number) && <p><strong>GSTIN:</strong> {tenant.tax_number || bill.tax_number}</p>}
+      {tenant.phone && <p>Ph: {tenant.phone}</p>}
+    </header>
+    <div className="receipt-title">{title}</div>
+    <div className="receipt-meta">
+      <span>Date: {dateTime(bill.created_at)}</span><span>{tableName}</span>
+      <span>Bill No.: {bill.bill_number}</span><span>Order No.: {bill.order?.order_number || bill.order_number || bill.order_id.slice(0, 8)}</span>
+      {bill.order?.customer_name && <span className="receipt-meta-wide">Name: {bill.order.customer_name}</span>}
+      {bill.order?.customer_phone && <span className="receipt-meta-wide">Mobile: {bill.order.customer_phone}</span>}
+      {bill.order?.waiter_name && <span className="receipt-meta-wide">Attended by: {bill.order.waiter_name}</span>}
+    </div>
+    <table className="receipt-table">
+      <thead><tr><th>Item</th><th>Qty.</th><th className="align-right">Price</th><th className="align-right">Amount</th></tr></thead>
+      <tbody>{items.map((line, i) => {
+        const quantity = number(line.quantity);
+        const amount = number(line.total ?? line.line_total ?? number(line.unit_price) * quantity);
+        const price = number(line.unit_price) || (quantity ? amount / quantity : amount);
+        return <tr key={line.id || i}>
+          <td>{itemName(line)}{line.variant && <small>{line.variant}</small>}{!!line.modifiers?.length && <small>{line.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', ')}</small>}</td>
+          <td>{line.quantity}</td><td className="align-right">{format(price)}</td><td className="align-right">{format(amount)}</td>
+        </tr>;
+      })}</tbody>
+    </table>
+    <div className="receipt-totals">
+      <div className="receipt-subtotal"><span>Total Qty: {totalQuantity}</span><span>Sub Total</span><span>{format(itemSubtotal)}</span></div>
+      {charges.map(charge => <div key={charge.masterId}><span>{charge.name}{charge.rate != null ? ` ${charge.rate}%` : ''}</span><span>{format(charge.amount)}</span></div>)}
+      {number(bill.discount) !== 0 && <div><span>Discount</span><span>− {format(bill.discount)}</span></div>}
+      <div><span>Tax</span><span>{format(bill.tax)}</span></div>
+      {roundOff !== 0 && <div><span>Round off</span><span>{roundOff > 0 ? '+ ' : '− '}{format(Math.abs(roundOff))}</span></div>}
+      <div className="receipt-grand"><strong>Grand Total</strong><strong>{format(bill.total)}</strong></div>
+      {bill.payments?.map((payment, i) => <div className="receipt-payment" key={i}><span>{bill.payments?.length === 1 ? 'Paid via ' : ''}{paymentLabel(payment.method, bill.outlet || outlet)}{payment.reference && <small>Ref: {payment.reference}</small>}</span><span>{format(payment.amount)}</span></div>)}
+      {bill.adjustments?.map(adjustment => <div key={adjustment.id}><span>{number(adjustment.delta) < 0 ? 'Refund' : 'Additional collection'}{adjustment.method ? ' · ' + paymentLabel(adjustment.method, bill.outlet || outlet) : ''}{adjustment.reference && <small>Ref: {adjustment.reference}</small>}</span><span>{format(Math.abs(number(adjustment.delta)))}</span></div>)}
+      {bill.change !== undefined && <div><span>Cash change</span><span>{format(bill.change)}</span></div>}
+    </div>
+    {qr && qr !== 'ERROR' && <div className="receipt-upi-qr"><img src={qr} alt={`Scan to pay ${format(bill.total)} by UPI`} /><strong>Scan to pay {format(bill.total)} by UPI</strong></div>}
+    <footer>{tenant.receipt_footer || bill.receipt_footer || 'Thank you for dining with us.'}<small>{brandTitle}</small></footer>
+  </article>;
 }
 type BillEditLine = { billItemId?: string; menuItemId: string; quantity: number; variant: string; modifiers: string[] };
 function BillItemsDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () => void; onSaved: (bill: Bill) => void }) {

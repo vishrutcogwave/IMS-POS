@@ -8,6 +8,24 @@ function wrap(value, width) {
   for (let i = 0; i < text.length; i += width) lines.push(text.slice(i, i + width));
   return lines;
 }
+function wrapWords(value, width) {
+  const words = clean(value).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let current = '';
+  for (let word of words) {
+    while (word.length > width) {
+      if (current) { lines.push(current); current = ''; }
+      lines.push(word.slice(0, width));
+      word = word.slice(width);
+    }
+    if (!word) continue;
+    if (!current) current = word;
+    else if (current.length + 1 + word.length <= width) current += ' ' + word;
+    else { lines.push(current); current = word; }
+  }
+  if (current) lines.push(current);
+  return lines.length ? lines : [''];
+}
 function fixed(value) { return Number(value || 0).toFixed(2); }
 function indiaDate(value, timezone = 'Asia/Kolkata') {
   const date = new Date(value);
@@ -36,7 +54,6 @@ function paymentLabel(payments) {
 }
 function renderBill(job, width) {
   const p = job.payload || {};
-  const rule = '-'.repeat(width);
   const rows = [];
   const pushWrap = (value) => rows.push(...wrap(value, width));
   const pushCenter = (value) => {
@@ -47,8 +64,48 @@ function renderBill(job, width) {
   const pair = (label, value) => {
     label = clean(label); value = clean(value);
     const filler = Math.max(1, width - label.length - value.length);
-    if (label.length + filler + value.length <= width) rows.push(label + '.'.repeat(filler) + value);
-    else { pushWrap(label); rows.push(...wrap(value, width).map(part => part.padStart(width))); }
+    if (label.length + filler + value.length <= width) rows.push(label + ' '.repeat(filler) + value);
+    else {
+      const labelWidth = Math.max(1, width - value.length - 1);
+      const labelLines = wrapWords(label, labelWidth);
+      rows.push(...labelLines.slice(0, -1));
+      const last = labelLines.at(-1) || '';
+      if (last.length + value.length + 1 <= width) {
+        rows.push(last + ' '.repeat(Math.max(1, width - last.length - value.length)) + value);
+      } else {
+        rows.push(last, ...wrap(value, width).map(part => part.padStart(width)));
+      }
+    }
+  };
+  const chargePair = (name, rate, value) => {
+    const suffix = rate == null || rate === '' ? '' : ` (${clean(rate)}%)`;
+    const amount = clean(value);
+    const lastWidth = Math.max(1, width - suffix.length - amount.length - 1);
+    const words = clean(name || 'Service charge').split(/\s+/).filter(Boolean);
+    let tailStart = words.length;
+    while (tailStart > 0 && words.slice(tailStart - 1).join(' ').length <= lastWidth) tailStart--;
+    const prefix = words.slice(0, tailStart).join(' ');
+    const nameLines = [...(prefix ? wrapWords(prefix, lastWidth) : []), words.slice(tailStart).join(' ')];
+    for (const part of nameLines.slice(0, -1)) rows.push(part);
+    const last = (nameLines.at(-1) || '') + suffix;
+    if (last.length + amount.length + 1 <= width) rows.push(last + ' '.repeat(Math.max(1, width - last.length - amount.length)) + amount);
+    else pair((nameLines.at(-1) || '') + suffix, amount);
+  };
+  const taxPairs = () => {
+    const groups = new Map();
+    for (const item of items) {
+      const rate = Number(item.tax_rate);
+      const amount = Number(item.tax || 0);
+      if (Number.isFinite(rate) && amount !== 0) groups.set(rate, (groups.get(rate) || 0) + amount);
+    }
+    if (!groups.size) { pair('Tax', currency + ' ' + fixed(p.tax)); return; }
+    for (const [rate, amount] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+      const halfRate = fixed(rate / 2).replace(/0+$/, '').replace(/\.$/, '');
+      const cgst = Math.round((amount / 2 + Number.EPSILON) * 100) / 100;
+      const sgst = Math.round((amount - cgst + Number.EPSILON) * 100) / 100;
+      if (cgst) pair(`CGST@${halfRate}%`, currency + ' ' + fixed(cgst));
+      if (sgst) pair(`SGST@${halfRate}%`, currency + ' ' + fixed(sgst));
+    }
   };
   const currency = clean(p.currency).toUpperCase() === 'INR' || !p.currency ? 'Rs' : clean(p.currency);
   const title = clean(p.title || job.document_type).toUpperCase();
@@ -57,93 +114,75 @@ function renderBill(job, width) {
   const canceled = title.includes('CANCEL') || docType.includes('CANCEL');
   const isNc = title.includes('NC');
   const payments = Array.isArray(p.payments) ? p.payments : [];
-  const mode = paymentLabel(payments);
   pushCenter(clean(p.businessName || p.title).toUpperCase());
   if (p.outlet) pushCenter(p.outlet);
   if (p.address) pushCenter(p.address);
   if (p.phone) pushCenter('Ph: ' + p.phone);
   if (p.taxNumber) pushCenter('GSTIN: ' + p.taxNumber);
-  rows.push(rule); pushCenter(canceled ? 'CANCELLED TAX INVOICE' : preview ? (isNc ? 'NC BILL - PAYMENT DUE' : 'BILL - PAYMENT DUE') : isNc ? 'NC TAX INVOICE' : 'TAX INVOICE'); rows.push(rule);
-  if (p.reference) pushWrap('Bill No: ' + p.reference);
+  rows.push({ rule: true }); pushCenter(canceled ? 'CANCELLED BILL' : preview ? (isNc ? 'NC BILL - PAYMENT DUE' : 'UNPAID BILL') : isNc ? 'NC BILL' : 'RECEIPT'); rows.push({ rule: true });
   if (p.createdAt) pushWrap('Date: ' + indiaDate(p.createdAt, p.timezone));
-  pushWrap('Type: ' + (isNc ? 'NC Bill' : preview ? 'Unpaid Bill' : (mode ? mode + ' Bill' : 'Unpaid Bill')));
-  pushWrap('Location: ' + clean(p.table ? `Table ${p.table}${p.tableSection ? ' · ' + p.tableSection : ''}` : p.serviceMode || p.outlet || '-'));
-  if (p.order) pushWrap('Order No: ' + p.order);
-  if (p.waiterName) pushWrap('Steward: ' + p.waiterName);
+  if (p.table || p.serviceMode) pushWrap(`${clean(p.serviceMode || 'Table')}: ${clean([p.tableSection, p.table].filter(Boolean).join(' ')) || '-'}`);
+  if (p.order) pushWrap('Order: ' + p.order);
+  if (p.reference) pushWrap('Bill No: ' + p.reference);
+  if (p.waiterName) pushWrap('Attended by: ' + p.waiterName);
   if (p.covers) pushWrap('Pax: ' + p.covers);
   if (p.customerName) pushWrap('Customer: ' + p.customerName);
   if (p.customerPhone) pushWrap('Mobile: ' + p.customerPhone);
   if (p.originalReference) pushWrap('Original: ' + p.originalReference);
   if (p.reason || p.reprintReason) pushWrap('Reason: ' + (p.reason || p.reprintReason));
-  rows.push(rule);
+  rows.push({ rule: true });
   const items = Array.isArray(p.lines) ? p.lines : [];
-  if (width >= 48) {
-    const widths = [3,17,4,10,10];
-    const cell = (value, size, align = 'left') => {
-      const text = clean(value).slice(0, size);
-      return align === 'right' ? text.padStart(size) : text.padEnd(size);
-    };
-    const tableRow = (values) => [cell(values[0],widths[0]),cell(values[1],widths[1]),cell(values[2],widths[2],'right'),cell(values[3],widths[3],'right'),cell(values[4],widths[4],'right')].join('|');
-    rows.push(tableRow(['No','PARTICULARS','QTY','RATE','AMOUNT']), rule);
-    items.forEach((item, index) => {
-      const nameLines = wrap(item.name || item.item_name || 'Item', widths[1]);
-      const rate = currency + ' ' + fixed(item.unitPrice ?? item.unit_price);
-      const amount = currency + ' ' + fixed(item.total ?? item.subtotal ?? Number(item.unitPrice ?? item.unit_price) * Number(item.quantity || 0));
-      rows.push(tableRow([String(index + 1),nameLines[0],String(item.quantity || 0),rate,amount]));
-      for (const extra of nameLines.slice(1)) rows.push(tableRow(['',extra,'','','']));
-      if (item.variant) pushWrap('   Variant: ' + item.variant);
-      if (item.modifiers?.length) pushWrap('   + ' + item.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', '));
-    });
-  } else {
-    rows.push('No.  PARTICULARS', rule);
-    items.forEach((item, index) => {
-      pushWrap(String(index + 1) + '. ' + (item.name || item.item_name || 'Item'));
-      pushWrap('   Qty: ' + String(item.quantity || 0) + '  Rate: ' + currency + ' ' + fixed(item.unitPrice ?? item.unit_price));
-      pushWrap('   Amount: ' + currency + ' ' + fixed(item.total ?? item.subtotal ?? Number(item.unitPrice ?? item.unit_price) * Number(item.quantity || 0)));
-      if (item.variant) pushWrap('   Variant: ' + item.variant);
-      if (item.modifiers?.length) pushWrap('   + ' + item.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', '));
-    });
-  }
+  const quantities = items.map(item => String(item.quantity || 0));
+  const rates = items.map(item => fixed(item.unitPrice ?? item.unit_price));
+  const amounts = items.map(item => fixed(item.total ?? item.subtotal ?? Number(item.unitPrice ?? item.unit_price) * Number(item.quantity || 0)));
+  const qtyWidth = Math.max(width >= 48 ? 4 : 3, ...quantities.map(value => value.length));
+  const rateWidth = Math.max(width >= 48 ? 10 : 7, ...rates.map(value => value.length));
+  const amountWidth = Math.max(width >= 48 ? 11 : 7, ...amounts.map(value => value.length));
+  const itemWidth = Math.max(1, width - qtyWidth - rateWidth - amountWidth - 3);
+  const widths = [itemWidth,qtyWidth,rateWidth,amountWidth];
+  const cell = (value, size, align = 'left') => {
+    const text = clean(value).slice(0, size);
+    return align === 'right' ? text.padStart(size) : text.padEnd(size);
+  };
+  const tableRow = (values) => [cell(values[0],widths[0]),cell(values[1],widths[1],'right'),cell(values[2],widths[2],'right'),cell(values[3],widths[3],'right')].join(' ');
+  rows.push(tableRow(['Item',width >= 48?'Qty.':'QTY','Price','Amount']), { rule: true });
+  items.forEach((item, index) => {
+    const nameLines = wrap(item.name || item.item_name || 'Item', widths[0]);
+    rows.push(tableRow([nameLines[0],quantities[index],rates[index],amounts[index]]));
+    for (const extra of nameLines.slice(1)) rows.push(tableRow([extra,'','','']));
+    if (item.variant) pushWrap('   Variant: ' + item.variant);
+    if (item.modifiers?.length) pushWrap('   + ' + item.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', '));
+  });
   const charges = Array.isArray(p.extraCharges) ? p.extraCharges : [];
   const chargeTotal = charges.reduce((sum, charge) => sum + Number(charge.amount || 0), 0);
   const subtotal = Number(p.subtotal || 0);
   const itemSubtotal = Math.max(0, subtotal - chargeTotal);
   const discount = Number(p.discount || 0);
-  rows.push(rule);
-  pair('Items: ' + items.length + '  Qty: ' + items.reduce((sum, item) => sum + Number(item.quantity || 0), 0), 'Gross: ' + currency + ' ' + fixed(itemSubtotal));
-  pair('Items subtotal', currency + ' ' + fixed(itemSubtotal));
-  for (const charge of charges) pair(clean((charge.name || 'Service charge') + (charge.rate != null ? ' (' + charge.rate + '%)' : '')), '+ ' + currency + ' ' + fixed(charge.amount));
+  rows.push({ rule: true });
+  pair('Total Qty: ' + items.reduce((sum, item) => sum + Number(item.quantity || 0), 0), 'Sub Total ' + currency + ' ' + fixed(itemSubtotal));
+  for (const charge of charges) chargePair(charge.name, charge.rate, '+ ' + currency + ' ' + fixed(charge.amount));
   if (discount) pair('Discount', '- ' + currency + ' ' + fixed(discount));
-  pair('Taxable Amount', currency + ' ' + fixed(subtotal - discount - chargeTotal));
-  pair('Tax', currency + ' ' + fixed(p.tax));
+  taxPairs();
   const rounding = Number(p.rounding || 0);
   if (rounding) pair('Round off', (rounding > 0 ? '+ ' : '- ') + currency + ' ' + fixed(Math.abs(rounding)));
-  rows.push(rule);
-  pair('NET AMOUNT', currency + ' ' + fixed(p.total));
-  if (payments.length) {
-    pair('Paid', currency + ' ' + fixed(p.total));
-    for (const payment of payments) pair(clean(payment.methodLabel || payment.method), currency + ' ' + fixed(payment.amount));
-  }
+  rows.push({ rule: true });
+  pair('Grand Total', currency + ' ' + fixed(p.total));
+  if (payments.length) for (const payment of payments) pair('Paid via ' + clean(payment.methodLabel || payment.method), currency + ' ' + fixed(payment.amount));
   for (const adjustment of Array.isArray(p.adjustments) ? p.adjustments : []) {
     const delta = Number(adjustment.delta || 0);
     if (delta) pair(delta > 0 ? 'Additional collection' : 'Refund', currency + ' ' + fixed(Math.abs(delta)));
   }
   if (Number(p.change || 0) > 0) pair('Change', currency + ' ' + fixed(p.change));
-  rows.push(rule, 'Amount in words');
-  pushWrap(rupeeWords(p.total));
   if (p.notes) pushWrap('Notes: ' + p.notes);
-  if (p.footer) pushWrap(p.footer);
-  pushWrap('Thank you for dining with us.');
-  rows.push(rule); pushCenter('Authorised Signatory'); rows.push('');
-  return rows.flatMap(row => wrap(row, width));
+  rows.push({ rule: true }); pushCenter(p.footer || 'Thank you & visit again!'); rows.push('');
+  return rows.flatMap(row => row?.rule ? [row] : wrap(row, width));
 }
 function renderKot(job, width) {
   const p = job.payload;
-  const line = '-'.repeat(width);
   const table = clean(p.table || '-');
   const section = clean(p.tableSection);
-  const rows = [clean(p.title || job.document_type), clean(p.outlet), clean(p.address), clean(p.taxNumber), line,
-    'Ref: ' + clean(p.reference), 'Order: ' + clean(p.order) + '  Table: ' + table + (section ? ' · ' + section : ''), p.createdAt ? 'Date: ' + indiaDate(p.createdAt, p.timezone) : '', line];
+  const rows = [clean(p.title || job.document_type), clean(p.outlet), clean(p.address), clean(p.taxNumber), { rule: true },
+    'Ref: ' + clean(p.reference), 'Order: ' + clean(p.order) + '  Table: ' + table + (section ? ' · ' + section : ''), p.createdAt ? 'Date: ' + indiaDate(p.createdAt, p.timezone) : '', { rule: true }];
   if (p.waiterName) rows.push('Waiter: ' + p.waiterName);
   if (p.covers) rows.push('Pax: ' + p.covers);
   if (p.originalReference) rows.push('Original: ' + p.originalReference);
@@ -155,20 +194,25 @@ function renderKot(job, width) {
     if (item.notes) rows.push('  NOTE: ' + item.notes);
   }
   if (p.notes) rows.push('ORDER NOTE: ' + p.notes);
-  rows.push(line, 'PLEASE PREPARE');
-  return rows.flatMap(row => wrap(row, width));
+  rows.push({ rule: true }, 'PLEASE PREPARE');
+  return rows.flatMap(row => row?.rule ? [row] : wrap(row, width));
 }
-export function renderLines(job) {
+function renderRows(job) {
   const width = Number(job.paper_width) === 58 ? 32 : 48;
   const type = String(job.document_type || '').toUpperCase();
   const rows = type.startsWith('BILL') ? renderBill(job, width) : renderKot(job, width);
-  return job.template === 'COMPACT' ? rows.filter(row => row && !row.startsWith('-')) : rows;
+  return job.template === 'COMPACT' ? rows.filter(row => row?.rule || (row && !row.startsWith('-'))) : rows;
+}
+export function renderLines(job) {
+  const width = Number(job.paper_width) === 58 ? 32 : 48;
+  return renderRows(job).map(row => row?.rule ? ' '.repeat(width) : row);
 }
 export function renderStyledLines(job) {
   const width = Number(job.paper_width) === 58 ? 32 : 48;
-  const lines = renderLines(job);
+  const lines = renderRows(job);
   const isBill = String(job.document_type || '').toUpperCase().startsWith('BILL');
   const style = (text, index) => {
+    if (typeof text !== 'string') return {};
     const content = text.trim();
     if (!isBill) {
       if (index === 0) return { bold: true, align: 'center', doubleSize: clean(content).length <= width / 2 };
@@ -177,20 +221,21 @@ export function renderStyledLines(job) {
       if (/^PLEASE PREPARE$|^NON-CHARGEABLE$/i.test(content)) return { bold: true, align: 'center' };
       return {};
     }
-    const dividerAt = lines.findIndex(line => line === '-'.repeat(width));
+    const dividerAt = lines.findIndex(line => line?.rule);
     if (index < dividerAt) {
       if (index === 0) return { bold: true, align: 'center', doubleSize: clean(content).length <= width / 2 };
       return { align: 'center' };
     }
-    if (/^(?:CANCELLED TAX INVOICE|BILL - PAYMENT DUE|NC BILL - PAYMENT DUE|NC TAX INVOICE|TAX INVOICE)$/.test(content)) {
+    if (/^(?:CANCELLED BILL|UNPAID BILL|NC BILL - PAYMENT DUE|NC BILL|RECEIPT)$/.test(content)) {
       return { bold: true, align: 'center' };
     }
-    if (/PARTICULARS.*\bQTY\b.*RATE.*AMOUNT/.test(content) || /^No\.\s+PARTICULARS$/.test(content)) return { bold: true };
-    if (/^NET AMOUNT/.test(content) || /^Amount in words$/.test(content)) return { bold: true };
-    if (/^Authorised Signatory$|^Thank you for dining with us\.$/.test(content)) return { align: 'center' };
+    if (/^Item\s+Qty\.\s+Price\s+Amount$/.test(content)) return { bold: true };
+    if (/^Grand Total/.test(content) || /^Amount in words$/.test(content)) return { bold: true };
+    if (/^Thank you(?: & visit again)?[!.]$/.test(content)) return { align: 'center' };
     return {};
   };
   return lines.map((text, index) => {
+    if (text?.rule) return { text: '', rule: true };
     const attributes = style(text, index);
     return { text: attributes.align ? text.trim() : text, ...attributes };
   });
@@ -198,6 +243,13 @@ export function renderStyledLines(job) {
 export function render(job) {
   const output = [0x1b, 0x40];
   for (const line of [...renderStyledLines(job), { text: '' }, { text: '' }, { text: '' }]) {
+    if (line.rule) {
+      const dotWidth = Number(job.paper_width) === 58 ? 384 : 576;
+      const rowBytes = dotWidth / 8;
+      output.push(0x1d, 0x76, 0x30, 0, rowBytes & 0xff, rowBytes >> 8, 2, 0);
+      output.push(...new Array(rowBytes * 2).fill(0xff), 0x1b, 0x4a, 6);
+      continue;
+    }
     const align = line.align === 'center' ? 1 : line.align === 'right' ? 2 : 0;
     output.push(0x1b, 0x61, align, 0x1b, 0x45, line.bold ? 1 : 0,
       0x1d, 0x21, line.doubleSize ? 0x11 : 0x00);

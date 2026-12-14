@@ -17,6 +17,9 @@ public sealed class ThermalLine
     [JsonPropertyName("doubleSize")]
     public bool DoubleSize { get; set; }
 
+    [JsonPropertyName("rule")]
+    public bool Rule { get; set; }
+
     [JsonPropertyName("qrPayload")]
     public string? QrPayload { get; set; }
 }

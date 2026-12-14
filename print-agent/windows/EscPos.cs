@@ -27,6 +27,11 @@ internal static class EscPos
                 WriteQr(stream, line.QrPayload);
                 continue;
             }
+            if (line.Rule)
+            {
+                WriteRule(stream, paperWidth);
+                continue;
+            }
             var doubleSize = line.DoubleSize && Safe(line.Text).Length <= columns / 2;
             var align = line.Align switch
             {
@@ -52,6 +57,18 @@ internal static class EscPos
         stream.Write(Encoding.ASCII.GetBytes("\n\n\n"));
         stream.Write(new byte[] { Gs, (byte)'V', 66, 3 }); // feed + partial cut
         return stream.ToArray();
+    }
+
+    private static void WriteRule(Stream stream, string paperWidth)
+    {
+        var dotWidth = paperWidth == "MM58" ? 384 : 576;
+        var rowBytes = dotWidth / 8;
+        const byte height = 2;
+        stream.Write(new byte[] { Gs, (byte)'v', (byte)'0', 0, (byte)rowBytes, (byte)(rowBytes >> 8), height, 0 });
+        for (var row = 0; row < height; row++)
+            for (var column = 0; column < rowBytes; column++)
+                stream.WriteByte(0xFF);
+        stream.Write(new byte[] { Esc, (byte)'J', 6 });
     }
 
     private static void WriteQr(Stream stream, string payload)
@@ -109,6 +126,14 @@ internal static class EscPos
         if (text.Length == 0)
         {
             yield return string.Empty;
+            yield break;
+        }
+
+        // Keep renderer-supplied fixed-width columns and padding intact. Only
+        // reflow text when a line actually exceeds the configured paper width.
+        if (text.Length <= width)
+        {
+            yield return text;
             yield break;
         }
 

@@ -342,6 +342,16 @@ public sealed class PrintService
             while (index < lines.Count)
             {
                 var line = lines[index];
+                if (line.Rule)
+                {
+                    const float ruleHeight = 1f;
+                    var ruleY = y + 6f;
+                    using var pen = new Pen(Brushes.Black, ruleHeight);
+                    graphics.DrawLine(pen, args.MarginBounds.Left, ruleY, args.MarginBounds.Right, ruleY);
+                    y += 13f;
+                    index++;
+                    continue;
+                }
                 if (!string.IsNullOrWhiteSpace(line.QrPayload))
                 {
                     const float module = 4f;
