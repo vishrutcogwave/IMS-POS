@@ -136,8 +136,8 @@ export const api = {
       billBeforePayment: policy.bill_before_payment, receiptAfterSettlement: policy.receipt_after_settlement,
     }),
   deleteStructure: (kind: 'branches' | 'outlets', id: ID) => request<{ ok: boolean }>(`/settings/${kind}/${id}`, 'DELETE'),
-  saveDayEndEmailSettings: (branchId: ID, recipients: string[], scheduled: boolean, sendTime: string) =>
-    request<DayEndEmailSetting>(`/settings/branches/${branchId}/day-end-email`, 'PUT', { recipients, scheduled, sendTime }),
+  saveDayEndEmailSettings: (branchId: ID, recipients: string[], scheduled: boolean, startTime: string, endTime: string) =>
+    request<DayEndEmailSetting>(`/settings/branches/${branchId}/day-end-email`, 'PUT', { recipients, scheduled, startTime, endTime }),
   sendDayEndEmail: (branchId: ID, startAt: string, endAt: string) =>
     request<{ status: 'SENT'; startAt: string; endAt: string; branchId: ID; branchName: string; recipients: string[] }>(`/reports/day-end/branches/${branchId}/send`, 'POST', { startAt, endAt }),
   qrCodes: (outletId: ID) => request<any[]>(`/qr/codes${query({ outletId })}`),

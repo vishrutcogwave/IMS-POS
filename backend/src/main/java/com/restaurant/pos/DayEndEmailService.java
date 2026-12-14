@@ -43,7 +43,7 @@ public class DayEndEmailService {
 
     public boolean emailConfigured() { return !mailHost.isBlank() && !mailFrom.isBlank(); }
 
-    public Map<String,Object> saveSettings(Actor actor, UUID branchId, List<String> recipients, boolean scheduled, LocalTime sendTime) {
+    public Map<String,Object> saveSettings(Actor actor, UUID branchId, List<String> recipients, boolean scheduled, LocalTime startTime, LocalTime endTime) {
         actor.require("SETTINGS"); requireOwner(actor);
         return db.tx(actor, () -> {
             Map<String,Object> branch = branchInfo(actor, branchId);
@@ -51,16 +51,18 @@ public class DayEndEmailService {
                     .filter(value -> !value.isBlank()).map(value -> value.toLowerCase(Locale.ROOT)).distinct().toList();
             if (clean.size() > 5) throw new ApiException(422, "Add no more than five recipient email addresses.");
             if (clean.isEmpty()) throw new ApiException(422, "Add at least one recipient email address.");
-            if (sendTime == null) throw new ApiException(422, "Choose a local send time.");
+            if (startTime == null || endTime == null) throw new ApiException(422, "Choose the report start and end times.");
+            if (scheduled && startTime.equals(endTime)) throw new ApiException(422, "The report start and end times must be different.");
             db.update("""
-                    insert into day_end_email_settings(tenant_id,branch_id,recipients,scheduled,send_time,updated_at)
-                    values(?,?,?::jsonb,?,?,now())
+                    insert into day_end_email_settings(tenant_id,branch_id,recipients,scheduled,start_time,end_time,updated_at)
+                    values(?,?,?::jsonb,?,?,?,now())
                     on conflict(tenant_id,branch_id) do update set recipients=excluded.recipients,
-                      scheduled=excluded.scheduled,send_time=excluded.send_time,updated_at=now()
-                    """, actor.tenantId(), branchId, db.json(clean), scheduled, sendTime);
+                      scheduled=excluded.scheduled,start_time=excluded.start_time,end_time=excluded.end_time,updated_at=now()
+                    """, actor.tenantId(), branchId, db.json(clean), scheduled, startTime, endTime);
             db.audit(actor, null, "DAY_END_EMAIL_SETTINGS_UPDATE", "BRANCH", branchId, "",
-                    Map.of("recipientCount", clean.size(), "scheduled", scheduled, "sendTime", sendTime.toString()));
-            return Map.of("branch_id", branchId, "branch_name", branch.get("branch_name"), "recipients", clean, "scheduled", scheduled, "send_time", sendTime.toString());
+                    Map.of("recipientCount", clean.size(), "scheduled", scheduled, "startTime", startTime.toString(), "endTime", endTime.toString()));
+            return Map.of("branch_id", branchId, "branch_name", branch.get("branch_name"), "recipients", clean, "scheduled", scheduled,
+                    "start_time", startTime.toString(), "end_time", endTime.toString());
         });
     }
 
@@ -249,34 +251,53 @@ public class DayEndEmailService {
         for (Map<String,Object> tenantRow : db.list("select id from tenants")) {
             UUID tenant = id(tenantRow);
             try {
-                List<Map<String,Object>> due = db.asTenant(tenant, () -> db.list("""
-                        select s.branch_id,tz.timezone from day_end_email_settings s
+                List<Map<String,Object>> scheduled = db.asTenant(tenant, () -> db.list("""
+                        select s.branch_id,tz.timezone,s.start_time,s.end_time from day_end_email_settings s
                         cross join lateral (select min(o.timezone) as timezone,count(distinct o.timezone) as timezone_count
                           from outlets o where o.tenant_id=s.tenant_id and o.branch_id=s.branch_id) tz
                         where s.tenant_id=? and s.scheduled=true
                           and tz.timezone_count=1 and tz.timezone is not null
-                          and (now() at time zone tz.timezone)::time>=s.send_time
-                          and not exists (select 1 from day_end_email_deliveries d where d.tenant_id=s.tenant_id and d.branch_id=s.branch_id
-                            and d.start_date=(now() at time zone tz.timezone)::date and d.end_date=(now() at time zone tz.timezone)::date and d.status in ('SENT','SENDING'))
-                          and not exists (select 1 from day_end_email_deliveries d where d.tenant_id=s.tenant_id and d.branch_id=s.branch_id
-                            and d.start_date=(now() at time zone tz.timezone)::date and d.end_date=(now() at time zone tz.timezone)::date and d.status='FAILED'
-                            and (d.attempts>=3 or d.started_at>now()-interval '5 minutes'))
                         """, tenant));
-                for (Map<String,Object> row : due) {
+                for (Map<String,Object> row : scheduled) {
                     UUID branchId = id(row.get("branch_id"));
-                    LocalDate date = LocalDate.now(ZoneId.of(text(row.get("timezone"))));
+                    ZoneId zone = ZoneId.of(text(row.get("timezone")));
+                    LocalDateTime now = LocalDateTime.now(zone).withSecond(0).withNano(0);
+                    LocalTime startTime = row.get("start_time") instanceof LocalTime time ? time : LocalTime.parse(text(row.get("start_time")));
+                    LocalTime endTime = row.get("end_time") instanceof LocalTime time ? time : LocalTime.parse(text(row.get("end_time")));
+                    ScheduledWindow window = scheduledWindow(now.toLocalDate(), now.toLocalTime(), startTime, endTime);
+                    if (window == null) continue;
+                    OffsetDateTime startAt = window.startAt().atZone(zone).toOffsetDateTime();
+                    OffsetDateTime endAt = window.endAt().atZone(zone).toOffsetDateTime();
+                    List<Map<String,Object>> prior = db.asTenant(tenant, () -> db.list("""
+                            select status,attempts,started_at>now()-interval '5 minutes' as recent_attempt
+                            from day_end_email_deliveries
+                            where tenant_id=? and branch_id=? and start_at=? and end_at=?
+                            """, tenant, branchId, startAt, endAt));
+                    if (!prior.isEmpty()) {
+                        Map<String,Object> attempt = prior.getFirst();
+                        if (List.of("SENT", "SENDING").contains(text(attempt.get("status")))) continue;
+                        if (integer(attempt.get("attempts")) >= 3 || Boolean.TRUE.equals(attempt.get("recent_attempt"))) continue;
+                    }
                     Actor owner = db.asTenant(tenant, () -> {
                         Map<String,Object> user = db.one("select id,name,email from users where tenant_id=? and role='OWNER' and active=true order by created_at limit 1", tenant);
                         return new Actor(tenant, id(user), "OWNER", text(user.get("name")), text(user.get("email")));
                     });
-                    try { deliver(owner, branchId, date.atStartOfDay(), date.atTime(23, 59), "SCHEDULED"); }
-                    catch (ApiException ex) { LOG.warn("Scheduled branch day-end email skipped; tenant={}, branch={}, date={}, reason={}", tenant, branchId, date, ex.getMessage()); }
+                    try { deliver(owner, branchId, window.startAt(), window.endAt(), "SCHEDULED"); }
+                    catch (ApiException ex) { LOG.warn("Scheduled branch email skipped; tenant={}, branch={}, startAt={}, endAt={}, reason={}", tenant, branchId, window.startAt(), window.endAt(), ex.getMessage()); }
                 }
             } catch (Exception ex) {
                 LOG.error("Scheduled day-end email scan failed; tenant={}, category={}", tenant, ex.getClass().getSimpleName());
             }
         }
     }
+
+    static ScheduledWindow scheduledWindow(LocalDate date, LocalTime now, LocalTime startTime, LocalTime endTime) {
+        if (startTime == null || endTime == null || startTime.equals(endTime) || now.isBefore(endTime)) return null;
+        LocalDate startDate = startTime.isAfter(endTime) ? date.minusDays(1) : date;
+        return new ScheduledWindow(startDate.atTime(startTime), date.atTime(endTime));
+    }
+
+    record ScheduledWindow(LocalDateTime startAt, LocalDateTime endAt) {}
 
     private void markFailed(UUID tenant, UUID branch, OffsetDateTime startAt, OffsetDateTime endAt, String message) {
         try { db.asTenant(tenant, () -> { db.update("update day_end_email_deliveries set status='FAILED',last_error=? where tenant_id=? and branch_id=? and start_at=? and end_at=? and status='SENDING'", message, tenant, branch, startAt, endAt); return null; }); }

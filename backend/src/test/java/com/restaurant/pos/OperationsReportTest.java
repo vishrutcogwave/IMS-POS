@@ -52,7 +52,8 @@ class OperationsReportTest {
             } else {
                 assertEquals(a.tenantId(),args[0]); assertEquals(outlet,args[1]);
             }
-            assertTrue(sql.contains("tenant_id=s.tenant_id")); assertTrue(sql.contains("outlet_id=s.outlet_id"));
+            assertTrue(sql.contains("tenant_id=s.tenant_id") || sql.contains("s.tenant_id=b.tenant_id"));
+            assertTrue(sql.contains("outlet_id=s.outlet_id") || sql.contains("s.outlet_id=b.outlet_id"));
             assertFalse(sql.contains("join menu_items")); assertFalse(sql.contains("join categories")); return List.of();
         });
         ReportService reports=new ReportService(db,support);

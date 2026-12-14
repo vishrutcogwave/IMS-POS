@@ -308,7 +308,7 @@ public class ReportService {
                     from bills b join orders o on (o.tenant_id,o.outlet_id,o.id)=(b.tenant_id,b.outlet_id,b.order_id)
                     left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id)
                     join outlets bill_outlet on (bill_outlet.tenant_id,bill_outlet.id)=(b.tenant_id,b.outlet_id)
-                    join scope s on (s.tenant_id,s.outlet_id)=(b.tenant_id,b.outlet_id)
+                    join scope s on s.tenant_id=b.tenant_id and s.outlet_id=b.outlet_id
                     where b.created_at>=s.from_at and b.created_at<s.to_at
                     """;
                 columns=List.of("id","bill_number","order_number","outlet","table_section","table_name","status","created_at","bill_created","subtotal","discount","extra_charges","tax","round_off","total","balance_due");

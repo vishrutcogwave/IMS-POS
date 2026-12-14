@@ -30,7 +30,7 @@ export interface Printer { id: ID; outlet_id: ID; name: string; device_key: stri
 export interface PrintRoute { id?: ID; outlet_id?: ID; category_id: ID; printer_id: ID }
 export interface Steward { id: ID; branch_id: ID; name: string; active: boolean }
 export interface OutletNamedMaster { id: ID; outlet_id: ID; name: string; active: boolean }
-export interface DayEndEmailSetting { branch_id: ID; branch_name: string; recipients: string[]; scheduled: boolean; send_time: string }
+export interface DayEndEmailSetting { branch_id: ID; branch_name: string; recipients: string[]; scheduled: boolean; start_time: string; end_time: string }
 export interface DayEndEmailDelivery { branch_id: ID; branch_name: string; start_date: string; end_date: string; start_at?: string; end_at?: string; trigger: 'MANUAL' | 'SCHEDULED'; status: 'SENDING' | 'SENT' | 'FAILED'; attempts: number; started_at?: string; sent_at?: string | null; last_error?: string }
 export interface Catalog { stewards: Steward[]; ncDepartments: OutletNamedMaster[]; groups?: MenuGroup[]; categories: Category[]; items: MenuItem[]; tables: RestaurantTable[]; printers: Printer[]; routes: PrintRoute[]; outlet: Outlet }
 export interface PrintPolicy { branch_id: ID; kot_on_send: boolean; nc_kot_on_send: boolean; bill_before_payment: boolean; receipt_after_settlement: boolean }

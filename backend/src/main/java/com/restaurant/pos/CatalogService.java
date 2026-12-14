@@ -131,7 +131,8 @@ public class CatalogService {
                 result.put("platformContactEmail", db.one("select email from platform_contact where singleton").get("email"));
                 result.put("dayEndEmailSettings", db.list("""
                         select b.id as branch_id,b.name as branch_name,coalesce(s.recipients,'[]'::jsonb) as recipients,
-                          coalesce(s.scheduled,false) as scheduled,coalesce(s.send_time,time '23:00') as send_time
+                          coalesce(s.scheduled,false) as scheduled,coalesce(s.start_time,time '21:00') as start_time,
+                          coalesce(s.end_time,time '13:00') as end_time
                         from branches b left join day_end_email_settings s on s.tenant_id=b.tenant_id and s.branch_id=b.id
                         where b.tenant_id=? order by b.name,b.id
                         """, actor.tenantId()));

@@ -21,12 +21,12 @@ public class DayEndEmailController {
     public DayEndEmailController(TenantJdbc db, DayEndEmailService emails) { this.db = db; this.emails = emails; }
 
     record SettingsInput(@NotNull @Size(max=5) List<@NotBlank @Email @Size(max=254) String> recipients,
-                         @NotNull Boolean scheduled, @NotNull LocalTime sendTime) {}
+                         @NotNull Boolean scheduled, @NotNull LocalTime startTime, @NotNull LocalTime endTime) {}
     record SendInput(@NotNull LocalDateTime startAt, @NotNull LocalDateTime endAt) {}
 
     @PutMapping("/settings/branches/{branchId}/day-end-email")
     public Map<String,Object> settings(@PathVariable UUID branchId, @Valid @RequestBody SettingsInput input) {
-        return emails.saveSettings(Actor.current(), branchId, input.recipients(), input.scheduled(), input.sendTime());
+        return emails.saveSettings(Actor.current(), branchId, input.recipients(), input.scheduled(), input.startTime(), input.endTime());
     }
 
     @PostMapping("/reports/day-end/branches/{branchId}/send")

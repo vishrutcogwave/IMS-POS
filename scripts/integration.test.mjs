@@ -141,6 +141,19 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const config = { branchId: branch.id, name: `Dining ${suffix}`, serviceModes: ['DINE_IN','TAKEAWAY'], paymentMethods: ['CASH','CARD','UPI'], currency: 'INR', timezone: 'Asia/Kolkata' };
     outlet = await ok(a, '/settings/outlets', config);
     secondOutlet = await ok(a, '/settings/outlets', { ...config, name: `Restricted ${suffix}` });
+    const emailSettingsPath = `/settings/branches/${branch.id}/day-end-email`;
+    const emailSettings = await ok(a, emailSettingsPath, {
+      recipients: [`day-end-${suffix}@example.test`], scheduled: false, startTime: '21:00', endTime: '13:00',
+    }, 'PUT');
+    assert.equal(emailSettings.start_time.slice(0, 5), '21:00');
+    assert.equal(emailSettings.end_time.slice(0, 5), '13:00');
+    const savedEmailSettings = await ok(a, '/settings');
+    assert.equal(savedEmailSettings.dayEndEmailSettings.find(row => row.branch_id === branch.id).start_time.slice(0, 5), '21:00');
+    assert.equal(savedEmailSettings.dayEndEmailSettings.find(row => row.branch_id === branch.id).end_time.slice(0, 5), '13:00');
+    const equalEmailTimes = await request(a, emailSettingsPath, {
+      recipients: [`day-end-${suffix}@example.test`], scheduled: true, startTime: '13:00', endTime: '13:00',
+    }, 'PUT');
+    assert.equal(equalEmailTimes.status, 422, 'automatic email window cannot have identical start and end times');
     const group = await ok(a, '/settings/groups', { outletId: outlet.id, name: 'Food' });
     const barGroup = await ok(a, '/settings/groups', { outletId: outlet.id, name: 'Bar' });
     await ok(a, '/settings/groups', { outletId: outlet.id, name: 'Juice' });

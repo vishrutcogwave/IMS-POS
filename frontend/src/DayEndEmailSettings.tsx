@@ -39,7 +39,8 @@ export function DayEndEmailSettingsPage({ branches, outlets, activeBranchId, set
   const current = settings.find(item => item.branch_id === branchId);
   const [recipients, setRecipients] = useState('');
   const [scheduled, setScheduled] = useState(false);
-  const [sendTime, setSendTime] = useState('23:00');
+  const [startTime, setStartTime] = useState('21:00');
+  const [endTime, setEndTime] = useState('13:00');
   const action = useAction();
   const closeAction = useAction();
   const [closeDialog, setCloseDialog] = useState(false);
@@ -54,7 +55,8 @@ export function DayEndEmailSettingsPage({ branches, outlets, activeBranchId, set
   useEffect(() => {
     setRecipients(current?.recipients.join(', ') || '');
     setScheduled(current?.scheduled || false);
-    setSendTime((current?.send_time || '23:00').slice(0, 5));
+    setStartTime((current?.start_time || '21:00').slice(0, 5));
+    setEndTime((current?.end_time || '13:00').slice(0, 5));
     setStartAt(`${today(timezone)}T00:00`);
     setEndAt(localDateTimeInput(timezone));
     setEmailNotice('');
@@ -78,7 +80,7 @@ export function DayEndEmailSettingsPage({ branches, outlets, activeBranchId, set
     <form onSubmit={event => {
       event.preventDefault();
       void action.run(async () => {
-        await api.saveDayEndEmailSettings(branchId, parseRecipients(), scheduled, sendTime);
+        await api.saveDayEndEmailSettings(branchId, parseRecipients(), scheduled, startTime, endTime);
         await onSaved();
       }, 'Branch day-end email settings saved.');
     }}>
@@ -86,8 +88,14 @@ export function DayEndEmailSettingsPage({ branches, outlets, activeBranchId, set
         <textarea value={recipients} onChange={event => setRecipients(event.target.value)} rows={3} maxLength={1300} placeholder="manager@example.com, accounts@example.com" />
       </Field>
       <CheckField label="Automatically email the branch report every day" checked={scheduled} onChange={setScheduled} />
-      {scheduled && <Field label="Send time · branch local time"><input type="time" required value={sendTime} onChange={event => setSendTime(event.target.value)} /></Field>}
-      <p className="small-text muted"><Clock3 size={14} /> The report covers every outlet in the branch. If the server is offline, it sends when the server next comes online.</p>
+      {scheduled && <>
+        <div className="form-grid">
+          <Field label="Report start time · branch local"><input type="time" required value={startTime} onChange={event => setStartTime(event.target.value)} /></Field>
+          <Field label="Report end time · branch local"><input type="time" required value={endTime} onChange={event => setEndTime(event.target.value)} /></Field>
+        </div>
+        <p className="small-text muted"><Clock3 size={14} /> The report is emailed when the end time is reached. If the start time is later than the end time, the window continues through midnight into the next day. Includes every outlet in this branch.</p>
+      </>}
+      {!scheduled && <p className="small-text muted"><Clock3 size={14} /> The report covers every outlet in the branch. The schedule uses the branch’s local timezone.</p>}
       {action.feedback}
       <div className="modal-actions"><Button busy={action.busy} disabled={!branchOutlets.length || timezoneNames.length > 1 || !recipients.trim()}><Save size={16} />Save branch email settings</Button></div>
     </form>

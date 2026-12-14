@@ -100,3 +100,121 @@ test('owner dashboard separates live floor from sales and stays responsive', asy
     expect(cards.every(card => card.left >= 0 && card.right <= width + 1 && card.width > 0)).toBe(true);
   }
 });
+
+test('day-end email time window and manual range dialog fit narrow screens', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await signIn(page);
+  await openPage(page, 'Masters');
+  await page.getByRole('button', { name: 'Day-End Email', exact: true }).click();
+  await expect(page.getByRole('heading', { name: /Day-end email/ })).toBeVisible();
+
+  const automatic = page.getByRole('checkbox', { name: 'Automatically email the branch report every day' });
+  await automatic.check();
+  const start = page.getByLabel('Report start time · branch local');
+  const end = page.getByLabel('Report end time · branch local');
+  await start.fill('21:00');
+  await end.fill('13:00');
+  await expect(page.getByText(/continues through midnight into the next day/)).toBeVisible();
+
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+    for (const control of [start, end]) {
+      const box = await control.boundingBox();
+      expect(box, 'scheduled time control has a visible box').not.toBeNull();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
+    }
+  }
+
+  await automatic.uncheck();
+  await page.getByRole('button', { name: 'Close Branch & Email' }).click();
+  await expect(page.getByRole('heading', { name: 'Close branch and email report?' })).toBeVisible();
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => documentWidth(page)).toBeLessThanOrEqual(width + 1);
+    const dialog = page.getByRole('dialog');
+    const box = await dialog.boundingBox();
+    expect(box, 'manual email dialog has a visible box').not.toBeNull();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
+  }
+  expect(pageErrors, 'browser runtime errors').toEqual([]);
+});
+
+async function documentWidth(page) {
+  return page.evaluate(() => document.documentElement.scrollWidth);
+}
+
+test('all Masters sections stay within the viewport on mobile and desktop', async ({ page }) => {
+  const settings = [
+    'Branches & outlets', 'Tables', 'Customer page', 'Groups', 'Categories', 'Items', 'Units', 'Taxes',
+    'Service charges', 'Payment methods', 'Stewards', 'NC Departments', 'Print Rules', 'Day-End Email',
+    'Branch logins & permissions', 'Business',
+  ];
+  await page.setViewportSize({ width: 320, height: 900 });
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await signIn(page);
+  await openPage(page, 'Masters');
+  await expect(page.locator('.settings-tabs').getByRole('button')).toHaveCount(settings.length);
+
+  for (const name of settings) {
+    const tab = page.locator('#main-content').getByRole('button', { name, exact: true });
+    if (!(await tab.isVisible())) continue;
+    await tab.click();
+    await expect(tab).toHaveClass(/active/);
+    await expect.poll(() => documentWidth(page), `${name} overflows at 320px`).toBeLessThanOrEqual(321);
+  }
+
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const name of settings) {
+      const tab = page.locator('#main-content').getByRole('button', { name, exact: true });
+      if (!(await tab.isVisible())) continue;
+      await tab.click();
+      await expect.poll(() => documentWidth(page), `${name} overflows at ${width}px`).toBeLessThanOrEqual(width + 1);
+    }
+  }
+  expect(pageErrors, 'browser runtime errors while switching Masters sections').toEqual([]);
+});
+
+test('every inventory and POS report tab renders without mobile page overflow', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  await signIn(page);
+
+  await openPage(page, 'Inventory & Purchases');
+  for (const name of ['Stock', 'Recipes', 'Consumption', 'Purchases']) {
+    const tab = page.getByRole('tab', { name, exact: true });
+    if (!(await tab.isVisible())) continue;
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => documentWidth(page), `Inventory ${name} overflows`).toBeLessThanOrEqual(321);
+  }
+
+  await openPage(page, 'Inventory Reports');
+  for (const name of ['Stock report', 'Stock movement detail', 'Consumption', 'Purchases']) {
+    const tab = page.getByRole('tab', { name, exact: true });
+    if (!(await tab.isVisible())) continue;
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => documentWidth(page), `Inventory report ${name} overflows`).toBeLessThanOrEqual(321);
+  }
+
+  await openPage(page, 'Reports');
+  const reportTabs = page.getByRole('tablist', { name: 'POS reports' }).getByRole('tab');
+  const count = await reportTabs.count();
+  expect(count, 'all POS report types should be reachable').toBeGreaterThanOrEqual(19);
+  for (let index = 0; index < count; index++) {
+    const tab = reportTabs.nth(index);
+    const name = (await tab.innerText()).trim();
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => documentWidth(page), `Report ${name} overflows`).toBeLessThanOrEqual(321);
+  }
+  expect(pageErrors, 'browser runtime errors while switching inventory and report tabs').toEqual([]);
+});
