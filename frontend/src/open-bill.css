@@ -1,0 +1,24 @@
+.manual-card { padding:clamp(14px,3vw,32px); max-width:1080px }
+.manual-form { container-type:inline-size }
+.manual-form fieldset { min-width:0; padding:0; margin:0; border:0; display:grid; gap:18px; grid-template-columns:minmax(0,1fr) }
+.manual-form fieldset > button { justify-self:start }
+.manual-pair,.manual-line { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end }
+.manual-line { border-top:1px solid #eadaca; padding-top:15px; grid-template-columns:minmax(0,2fr) 84px minmax(0,1fr) minmax(0,1.2fr) auto 42px }
+.manual-line strong { align-self:center; padding-top:20px }
+.manual-form :is(input,select,.field) { min-width:0; max-width:100% }
+.manual-charge { display:flex; align-items:center; gap:10px; overflow-wrap:anywhere }
+.manual-charge input { width:18px; height:18px; flex:none }
+.manual-summary { background:#fcf6ef; padding:16px; border-radius:12px; display:grid; gap:7px; font-variant-numeric:tabular-nums }
+.manual-summary div,.manual-actions { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap }
+.manual-summary div:last-child { border-top:1px solid #eadaca; padding-top:10px; font-size:1.15rem; font-weight:700 }
+.manual-actions { justify-content:flex-end }
+@container (max-width:760px) {
+  .manual-line { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .manual-line label:first-child,.manual-line label:nth-child(4) { grid-column:1/-1 }
+  .manual-line strong { padding:0 }
+  .manual-line button { justify-self:end }
+}
+@container (max-width:440px) {
+  .manual-pair { grid-template-columns:minmax(0,1fr) }
+  .manual-actions .button { width:100% }
+}

@@ -15,7 +15,7 @@ public class OrderService {
     public List<Map<String,Object>> list(Actor a,UUID outlet,String status) {
         db.outlet(a,outlet);
         String filter;
-        if(status==null || "active".equalsIgnoreCase(status)) filter=" and o.status in ('OPEN','BILL_PENDING')";
+        if(status==null || "active".equalsIgnoreCase(status)) filter=" and o.service_mode<>'OPEN_BILL' and o.status in ('OPEN','BILL_PENDING')";
         else if("all".equalsIgnoreCase(status)) filter="";
         else {
             String value=status.toUpperCase(Locale.ROOT);

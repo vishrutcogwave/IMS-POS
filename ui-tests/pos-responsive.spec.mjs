@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { uiLogin } from '../playwright.config.mjs';
 import { createLocalFloorOrder, cleanLocalFloorOrder } from './local-order-fixture.mjs';
@@ -5,7 +6,7 @@ import { createLocalFloorOrder, cleanLocalFloorOrder } from './local-order-fixtu
 test.afterEach(async ({ page }) => cleanLocalFloorOrder(page));
 
 const pages = [
-  'Dashboard', 'Owner Dashboard', 'Tables', 'Bills', 'Kitchen & KOTs', 'Order Display', 'QR Orders',
+  'Dashboard', 'Owner Dashboard', 'Tables', 'Open Bill', 'Bills', 'Kitchen & KOTs', 'Order Display', 'QR Orders',
   'Reports', 'Inventory & Purchases', 'Inventory Reports', 'Masters', 'Utility Settings',
 ];
 
@@ -363,4 +364,46 @@ test('customer page supports seven photos with numeric ordering and stays respon
     await expect(page.locator('.customer-image-card')).toHaveCount(remaining - 1);
   }
   expect(pageErrors, 'browser runtime errors on customer page image settings').toEqual([]);
+});
+
+test('Open Bill manual lines and discount at phone width', async ({ page }) => {
+  await page.setViewportSize({width: 320, height: 720});
+  await signIn(page);
+  await openPage(page, 'Open Bill');
+  const form = page.locator('.manual-form');
+  await form.getByLabel('Item name').fill('Private event');
+  await form.getByLabel('Qty').fill('2');
+  await form.getByLabel('Rate', {exact:true}).fill('125');
+  await form.getByRole('button',{name:'Add item'}).click();
+  await expect(form.getByRole('button',{name:'Generate bill'})).toBeDisabled();
+  await form.getByRole('button',{name:'Remove item 2'}).click();
+  await form.getByLabel('Discount type').selectOption('PERCENT');
+  await form.getByLabel(/Discount · max/).fill('10');
+  await expect(form.locator('.manual-summary')).toContainText('25.00');
+  await expect(form.getByRole('button',{name:'Bill & settle'})).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(321);
+});
+
+test('Bill & settle opens the generated manual bill without recording payment', async ({page}) => {
+  await signIn(page);
+  await openPage(page, 'Open Bill');
+  const session = await (await page.request.get('/api/auth/me')).json();
+  const form = page.locator('.manual-form');
+  await form.getByLabel('Item name').fill('Local manual billing test');
+  await form.getByLabel('Rate', {exact:true}).fill('150');
+  const pending = page.waitForResponse(r => r.url().endsWith('/api/open-bills') && r.request().method() === 'POST');
+  await form.getByRole('button',{name:'Bill & settle'}).click();
+  const response = await pending;
+  expect(response.ok()).toBeTruthy();
+  const bill = await response.json();
+  try {
+    await expect(page.getByRole('heading',{ name:'Settle bill' })).toBeVisible();
+    await expect(page.getByRole('dialog')).toContainText(bill.bill_number);
+  } finally {
+    const cancelled = await page.request.post('/api/bills/' + bill.id + '/cancel', {
+      headers: { 'X-CSRF-Token': session.csrfToken, Origin: new URL(page.url()).origin, 'Idempotency-Key': randomUUID() },
+      data: { version:bill.version, reason:'Local Open Bill UI test cleanup' }
+    });
+    expect(cancelled.ok()).toBeTruthy();
+  }
 });

@@ -33,6 +33,9 @@ const string sample = """
 
 foreach (int width in new[] { 32, 48 })
 {
+    var manual = Render(sample.Replace("DINE_IN","OPEN_BILL"), width, "BILL");
+    Check(manual.Any(line => line.Cells?.Any(cell => cell.Text == "OPEN BILL") == true), "Manual bill heading missing.");
+    Check(!manual.Any(line => line.Cells?.Any(cell => cell.Text.StartsWith("Table ") || cell.Text.StartsWith("Pax ")) == true), "Manual bill has table details.");
     var bill = Render(sample, width, "BILL");
     Check(bill.Count(line => line.Rule) >= 5, "Bill must have solid rule markers.");
     Check(bill.Any(line => line.Bold && line.LeftText == "Grand Total"), "Grand total must be prominent.");

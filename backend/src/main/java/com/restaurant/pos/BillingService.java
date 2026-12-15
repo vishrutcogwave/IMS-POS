@@ -19,7 +19,7 @@ public class BillingService {
     }
     List<Map<String,Object>> items(Actor a,Map<String,Object> bill) {
         UUID outlet=id(bill.get("outlet_id")); db.outlet(a,outlet);
-        List<Map<String,Object>> rows=db.list("select i.* from bill_items i join bills b on b.tenant_id=i.tenant_id and b.id=i.bill_id where i.tenant_id=? and b.tenant_id=? and b.outlet_id=? and i.bill_id=? order by i.order_item_id,i.id",a.tenantId(),a.tenantId(),outlet,id(bill));
+        List<Map<String,Object>> rows=db.list("select i.* from bill_items i join bills b on b.tenant_id=i.tenant_id and b.id=i.bill_id where i.tenant_id=? and b.tenant_id=? and b.outlet_id=? and i.bill_id=? order by (i.snapshot->>'manual_position')::int,i.order_item_id,i.id",a.tenantId(),a.tenantId(),outlet,id(bill));
         for(Map<String,Object> row:rows) { Object billItemId=row.get("id"); Map<String,Object> snapshot=object(row.get("snapshot")); snapshot.remove("id"); snapshot.remove("quantity"); snapshot.remove("tenant_id"); row.putAll(snapshot); row.put("bill_item_id",billItemId); }
         return rows;
     }
@@ -120,7 +120,41 @@ public class BillingService {
         }
         return bill;
     }
+    private List<Map<String,Object>> manualLines(Actor a, UUID outlet, List<OperationsDtos.ManualLine> items) {
+        a.require("OPEN_BILL"); a.require("BILL");
+        Map<UUID,Object> taxes=new HashMap<>();
+        for(var tax:db.list("select id,rate from menu_taxes where tenant_id=? and outlet_id=?",a.tenantId(),outlet))
+            taxes.put(id(tax),tax.get("rate"));
+        List<Map<String,Object>> lines=new ArrayList<>();
+        BigDecimal subtotal=BigDecimal.ZERO;
+        for(var item:items) {
+            if(item.taxId()!=null && !taxes.containsKey(item.taxId())) throw new ApiException(422,"Choose a tax from this outlet.");
+            var line=new LinkedHashMap<String,Object>();
+            line.put("id",UUID.randomUUID()); line.put("manual_position",lines.size());
+            line.put("name",item.name().strip()); line.put("quantity",item.quantity()); line.put("unit_price",item.rate());
+            line.put("tax_id",item.taxId()); line.put("tax_rate",item.taxId()==null?BigDecimal.ZERO:taxes.get(item.taxId()));
+            line.put("category_name","Open Bill"); line.put("menu_group_name","Open Bill");
+            line.put("variant",""); line.put("modifiers",List.of()); line.put("notes",""); line.put("non_chargeable",false);
+            subtotal=subtotal.add(item.rate().multiply(BigDecimal.valueOf(item.quantity())));
+            lines.add(line);
+        }
+        if(subtotal.compareTo(new BigDecimal("99999999.99"))>0) throw new ApiException(422,"Open bill subtotal is too large.");
+        return lines;
+    }
+
+    public Map<String,Object> openBill(Actor a, OperationsDtos.OpenBill body) {
+        UUID outlet=body.outletId(), orderId=UUID.randomUUID();
+        var lines=manualLines(a,outlet,body.items());
+        db.update("insert into orders(id,tenant_id,outlet_id,number,service_mode,customer_name,customer_phone,created_by,status) values(?,?,?,?,'OPEN_BILL',?,?,?,'OPEN')",
+                orderId,a.tenantId(),outlet,support.number(a,outlet,"ORD"),text(body.customerName()).strip(),text(body.customerPhone()).strip(),a.userId());
+        return create(a,orderId,new OperationsDtos.CreateBills(0,null,false,body.discountType(),body.discountValue(),body.extraCharges()),lines);
+    }
+
     public Map<String,Object> create(Actor a,UUID orderId,OperationsDtos.CreateBills request) {
+        return create(a,orderId,request,null);
+    }
+
+    private Map<String,Object> create(Actor a,UUID orderId,OperationsDtos.CreateBills request,List<Map<String,Object>> manual) {
         Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); open(order); UUID outlet=id(order.get("outlet_id"));
         List<Map<String,Object>> existing=db.list("select * from bills where tenant_id=? and outlet_id=? and order_id=? and status<>'CANCELLED' order by id for update",a.tenantId(),outlet,orderId);
         Map<String,Object> editingBill=null;
@@ -131,16 +165,22 @@ public class BillingService {
                 throw new ApiException(409,"This bill keeps its current number as one bill. Finish the item edits as a single bill.");
             editingBill=existing.getFirst();
         }
-        List<Map<String,Object>> lines=support.lines(a,order,true);
-        if(lines.isEmpty()) throw new ApiException(422,"Cannot bill an empty order");
-        if(lines.stream().anyMatch(l -> integer(l.get("quantity"))!=integer(l.get("sent_quantity")))) throw new ApiException(409,"Send every active item to the kitchen before creating bills");
         List<Map<String,Object>> snapshots=new ArrayList<>();
-        for(Map<String,Object> line:lines) snapshots.add(support.snapshot(a,outlet,line));
+        if(manual!=null) snapshots.addAll(manual);
+        else {
+            if("OPEN_BILL".equals(order.get("service_mode"))) throw new ApiException(409,"Use Open Bill to edit manual items.");
+            List<Map<String,Object>> lines=support.lines(a,order,true);
+            if(lines.isEmpty()) throw new ApiException(422,"Cannot bill an empty order");
+            if(lines.stream().anyMatch(l -> integer(l.get("quantity"))!=integer(l.get("sent_quantity")))) throw new ApiException(409,"Send every active item to the kitchen before creating bills");
+
+            for(Map<String,Object> line:lines) snapshots.add(support.snapshot(a,outlet,line));
+        }
         BigDecimal baseSubtotal=snapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
+
         BigDecimal chosenDiscount=request.discountValue()==null?OperationsMoney.amount(order.get("discount")):discountAmount(request.discountType(),request.discountValue(),baseSubtotal);
         support.assertDiscountIncrease(a,baseSubtotal,OperationsMoney.amount(order.get("discount")),chosenDiscount);
         List<Map<String,Object>> priced=OperationsMoney.price(snapshots,chosenDiscount);
-        if(request.ncBill() && (request.groups()!=null || lines.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable")))))
+        if(request.ncBill() && (request.groups()!=null || snapshots.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable")))))
             throw new ApiException(422,"An NC bill requires a single bill containing only items sent on NC KOTs.");
         if(request.ncBill() && request.extraCharges()!=null && !request.extraCharges().isEmpty()) throw new ApiException(422,"Service charges cannot be added to a zero-amount NC bill.");
         List<List<Map<String,Object>>> groups=split(priced,request.groups());
@@ -173,7 +213,7 @@ public class BillingService {
                 db.update("insert into bills(id,tenant_id,outlet_id,order_id,number,number_series,subtotal,discount,tax,total,round_off_amount,rounding_enabled,non_chargeable,extra_charges) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb)",bill,a.tenantId(),outlet,orderId,number,numberSeries,totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),roundingEnabled,nc,db.json(charges));
                 db.audit(a,outlet,"BILL_CREATE","BILL",bill,"",Map.of("order_id",orderId,"number",number,"totals",totals));
             }
-            for(Map<String,Object> line:group) db.update("insert into bill_items(id,tenant_id,bill_id,order_item_id,quantity,snapshot) values(?,?,?,?,?,?::jsonb)",UUID.randomUUID(),a.tenantId(),bill,id(line),line.get("quantity"),db.json(line));
+            for(Map<String,Object> line:group) db.update("insert into bill_items(id,tenant_id,bill_id,order_item_id,quantity,snapshot) values(?,?,?,?,?,?::jsonb)",UUID.randomUUID(),a.tenantId(),bill,manual==null?id(line):null,line.get("quantity"),db.json(line));
             Map<String,Object> preview=printing.payload(a,order,nc?"NC BILL PREVIEW":"BILL PREVIEW",number,group);
             for(String key:List.of("subtotal","discount","tax","total")) preview.put(key,totals.get(key));
             preview.put("rounding",totals.get("round_off_amount"));
@@ -192,7 +232,7 @@ public class BillingService {
                 previewJobIds.add(id(printing.enqueue(a,outlet,id(printer),"BILL_PREVIEW",bill,null,preview,printBeforePayment)));
         }
         db.update("update orders set status='BILL_PENDING',version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,orderId);
-        Map<String,Object> result=orders.detail(a,orderId);
+        Map<String,Object> result=manual==null?orders.detail(a,orderId):detail(a,id(db.one("select id from bills where tenant_id=? and order_id=?",a.tenantId(),orderId)));
         result.put("bill_preview_print_job_ids",previewJobIds);
         result.put("bill_preview_auto_printed",printBeforePayment);
         return result;
@@ -337,6 +377,7 @@ public class BillingService {
     public Map<String,Object> reopenForEdit(Actor a,UUID billId,OperationsDtos.ReopenBillForEdit request) {
         reason(request.reason());
         Map<String,Object> bill=support.bill(a,billId,true); version(bill,request.version());
+        if("OPEN_BILL".equals(support.order(a,id(bill.get("order_id")),false).get("service_mode"))) throw new ApiException(409,"Edit manual items directly on the bill.");
         if(!"OPEN".equals(bill.get("status"))) throw new ApiException(409,"Only an unpaid bill can be reopened for item changes.");
         UUID outlet=id(bill.get("outlet_id")), orderId=id(bill.get("order_id"));
         if(siblings(a,bill).size()!=1) throw new ApiException(409,"Split bills must be cancelled together and recreated before item changes.");
@@ -355,6 +396,7 @@ public class BillingService {
         var initial=support.bill(a,billId,false);
         UUID orderId=id(initial.get("order_id")), outlet=id(initial.get("outlet_id"));
         var order=support.order(a,orderId,true);
+        if(request.reopen() && "OPEN_BILL".equals(order.get("service_mode"))) throw new ApiException(409,"Manual orders cannot reopen in POS.");
         var bill=support.bill(a,billId,true);
         version(bill,request.version());
         if(!"PAID".equals(bill.get("status"))) throw new ApiException(409,"Only a paid bill can be reversed.");
@@ -402,7 +444,7 @@ public class BillingService {
             printing.supersedePendingBillPreviews(a,outlet,id(sibling),"Bill cancelled before settlement");
             db.audit(a,outlet,"BILL_CANCEL","BILL",id(sibling),request.reason(),Map.of("order_id",bill.get("order_id"),"number",sibling.get("number"),"total",sibling.get("total"),"requested_bill_id",billId));
         }
-        db.update("update orders set status='OPEN',version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,id(bill.get("order_id")));
+        db.update("update orders set status=case when service_mode='OPEN_BILL' then 'CANCELLED' else 'OPEN' end,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,id(bill.get("order_id")));
         return detail(a,billId);
     }
     public Map<String,Object> modify(Actor a,UUID billId,OperationsDtos.ModifyBill request) {
@@ -430,7 +472,13 @@ public class BillingService {
         Map<UUID,Map<String,Object>> existing=new HashMap<>();
         for(Map<String,Object> row:beforeRows) existing.put(id(row.get("id")),row);
         Set<UUID> used=new HashSet<>(); List<Map<String,Object>> snapshots=new ArrayList<>(); List<UUID> rowIds=new ArrayList<>(); List<UUID> orderItemIds=new ArrayList<>();
-        for(OperationsDtos.BillLineEdit edit:request.items()) {
+        boolean manual="OPEN_BILL".equals(support.order(a,id(bill.get("order_id")),false).get("service_mode"));
+        if(manual!=(request.manualItems()!=null) || manual==(request.items()!=null))
+            throw new ApiException(422,"Supply items matching this bill type.");
+        if(manual) {
+            snapshots.addAll(manualLines(a,outlet,request.manualItems()));
+            for(var line:snapshots) { rowIds.add(id(line)); orderItemIds.add(null); }
+        } else for(OperationsDtos.BillLineEdit edit:request.items()) {
             Map<String,Object> prior=edit.billItemId()==null?null:existing.get(edit.billItemId());
             if(edit.billItemId()!=null && (prior==null || !used.add(edit.billItemId()))) throw new ApiException(422,"A selected bill line is invalid or repeated.");
             Map<String,Object> old=prior==null?Map.of():object(prior.get("snapshot"));

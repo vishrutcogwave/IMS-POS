@@ -1,0 +1,16 @@
+ALTER TABLE users DROP CONSTRAINT users_permitted_actions;
+ALTER TABLE users ADD CONSTRAINT users_permitted_actions CHECK (
+  permitted_actions IS NULL OR (
+    role <> 'OWNER' AND cardinality(permitted_actions) > 0 AND
+    permitted_actions <@ ARRAY[
+      'DASHBOARD','ORDER','DISCOUNT','BILL_MODIFY','OPEN_BILL','TRANSFER','KITCHEN','BILL','CANCEL','REPORT','SETTINGS','USERS','PRINT',
+      'PRINT_BILL','REPRINT_KOT','REPRINT_NC_KOT','REPRINT_BILL','PRINT_JOBS','PRINT_TEST','PRINT_RETRY',
+      'INVENTORY','INVENTORY_MANAGE','PURCHASE','PURCHASE_VIEW','PURCHASE_CREATE','PURCHASE_EDIT',
+      'PURCHASE_APPROVE','PURCHASE_RECEIVE','PURCHASE_RETURN','SUPPLIER_MANAGE','QR_REQUESTS'
+    ]::text[]
+  )
+);
+
+ALTER TABLE orders DROP CONSTRAINT orders_service_mode_check;
+ALTER TABLE orders ADD CONSTRAINT orders_service_mode_check
+  CHECK(service_mode IN ('DINE_IN','TAKEAWAY','DELIVERY','ROOM_SERVICE','OPEN_BILL'));

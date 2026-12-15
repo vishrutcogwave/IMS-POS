@@ -158,6 +158,9 @@ export const api = {
   cancelOrder: (id: ID, version: number, reason: string) => request<Order>(`/orders/${id}/cancel`, 'POST', versionReason(version, reason)),
   send: (id: ID, version: number, nc?: { ncDepartmentId: ID; ncReason: string }) =>
     request<Order>(`/orders/${id}/send`, 'POST', { version, ...nc }),
+  openBillTaxes: (outletId: ID) => request<import("./types").MenuTax[]>(`/open-bills/taxes${query({ outletId })}`),
+  openBill: (body: object) => request<Bill>("/open-bills", "POST", body),
+  editOpenBill: (id: ID, version: number, reason: string, manualItems: object[]) => request<Bill>(`/bills/${id}/items`, "PUT", { version, reason, manualItems }),
   createBills: (id: ID, version: number, groups?: BillGroup[], ncBill = false, billing?: { discountType: 'AMOUNT' | 'PERCENT'; discountValue: number; extraChargeIds: ID[] }) => request<Order>(`/orders/${id}/bills`, 'POST', { version, groups, ncBill, ...(billing ? { discountType: billing.discountType, discountValue: billing.discountValue, extraCharges: billing.extraChargeIds.map(masterId => ({ masterId })) } : {}) }),
   kots: (outletId: ID) => request<Kot[]>(`/kots${query({ outletId })}`),
   kotStatus: (id: ID, status: string) => request<Kot>(`/kots/${id}/status`, 'POST', { status }),

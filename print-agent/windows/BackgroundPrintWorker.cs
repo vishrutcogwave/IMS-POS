@@ -347,11 +347,12 @@ internal sealed class BackgroundPrintWorker
         {
             Divider(); Center("TABLE  "+table.ToUpperInvariant(),true,true); Divider();
         }
-        GridRow((kot?"KOT #":"Bill #")+Text(payload,"reference"),kot ? Text(payload,"serviceMode").Replace('_',' ') : "Table "+table);
-        GridRow("Waiter "+Text(payload,"waiterName"),"Pax "+Text(payload,"covers"));
+        bool manualBill=!kot && Text(payload,"serviceMode")=="OPEN_BILL";
+        GridRow((kot?"KOT #":"Bill #")+Text(payload,"reference"),kot ? Text(payload,"serviceMode").Replace('_',' ') : manualBill ? "OPEN BILL" : "Table "+table);
+        if(!manualBill) GridRow("Waiter "+Text(payload,"waiterName"),"Pax "+Text(payload,"covers"));
         if(created.Length>0) Add(created);
         if(Text(payload,"order") is { Length: > 0 } order) Labeled("Order",order);
-        if(!kot && Text(payload,"serviceMode") is { Length: > 0 } mode) Labeled("Service",mode.Replace('_',' '));
+        if(!kot && !manualBill && Text(payload,"serviceMode") is { Length: > 0 } mode) Labeled("Service",mode.Replace('_',' '));
         if (!kot)
         {
             string customer=Text(payload,"customerName");

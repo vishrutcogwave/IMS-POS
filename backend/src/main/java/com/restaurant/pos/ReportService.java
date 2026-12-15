@@ -303,9 +303,9 @@ public class ReportService {
                 // order_count is intentionally omitted from grand totals because one order may contain several NC departments.
                 sums=List.of("nc_kot_count","quantity","subtotal_before_nc","tax_before_nc","total_value_before_nc"); order="department";
             }
-            case "bill-reprints" -> {
+            case "bill-reprints","open-bills" -> {
                 sql="""
-                    select b.id,b.number as bill_number,o.number as order_number,bill_outlet.name as outlet,
+                    select b.id,b.number as bill_number,o.number as order_number,bill_outlet.name as outlet,cashier.name as cashier,
                            t.section as table_section,t.name as table_name,b.status,b.created_at,
                            to_char(b.created_at at time zone bill_outlet.timezone,'DD Mon YYYY, HH12:MI AM') as bill_created,
                            b.subtotal,b.discount,b.extra_charges,b.tax,b.round_off_amount as round_off,b.total,
@@ -313,11 +313,13 @@ public class ReportService {
                              -coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) as balance_due
                     from bills b join orders o on (o.tenant_id,o.outlet_id,o.id)=(b.tenant_id,b.outlet_id,b.order_id)
                     left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id)
+                    left join users cashier on cashier.tenant_id=o.tenant_id and cashier.id=o.created_by
                     join outlets bill_outlet on (bill_outlet.tenant_id,bill_outlet.id)=(b.tenant_id,b.outlet_id)
                     join scope s on s.tenant_id=b.tenant_id and s.outlet_id=b.outlet_id
                     where b.created_at>=s.from_at and b.created_at<s.to_at
                     """;
-                columns=List.of("id","bill_number","order_number","outlet","table_section","table_name","status","created_at","bill_created","subtotal","discount","extra_charges","tax","round_off","total","balance_due");
+                if("open-bills".equals(type)) sql+=" and o.service_mode='OPEN_BILL'";
+                columns=List.of("id","bill_number","order_number","outlet","cashier","table_section","table_name","status","created_at","bill_created","subtotal","discount","extra_charges","tax","round_off","total","balance_due");
                 sums=List.of("subtotal","discount","tax","round_off","total"); order="created_at desc,bill_number desc,id";
             }
             case "kot-cancellations","bill-cancellations","bill-modifications","table-activity" -> {
@@ -509,9 +511,9 @@ public class ReportService {
     private Query filteredQuery(Query source,String type,String search,String department) {
         String term=search==null?"":search.trim();
         String dept=department==null?"":department.trim();
-        if ("bill-reprints".equals(type) && !term.isEmpty()) {
+        if (Set.of("bill-reprints","open-bills").contains(type) && !term.isEmpty()) {
             List<Object> args=new ArrayList<>(Arrays.asList(source.args())); args.add("%"+term.toLowerCase(Locale.ROOT)+"%");
-            return new Query("select * from ("+source.sql()+") report_filter where lower(bill_number) like ?",args.toArray(),source.columns(),source.sums(),source.order());
+            return new Query("select * from ("+source.sql()+") report_filter where lower(concat_ws(' ',bill_number,cashier)) like ?",args.toArray(),source.columns(),source.sums(),source.order());
         }
         if ("nc-department-totals".equals(type) && !dept.isEmpty()) {
             List<Object> args=new ArrayList<>(Arrays.asList(source.args())); args.add(dept);

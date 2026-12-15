@@ -66,6 +66,19 @@ public class OperationsController {
         Actor a=Actor.current(); a.require("ORDER");
         return keys.execute(a,key,"POST /orders/"+id+"/send",body,true,() -> scope.order(a,id,false),() -> orders.send(a,id,body));
     }
+    @GetMapping("/open-bills/taxes")
+    public Object openBillTaxes(@RequestParam UUID outletId) {
+        Actor a=Actor.current(); a.require("OPEN_BILL"); a.require("BILL");
+
+        return db.tx(a,() -> { db.outlet(a,outletId);
+            return db.list("select id,name,rate from menu_taxes where tenant_id=? and outlet_id=? order by name",a.tenantId(),outletId);
+        });
+    }
+    @PostMapping("/open-bills")
+    public Object openBill(@Valid @RequestBody OpenBill body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
+        Actor a=Actor.current(); a.require("OPEN_BILL"); a.require("BILL");
+        return keys.execute(a,key,"POST /open-bills",body,true,() -> db.outlet(a,body.outletId()),() -> bills.openBill(a,body));
+    }
     @PostMapping("/orders/{id}/bills")
     public Object createBills(@PathVariable UUID id,@Valid @RequestBody CreateBills body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
         Actor a=Actor.current(); a.require("BILL");

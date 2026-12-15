@@ -1502,6 +1502,38 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       await ok(a, `/settings/categories/${categoryA.id}`, { ...categoryInput, groupIds: [categoryA.group_id] }, 'PUT');
     }
   });
+  await t.test('Open Bill bypasses KOT, respects permissions, edits, settles, reports and cancels', async () => {
+    const endpoint = '/open-bills';
+    const body = { outletId: outlet.id, customerName: 'Manual sale', customerPhone: '9999999999',
+      items: [{ name: 'Event package', quantity: 2, rate: 125 }, { name: 'Extras', quantity: 1, rate: 50 }] };
+    denied(await request(cashier, endpoint, body), [403]);
+    await ok(a, endpoint + '/taxes?outletId=' + outlet.id);
+    denied(await request(a, endpoint, { ...body, items: [{ ...body.items[0], taxId: crypto.randomUUID() }] }), [422]);
+    const headers = { 'Idempotency-Key': crypto.randomUUID() };
+    const bill = await ok(a, endpoint, body, 'POST', headers);
+    assert.equal((await ok(a, endpoint, body, 'POST', headers)).id, bill.id);
+    assert.equal(bill.order.service_mode, 'OPEN_BILL');
+    assert.equal(Number(bill.total), 300);
+    assert.equal(bill.items[0].name, 'Event package');
+    const orderDetail = await ok(a, '/orders/' + bill.order_id);
+    assert.equal(orderDetail.items.length, 0);
+    assert.equal(orderDetail.kots?.length || 0, 0);
+    const edited = await ok(a, '/bills/' + bill.id + '/items', { version: bill.version, reason: 'Remove extras', manualItems: body.items.slice(0,1) }, 'PUT');
+    assert.equal(Number(edited.total), 250);
+    await ok(a, '/bills/' + bill.id + '/settle', { version: edited.version, cashTendered: 250, payments: [{method:'CASH', amount:250}] });
+    const date = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+    const report = await ok(a, '/reports/open-bills?outletId=' + outlet.id + '&from=' + date + '&to=' + date + '&search=' + encodeURIComponent(bill.bill_number));
+    assert.ok(report.rows.some(r => r.id === bill.id && r.cashier && r.status === 'PAID'));
+    const tax = await ok(a, '/settings/menu-masters/taxes', {outletId: outlet.id, name:'Open sale tax',rate:5});
+    const charge = await ok(a, '/settings/bill-charges', {outletId: outlet.id,name:'Open sale service', rate:10,active:true});
+    const other = await ok(a, endpoint, {...body, items:[{name:'Venue',quantity:1,rate:200,taxId:tax.id}],
+      discountType:'PERCENT',discountValue:10,extraCharges:[{masterId:charge.id}]});
+    assert.equal(Number(other.tax),9);
+    assert.equal(Number(other.extra_charges[0].amount),18);
+    assert.equal(Number(other.total),207);
+    await ok(a, '/bills/' + other.id + '/cancel', {version:other.version, reason:'Duplicate'});
+    assert.equal((await ok(a, '/orders/' + other.order_id)).status, 'CANCELLED');
+  });
   await t.test('logout revokes server session', async () => {
     await ok(cashier, '/auth/logout', {});
     assert.equal((await request(cashier, '/auth/me')).status, 401);

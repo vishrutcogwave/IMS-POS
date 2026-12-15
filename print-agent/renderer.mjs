@@ -121,11 +121,12 @@ function renderBill(job, width) {
   if (p.taxNumber) pushCenter('GSTIN: ' + p.taxNumber);
   rows.push({ rule: true }); pushCenter(canceled ? 'CANCELLED BILL' : preview ? (isNc ? 'NC BILL - PAYMENT DUE' : 'UNPAID BILL') : isNc ? 'NC BILL' : 'RECEIPT'); rows.push({ rule: true });
   if (p.createdAt) pushWrap('Date: ' + indiaDate(p.createdAt, p.timezone));
-  if (p.table || p.serviceMode) pushWrap(`${clean(p.serviceMode || 'Table')}: ${clean([p.tableSection, p.table].filter(Boolean).join(' ')) || '-'}`);
+  if (p.serviceMode === 'OPEN_BILL') pushWrap('OPEN BILL');
+  else if (p.table || p.serviceMode) pushWrap(`${clean(p.serviceMode || 'Table')}: ${clean([p.tableSection, p.table].filter(Boolean).join(' ')) || '-'}`);
   if (p.order) pushWrap('Order: ' + p.order);
   if (p.reference) pushWrap('Bill No: ' + p.reference);
   if (p.waiterName) pushWrap('Attended by: ' + p.waiterName);
-  if (p.covers) pushWrap('Pax: ' + p.covers);
+  if (p.covers && p.serviceMode !== 'OPEN_BILL') pushWrap('Pax: ' + p.covers);
   if (p.customerName) pushWrap('Customer: ' + p.customerName);
   if (p.customerPhone) pushWrap('Mobile: ' + p.customerPhone);
   if (p.originalReference) pushWrap('Original: ' + p.originalReference);

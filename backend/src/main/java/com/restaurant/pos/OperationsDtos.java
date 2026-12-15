@@ -35,6 +35,15 @@ public final class OperationsDtos {
     public record BillPart(@NotNull UUID itemId, @NotNull @Min(1) @Max(999) Integer quantity) {}
     public record BillGroup(@NotEmpty @Size(max=500) List<@NotNull @Valid BillPart> items) {}
     public record ExtraCharge(@NotNull UUID masterId) {}
+    public record ManualLine(@NotBlank @Size(max=160) @Pattern(regexp="[^\\p{Cc}]+") String name,
+            @NotNull @Min(1) @Max(999) Integer quantity,
+            @NotNull @DecimalMin("0.01") @Digits(integer=7,fraction=2) BigDecimal rate, UUID taxId) {}
+    public record OpenBill(@NotNull UUID outletId, @Size(max=120) String customerName,
+            @Pattern(regexp="[0-9 +()-]{0,40}") String customerPhone,
+            @NotEmpty @Size(max=100) List<@NotNull @Valid ManualLine> items,
+            @Pattern(regexp="AMOUNT|PERCENT") String discountType,
+            @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
+            @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges) {}
     public record CreateBills(@NotNull @Min(0) Integer version, @Size(min=1,max=100) List<@NotNull @Valid BillGroup> groups, boolean ncBill,
             @Pattern(regexp="AMOUNT|PERCENT") String discountType,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
@@ -61,7 +70,8 @@ public final class OperationsDtos {
         public BillLineEdit(UUID billItemId,UUID menuItemId,Integer quantity,String variant,List<String> modifiers,UUID categoryId) { this(billItemId,menuItemId,quantity,variant,modifiers,categoryId,null); }
     }
     public record ModifyBillItems(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason,
-            @NotEmpty @Size(max=500) List<@NotNull @Valid BillLineEdit> items) {}
+            @Size(min=1,max=500) List<@NotNull @Valid BillLineEdit> items,
+            @Size(min=1,max=100) List<@NotNull @Valid ManualLine> manualItems) {}
     public record BillAdjustment(@NotNull @Min(0) Integer version, @NotBlank @Size(max=500) String reason,
             @NotBlank @Size(max=30) String method, @Size(max=160) String reference, boolean confirmed) {}
     public record KotStatus(@NotBlank @Pattern(regexp="PREPARING|READY|SERVED") String status) {}

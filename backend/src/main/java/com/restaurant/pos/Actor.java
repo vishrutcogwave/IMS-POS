@@ -21,7 +21,7 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
             "KITCHEN", "BILL", "CANCEL", "REPORT", "SETTINGS", "USERS", "PRINT",
             "INVENTORY", "INVENTORY_MANAGE", "PURCHASE_VIEW", "PURCHASE_CREATE", "PURCHASE_EDIT", "PURCHASE_APPROVE", "PURCHASE_RECEIVE", "PURCHASE_RETURN", "SUPPLIER_MANAGE", "QR_REQUESTS");
     private static final Map<String, List<String>> PERMISSIONS = Map.of(
-            "OWNER", withPrint(ADMIN), "MANAGER", withPrint(ADMIN),
+            "OWNER", java.util.stream.Stream.concat(withPrint(ADMIN).stream(), java.util.stream.Stream.of("OPEN_BILL")).toList(), "MANAGER", withPrint(ADMIN),
             "CASHIER", List.of("DASHBOARD", "ORDER", "BILL", "PRINT", "PRINT_JOBS", "PRINT_BILL", "REPRINT_BILL"),
             "WAITER", List.of("ORDER", "TRANSFER", "PRINT", "PRINT_JOBS", "REPRINT_KOT", "REPRINT_NC_KOT", "QR_REQUESTS"),
             "KITCHEN", List.of("KITCHEN", "PRINT", "PRINT_JOBS", "REPRINT_KOT", "REPRINT_NC_KOT"),
@@ -29,7 +29,7 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
 
     /** Actions an owner may grant to a branch login, independent of its display role. */
     private static final List<String> ASSIGNABLE_PERMISSIONS = java.util.stream.Stream.concat(
-            ADMIN.stream(), PRINT_ADMIN.stream()).filter(permission -> !"PRINT".equals(permission)).distinct().toList();
+            PERMISSIONS.get("OWNER").stream(), PRINT_ADMIN.stream()).filter(permission -> !"PRINT".equals(permission)).distinct().toList();
 
     private static List<String> withPrint(List<String> base) {
         var result = new java.util.ArrayList<>(base);

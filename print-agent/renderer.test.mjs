@@ -120,3 +120,15 @@ test('kitchen instructions never appear on bill previews or receipts', () => {
   const text = render({ ...job, document_type: 'BILL_PREVIEW', payload: { ...job.payload, subtotal: 280, discount: 0, tax: 14, total: 294, payments: [] } }).toString('ascii');
   assert.doesNotMatch(text, /Less spicy|NOTE: Less spicy/);
 });
+
+test('Open Bill prints a manual sale without table or covers', () => {
+  for (const paper_width of [58,80]) {
+    const text = render({document_type:'BILL',paper_width,template:'STANDARD',payload:{
+      title:'RECEIPT', serviceMode:'OPEN_BILL', covers:1, reference:'BILL-42',
+      lines:[{name:'Event',quantity:1,unitPrice:125,total:125}],subtotal:125,total:125
+    }}).toString('ascii');
+    assert.match(text,/OPEN BILL/);
+    assert.match(text,/Event/);
+    assert.doesNotMatch(text,/Pax:|Table:/);
+  }
+});
