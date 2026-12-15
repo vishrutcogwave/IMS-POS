@@ -433,8 +433,10 @@ public class BillingService {
         for(OperationsDtos.BillLineEdit edit:request.items()) {
             Map<String,Object> prior=edit.billItemId()==null?null:existing.get(edit.billItemId());
             if(edit.billItemId()!=null && (prior==null || !used.add(edit.billItemId()))) throw new ApiException(422,"A selected bill line is invalid or repeated.");
-            Map<String,Object> menu=support.menu(a,outlet,edit.menuItemId());
-            if(prior==null && !Boolean.TRUE.equals(menu.get("available"))) throw new ApiException(422,"Unavailable menu items cannot be added to a bill.");
+            Map<String,Object> old=prior==null?Map.of():object(prior.get("snapshot"));
+            boolean sameItem=prior!=null && Objects.equals(old.get("menu_item_id")==null?null:id(old.get("menu_item_id")),edit.menuItemId());
+            Map<String,Object> menu=support.menu(a,outlet,edit.menuItemId(),sameItem?null:edit.categoryId());
+            if(!sameItem && (!Boolean.TRUE.equals(menu.get("available")) || !Boolean.TRUE.equals(menu.get("category_available")))) throw new ApiException(422,"Unavailable menu items or categories cannot be added to a bill.");
             Map<String,Object> snapshot=new LinkedHashMap<>();
             BigDecimal unit=OperationsMoney.amount(menu.get("price"));
             List<Map<String,Object>> variants=options(menu.get("variants"));
@@ -455,7 +457,6 @@ public class BillingService {
             UUID rowId=edit.billItemId()==null?UUID.randomUUID():edit.billItemId();
             UUID orderItem=null;
             if(prior!=null) {
-                Map<String,Object> old=object(prior.get("snapshot"));
                 if(Objects.equals(old.get("menu_item_id")==null?null:id(old.get("menu_item_id")),edit.menuItemId()) && Objects.equals(text(old.get("variant")),variant)
                         && Objects.equals(normalizedModifiers(old.get("modifiers")),normalizedModifiers(selectedModifiers))) {
                     unit=OperationsMoney.amount(old.get("unit_price"));
@@ -465,7 +466,13 @@ public class BillingService {
                 snapshot.put("notes",old.getOrDefault("notes",""));
             }
             snapshot.put("id",rowId); snapshot.put("menu_item_id",edit.menuItemId()); snapshot.put("name",menu.get("name"));
-            snapshot.put("category_id",menu.get("category_id")); snapshot.put("category_name",menu.get("category_name"));
+            snapshot.put("category_id",sameItem?old.get("category_id"):menu.get("category_id")); snapshot.put("category_name",sameItem?old.get("category_name"):menu.get("category_name"));
+            if(sameItem) {
+                snapshot.put("menu_group_id",old.get("menu_group_id")); snapshot.put("menu_group_name",old.get("menu_group_name"));
+            } else {
+                var group=support.menuGroup(a,outlet,id(menu.get("category_id")),edit.groupId());
+                snapshot.put("menu_group_id",group.get("id")); snapshot.put("menu_group_name",group.get("name"));
+            }
             snapshot.put("quantity",edit.quantity()); snapshot.put("unit_price",unit); snapshot.put("tax_rate",menu.get("tax_rate"));
             snapshot.put("variant",variant); snapshot.put("modifiers",selectedModifiers);
             snapshots.add(snapshot); rowIds.add(rowId); orderItemIds.add(orderItem);

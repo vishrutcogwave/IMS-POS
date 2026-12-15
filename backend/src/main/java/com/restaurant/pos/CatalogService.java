@@ -47,11 +47,13 @@ public class CatalogService {
         result.put("outlet", catalogOutlet);
         result.put("groups", db.list("select id,outlet_id,name from menu_groups where tenant_id=? and outlet_id=? order by name,id", actor.tenantId(), outletId));
         result.put("categories", db.list("""
-                select c.*,(select image.entity_id from menu_images image where image.tenant_id=c.tenant_id and image.outlet_id=c.outlet_id and image.entity_type='CATEGORY' and image.entity_id=c.id) as image_id
+                select c.*,(select image.entity_id from menu_images image where image.tenant_id=c.tenant_id and image.outlet_id=c.outlet_id and image.entity_type='CATEGORY' and image.entity_id=c.id) as image_id,
+                (select array_agg(cg.group_id order by (cg.group_id=c.group_id) desc,cg.group_id) from category_menu_groups cg where (cg.tenant_id,cg.outlet_id,cg.category_id)=(c.tenant_id,c.outlet_id,c.id)) as group_ids
                 from categories c where c.tenant_id=? and c.outlet_id=? order by c.sort_order,c.name
                 """, actor.tenantId(), outletId));
         result.put("items", db.list("""
-                select m.*,(select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id
+                select m.*,(select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id,
+                (select array_agg(mc.category_id order by (mc.category_id=m.category_id) desc,mc.category_id) from menu_item_categories mc where mc.tenant_id=m.tenant_id and mc.outlet_id=m.outlet_id and mc.menu_item_id=m.id) as category_ids
                 from menu_items m where m.tenant_id=? and m.outlet_id=? order by m.name
                 """, actor.tenantId(), outletId));
         result.put("units", db.list("select id,outlet_id,name from menu_units where tenant_id=? and outlet_id=? order by name", actor.tenantId(), outletId));
@@ -572,14 +574,27 @@ public class CatalogService {
                 groupId = id == null ? defaultGroup(actor, input.outletId()) : UUID.fromString(previous.get("group_id").toString());
             }
             db.one("select id from menu_groups where tenant_id=? and outlet_id=? and id=?", actor.tenantId(), input.outletId(), groupId);
-            if (id == null) db.update("insert into categories(id,tenant_id,outlet_id,name,department,sort_order,group_id) values (?,?,?,?,?,?,?)",
-                    saved, actor.tenantId(), input.outletId(), input.name().strip(), input.department().strip(), input.sortOrder(), groupId);
+            List<UUID> groupIds=input.groupIds();
+            if(groupIds==null) {
+                groupIds=new ArrayList<>();
+                if(id!=null) for(var row:db.list("select group_id from category_menu_groups where tenant_id=? and outlet_id=? and category_id=?",actor.tenantId(),input.outletId(),id))
+                    groupIds.add(UUID.fromString(row.get("group_id").toString()));
+                if(!groupIds.contains(groupId)) groupIds.add(groupId);
+            }
+            if(new HashSet<>(groupIds).size()!=groupIds.size() || !groupIds.contains(groupId))
+                throw new ApiException(422,"Select the primary group and each additional group once.");
+            for(UUID selected:groupIds) db.one("select id from menu_groups where tenant_id=? and outlet_id=? and id=?",actor.tenantId(),input.outletId(),selected);
+            boolean available = input.available() != null ? input.available() : id == null || Boolean.TRUE.equals(previous.get("available"));
+            if (id == null) db.update("insert into categories(id,tenant_id,outlet_id,name,department,sort_order,group_id,available) values (?,?,?,?,?,?,?,?)",
+                    saved, actor.tenantId(), input.outletId(), input.name().strip(), input.department().strip(), input.sortOrder(), groupId, available);
             else {
 
-                db.update("update categories set name=?,department=?,sort_order=?,group_id=? where tenant_id=? and outlet_id=? and id=?",
-                        input.name().strip(), input.department().strip(), input.sortOrder(), groupId, actor.tenantId(), input.outletId(), id);
+                db.update("update categories set name=?,department=?,sort_order=?,group_id=?,available=? where tenant_id=? and outlet_id=? and id=?",
+                        input.name().strip(), input.department().strip(), input.sortOrder(), groupId, available, actor.tenantId(), input.outletId(), id);
             }
-            db.audit(actor, input.outletId(), id == null ? "CATEGORY_CREATE" : "CATEGORY_UPDATE", "CATEGORY", saved, "", Map.of());
+            db.update("delete from category_menu_groups where tenant_id=? and outlet_id=? and category_id=?",actor.tenantId(),input.outletId(),saved);
+            for(UUID selected:groupIds) db.update("insert into category_menu_groups(tenant_id,outlet_id,category_id,group_id) values(?,?,?,?)",actor.tenantId(),input.outletId(),saved,selected);
+            db.audit(actor, input.outletId(), id == null ? "CATEGORY_CREATE" : "CATEGORY_UPDATE", "CATEGORY", saved, "", Map.of("available", available));
             return entity(actor, "categories", saved, input.outletId(), false);
         });
     }
@@ -593,7 +608,10 @@ public class CatalogService {
         if (maxUnit.compareTo(new BigDecimal("9999999999.99")) > 0) throw new ApiException(422, "Combined item and modifier price exceeds the supported amount.");
         return db.tx(actor, () -> {
             lockOutlet(actor, input.outletId());
-            entity(actor, "categories", input.categoryId(), input.outletId(), false);
+            List<UUID> categoryIds=input.categoryIds()==null?List.of(input.categoryId()):input.categoryIds();
+            if(new HashSet<>(categoryIds).size()!=categoryIds.size() || !categoryIds.contains(input.categoryId()))
+                throw new ApiException(422,"Choose unique categories and include the primary category.");
+            for(UUID categoryId:categoryIds) entity(actor,"categories",categoryId,input.outletId(),false);
             if (input.unitId() != null) {
                 db.one("select id from menu_units where tenant_id=? and outlet_id=? and id=?", actor.tenantId(), input.outletId(), input.unitId());
             }
@@ -608,7 +626,9 @@ public class CatalogService {
                 db.update("update menu_items set category_id=?,name=?,description=?,price=?,tax_rate=?,available=?,vegetarian=?,variants=?::jsonb,modifiers=?::jsonb,unit_id=?,tax_id=? where tenant_id=? and outlet_id=? and id=?",
                         input.categoryId(), input.name().strip(), input.description().strip(), input.price(), taxRate, input.available(), input.vegetarian(), db.json(variants), db.json(modifiers), input.unitId(), input.taxId(), actor.tenantId(), input.outletId(), id);
             }
-            db.audit(actor, input.outletId(), id == null ? "ITEM_CREATE" : "ITEM_UPDATE", "MENU_ITEM", saved, "", Map.of());
+            db.update("delete from menu_item_categories where tenant_id=? and outlet_id=? and menu_item_id=?",actor.tenantId(),input.outletId(),saved);
+            for(UUID categoryId:categoryIds) db.update("insert into menu_item_categories(tenant_id,outlet_id,menu_item_id,category_id) values(?,?,?,?)",actor.tenantId(),input.outletId(),saved,categoryId);
+            db.audit(actor, input.outletId(), id == null ? "ITEM_CREATE" : "ITEM_UPDATE", "MENU_ITEM", saved, "", Map.of("categoryIds",categoryIds));
             return entity(actor, "menu_items", saved, input.outletId(), false);
         });
     }

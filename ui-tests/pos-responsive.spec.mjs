@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { uiLogin } from '../playwright.config.mjs';
+import { createLocalFloorOrder, cleanLocalFloorOrder } from './local-order-fixture.mjs';
+
+test.afterEach(async ({ page }) => cleanLocalFloorOrder(page));
 
 const pages = [
   'Dashboard', 'Owner Dashboard', 'Tables', 'Bills', 'Kitchen & KOTs', 'Order Display', 'QR Orders',
@@ -58,7 +61,7 @@ for (const width of [320, 390, 768]) {
     await openPage(page, 'Inventory & Purchases');
     await page.getByRole('tab', { name: 'Purchases' }).click();
     await page.getByRole('tab', { name: 'Orders' }).click();
-    await expect(page.getByRole('heading', { name: 'Purchase orders' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Purchase orders', exact: true })).toBeVisible();
 
     const rows = page.locator('.purchase-orders-table tbody tr:not(.pagination-table-row)');
     if (await rows.count()) {
@@ -78,6 +81,7 @@ for (const width of [320, 390, 768]) {
 
 test('owner dashboard separates live floor from sales and stays responsive', async ({ page }) => {
   await signIn(page);
+  await createLocalFloorOrder(page);
   await openPage(page, 'Dashboard');
   await expect(page.locator('.owner-live-floor')).toHaveCount(0);
   await openPage(page, 'Owner Dashboard');

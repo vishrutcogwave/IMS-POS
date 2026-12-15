@@ -16,6 +16,7 @@ public sealed class BridgeConfig
     public int Port { get; set; } = DefaultPort;
     public string Key { get; set; } = string.Empty;
     public string PrintMode { get; set; } = "auto";
+    public string ReceiptDarkness { get; set; } = "NORMAL";
     public List<string> AllowedOrigins { get; set; } = new()
     {
         "http://localhost:5173",
@@ -58,6 +59,7 @@ public sealed class BridgeConfig
 
         if (config.Port is < 1024 or > 65535) config.Port = DefaultPort;
         config.PrintMode = NormalizeMode(config.PrintMode);
+        config.ReceiptDarkness = NormalizeReceiptDarkness(config.ReceiptDarkness);
         if (config.AllowedOrigins is null) config.AllowedOrigins = new List<string>();
 
         var productionOrigins = new[]
@@ -114,6 +116,12 @@ foreach (var origin in productionOrigins)
     {
         var value = (mode ?? "auto").Trim().ToLowerInvariant();
         return value is "raw" or "gdi" or "auto" ? value : "auto";
+    }
+
+    public static string NormalizeReceiptDarkness(string? darkness)
+    {
+        var value=(darkness??"NORMAL").Trim().ToUpperInvariant();
+        return value is "DARK" or "DARKER" ? value : "NORMAL";
     }
 
     private static string GenerateKey()

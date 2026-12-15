@@ -57,7 +57,7 @@ public sealed class PrintService
         return PrintLines(Array.Empty<ThermalLine>(), "MM80", config.PrintMode, printer, testPrint: true);
     }
 
-    public PrintResult PrintReceipt(IReadOnlyList<ThermalLine> lines, string paperWidth, string requestedMode, string? printerName = null)
+    public PrintResult PrintReceipt(IReadOnlyList<ThermalLine> lines,string paperWidth,string requestedMode,string? printerName=null,string receiptDarkness="NORMAL")
     {
         var printer = printerName ?? GetDefaultPrinter();
         if (string.IsNullOrWhiteSpace(printer))
@@ -68,7 +68,7 @@ public sealed class PrintService
         {
             return new PrintResult(false, $"The Windows printer '{printer}' is not available right now.", printer, null);
         }
-        return PrintLines(lines, paperWidth, requestedMode, printer, testPrint: false);
+        return PrintLines(lines,paperWidth,requestedMode,printer,testPrint:false,receiptDarkness);
     }
 
     public PrintResult PrintInvoice(InvoiceRaster raster)
@@ -165,7 +165,8 @@ public sealed class PrintService
         string paperWidth,
         string requestedMode,
         string printer,
-        bool testPrint)
+        bool testPrint,
+        string receiptDarkness="NORMAL")
     {
         lock (_gate)
         {
@@ -192,7 +193,7 @@ public sealed class PrintService
 
             try
             {
-                PrintGdi(printer, lines, paperWidth, testPrint);
+                PrintGdi(printer,lines,paperWidth,testPrint,receiptDarkness);
                 Log.Write($"Printed {(testPrint ? "test slip" : "receipt")} with GDI to '{printer}'.");
                 return new PrintResult(true, "Sent to the default printer.", printer, "gdi");
             }
@@ -262,7 +263,7 @@ public sealed class PrintService
         }
     }
 
-    private static void PrintGdi(string printerName, IReadOnlyList<ThermalLine> lines, string paperWidth, bool testPrint)
+    private static void PrintGdi(string printerName,IReadOnlyList<ThermalLine> lines,string paperWidth,bool testPrint,string receiptDarkness)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -281,7 +282,7 @@ public sealed class PrintService
                         new() { Text = string.Empty },
                     }
                     : lines.ToList();
-                DrawPages(printerName, docs, paperWidth);
+                DrawPages(printerName,docs,paperWidth,BridgeConfig.NormalizeReceiptDarkness(receiptDarkness));
             }
             catch (Exception ex)
             {
@@ -301,7 +302,7 @@ public sealed class PrintService
         if (failure is not null) throw failure;
     }
 
-    private static void DrawPages(string printerName, IReadOnlyList<ThermalLine> lines, string paperWidth)
+    private static void DrawPages(string printerName,IReadOnlyList<ThermalLine> lines,string paperWidth,string receiptDarkness)
     {
         var columns = EscPos.Columns(paperWidth);
         using var document = new PrintDocument();
@@ -322,7 +323,9 @@ public sealed class PrintService
         {
             // Some drivers only accept their own paper sizes; use the default.
         }
-        document.DefaultPageSettings.Margins = new Margins(8, 8, 8, 8);
+        // Leave a thermal-head safe area on both edges; many Windows printer
+        // queues report a nominal width wider than their actual printable head.
+        document.DefaultPageSettings.Margins = new Margins(12, 30, 8, 8);
         document.PrintController = new StandardPrintController();
         document.DocumentName = "Item Management Receipt";
 
@@ -338,6 +341,16 @@ public sealed class PrintService
             graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SingleBitPerPixelGridFit;
             var y = (float)args.MarginBounds.Top;
             var bottom = (float)args.MarginBounds.Bottom;
+            void DrawStyled(string value,Font drawFont,RectangleF bounds,StringFormat format,bool receipt)
+            {
+                graphics.DrawString(value,drawFont,Brushes.Black,bounds,format);
+                if(!receipt || receiptDarkness=="NORMAL") return;
+                (float X,float Y)[] offsets=receiptDarkness=="DARKER"
+                    ? [(0.5f,0f),(0f,0.5f),(0.5f,0.5f),(-0.5f,0.5f)]
+                    : [(0.5f,0f),(0f,0.5f)];
+                foreach(var offset in offsets)
+                    graphics.DrawString(value,drawFont,Brushes.Black,new RectangleF(bounds.X+offset.X,bounds.Y+offset.Y,bounds.Width,bounds.Height),format);
+            }
 
             while (index < lines.Count)
             {
@@ -376,11 +389,9 @@ public sealed class PrintService
                 }
                 var text = line.Text ?? string.Empty;
                 var doubleSize = line.DoubleSize && text.Length <= columns / 2;
-                using var font = new Font(
-                    "Consolas",
-                    doubleSize ? 12f : 8.5f,
-                    line.Bold ? FontStyle.Bold : FontStyle.Regular,
-                    GraphicsUnit.Point);
+                bool receiptFont=string.Equals(line.FontFamily,"Arial",StringComparison.OrdinalIgnoreCase);
+                var fontStyle=line.Bold || receiptFont?FontStyle.Bold:FontStyle.Regular;
+                using var font = new Font(line.FontFamily ?? "Consolas",line.FontSize ?? (doubleSize ? 12f : 8.5f),fontStyle,GraphicsUnit.Point);
                 var lineHeight = font.GetHeight(graphics) + 1;
                 if (y + lineHeight > bottom && index > 0)
                 {
@@ -388,18 +399,83 @@ public sealed class PrintService
                     return;
                 }
 
-                var measured = graphics.MeasureString(text, font);
-                var x = line.Align switch
+                if (line.Cells is { Count: > 0 } cells)
                 {
-                    "center" => args.MarginBounds.Left + (args.MarginBounds.Width - measured.Width) / 2,
-                    "right" => args.MarginBounds.Right - measured.Width,
-                    _ => (float)args.MarginBounds.Left,
-                };
+                    var cellRects = new List<(ThermalCell Cell,RectangleF Bounds)>();
+                    float x=args.MarginBounds.Left;
+                    foreach(var cell in cells)
+                    {
+                        float cellWidth=args.MarginBounds.Width*cell.WidthPercent/100f;
+                        cellRects.Add((cell,new RectangleF(x,y,cellWidth,bottom-y)));
+                        x+=cellWidth;
+                    }
+                    float rowHeight=lineHeight;
+                    foreach(var (cell,bounds) in cellRects)
+                    {
+                        if(cell.Text.Length==0) continue;
+                        using var format=new StringFormat { Alignment=cell.Align switch { "right"=>StringAlignment.Far,"center"=>StringAlignment.Center,_=>StringAlignment.Near },LineAlignment=StringAlignment.Near,Trimming=StringTrimming.Word };
+                        Font cellFont=font;
+                        Font? fittedFont=null;
+                        float cellFontSize=line.FontSize??8.5f;
+                        if(cell.Align!="left")
+                        {
+                            while(cellFontSize>7f && graphics.MeasureString(cell.Text,cellFont).Width>bounds.Width-3)
+                            { cellFontSize-=.25f; fittedFont?.Dispose(); fittedFont=new Font(line.FontFamily??"Arial",cellFontSize,fontStyle,GraphicsUnit.Point); cellFont=fittedFont; }
+                        }
+                        var cellSize=graphics.MeasureString(cell.Text,cellFont,new SizeF(Math.Max(1,bounds.Width-3),Math.Max(1,bounds.Height)),format);
+                        rowHeight=Math.Max(rowHeight,cellSize.Height);
+                        DrawStyled(cell.Text,cellFont,new RectangleF(bounds.X,bounds.Y,Math.Max(1,bounds.Width-3),Math.Max(1,bounds.Height)),format,receiptFont);
+                        fittedFont?.Dispose();
+                    }
+                    y+=rowHeight+1;
+                    index++;
+                    continue;
+                }
+                if(line.LeftText is not null || line.RightText is not null)
+                {
+                    float split=args.MarginBounds.Left+args.MarginBounds.Width*.56f;
+                    float leftWidth=split-args.MarginBounds.Left-4;
+                    var leftParts=string.IsNullOrEmpty(line.LeftText)?new List<string>():WrapMeasured(graphics,line.LeftText,font,leftWidth);
+                    if(y+Math.Max(lineHeight,leftParts.Count*lineHeight)>bottom && index>0)
+                    { args.HasMorePages=true; return; }
+                    for(int part=0;part<leftParts.Count;part++)
+                        DrawStyled(leftParts[part],font,new RectangleF(args.MarginBounds.Left,y+part*lineHeight,leftWidth,lineHeight),StringFormat.GenericDefault,receiptFont);
+                    if(!string.IsNullOrEmpty(line.RightText))
+                    {
+                        float rightWidth=args.MarginBounds.Right-split;
+                        float size=line.FontSize??8.5f;
+                        Font? fittedRight=null;
+                        while(size>7f && graphics.MeasureString(line.RightText,fittedRight??font).Width>rightWidth-3)
+                        { size-=.25f; fittedRight?.Dispose(); fittedRight=new Font(line.FontFamily??"Arial",size,fontStyle,GraphicsUnit.Point); }
+                        using var rightFormat=new StringFormat { Alignment=StringAlignment.Far,LineAlignment=StringAlignment.Near,Trimming=StringTrimming.EllipsisCharacter };
+                        DrawStyled(line.RightText,fittedRight??font,new RectangleF(split,y,rightWidth,lineHeight),rightFormat,receiptFont);
+                        fittedRight?.Dispose();
+                    }
+                    y+=Math.Max(lineHeight,leftParts.Count*lineHeight);
+                    index++;
+                    continue;
+                }
                 if (text.Length > 0)
                 {
-                    graphics.DrawString(text, font, Brushes.Black, Math.Max(args.MarginBounds.Left, x), y);
+                    var wrapped=WrapMeasured(graphics,text,font,args.MarginBounds.Width);
+                    float wrappedHeight=wrapped.Count*lineHeight;
+                    if(y+wrappedHeight>bottom && index>0) { args.HasMorePages=true; return; }
+                    foreach(var part in wrapped)
+                    {
+                        var measured=graphics.MeasureString(part,font);
+                        var textX=line.Align switch
+                        {
+                            "center"=>args.MarginBounds.Left+(args.MarginBounds.Width-measured.Width)/2,
+                            "right"=>args.MarginBounds.Right-measured.Width,
+                            _=>(float)args.MarginBounds.Left,
+                        };
+                        var alignment=line.Align switch { "center"=>StringAlignment.Center,"right"=>StringAlignment.Far,_=>StringAlignment.Near };
+                        using var format=new StringFormat { Alignment=alignment,LineAlignment=StringAlignment.Near,Trimming=StringTrimming.None };
+                        DrawStyled(part,font,new RectangleF(args.MarginBounds.Left,y,args.MarginBounds.Width,lineHeight),format,receiptFont);
+                        y+=lineHeight;
+                    }
                 }
-                y += lineHeight;
+                else y+=lineHeight;
                 index++;
             }
 
@@ -407,6 +483,29 @@ public sealed class PrintService
         };
 
         document.Print();
+    }
+
+    private static List<string> WrapMeasured(Graphics graphics,string text,Font font,float maxWidth)
+    {
+        var result=new List<string>();
+        string current=string.Empty;
+        foreach(string word in text.Split(' ',StringSplitOptions.RemoveEmptyEntries))
+        {
+            string candidate=current.Length==0?word:current+" "+word;
+            if(graphics.MeasureString(candidate,font).Width<=maxWidth) { current=candidate; continue; }
+            if(current.Length>0) { result.Add(current); current=string.Empty; }
+            string remaining=word;
+            while(remaining.Length>0 && graphics.MeasureString(remaining,font).Width>maxWidth)
+            {
+                int take=remaining.Length;
+                while(take>1 && graphics.MeasureString(remaining[..take],font).Width>maxWidth) take--;
+                result.Add(remaining[..take]); remaining=remaining[take..];
+            }
+            current=remaining;
+        }
+        if(current.Length>0) result.Add(current);
+        if(result.Count==0) result.Add(string.Empty);
+        return result;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

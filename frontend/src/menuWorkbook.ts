@@ -1,8 +1,9 @@
 import type { Category, MenuGroup, MenuImportRow, MenuItem, MenuTax, MenuUnit, PriceOption } from './types';
+import { categoryGroupIds } from './types';
 
 const columns = [
   'Item', 'Category', 'Department', 'Description', 'Price', 'Unit', 'Tax',
-  'Tax Rate', 'Available', 'Vegetarian', 'Variants JSON', 'Modifiers JSON', 'Group',
+  'Tax Rate', 'Available', 'Vegetarian', 'Variants JSON', 'Modifiers JSON', 'Group', 'Additional Categories', 'Additional Groups',
 ];
 
 export async function exportMenuWorkbook(
@@ -23,6 +24,8 @@ export async function exportMenuWorkbook(
       Number(item.tax_rate), item.available ? 'Yes' : 'No', item.vegetarian ? 'Yes' : 'No',
       JSON.stringify(item.variants ?? []), JSON.stringify(item.modifiers ?? []),
       groups.find(row => row.id === category?.group_id)?.name ?? '',
+      (item.category_ids || []).filter(id => id !== item.category_id).map(id => categories.find(row => row.id === id)?.name).filter(Boolean).join('; '),
+      category ? categoryGroupIds(category).filter(id => id !== category.group_id).map(id => groups.find(row => row.id === id)?.name).filter(Boolean).join('; ') : '',
     ]);
   }
   if (includeExample) {
@@ -36,7 +39,7 @@ export async function exportMenuWorkbook(
     header.font = { bold: true, color: { argb: 'FF493326' } };
     example.addRow([
       'Sample Masala Chai', 'Beverages', 'Kitchen', 'Example item — replace with your dish details.', 50,
-      'Each', 'GST 5%', 5, 'Yes', 'Yes', '', '', 'Beverages',
+      'Each', 'GST 5%', 5, 'Yes', 'Yes', '', '', 'Beverages', 'Cafe Specials; Evening Drinks', 'Breakfast',
     ]);
     example.views = [{ state: 'frozen', ySplit: 3 }];
     example.columns.forEach((column, index) => { column.width = index === 3 ? 48 : 22; });
@@ -70,7 +73,7 @@ export async function readMenuWorkbook(file: File): Promise<MenuImportRow[]> {
   try { await book.xlsx.load(await file.arrayBuffer()); }
   catch { throw new Error('This workbook could not be read. Save it as an .xlsx file and try again.'); }
   const sheet = book.getWorksheet('Items') ?? book.worksheets[0];
-  if (!sheet || sheet.columnCount > columns.length || columns.some((column, i) => i < columns.length - 1 ? sheet.getCell(1, i + 1).text.trim() !== column : !["", column].includes(sheet.getCell(1, i + 1).text.trim()))) {
+  if (!sheet || sheet.columnCount > columns.length || columns.some((column, i) => i < 12 ? sheet.getCell(1, i + 1).text.trim() !== column : !["", column].includes(sheet.getCell(1, i + 1).text.trim()))) {
     throw new Error('The item columns do not match the template. Download a fresh template and keep the headings in order.');
   }
   if (sheet.rowCount > 201) throw new Error('Use up to 200 item rows per workbook.');
@@ -83,11 +86,11 @@ export async function readMenuWorkbook(file: File): Promise<MenuImportRow[]> {
       throw new Error('Row ' + row + ', ' + column + ': enter a plain value instead of a formula, link or date.');
     });
     if (values.every(value => value === '')) continue;
-    const [name, category, department, description, price, unit, tax, rate, available, vegetarian, variants, modifiers, group] = values;
+    const [name, category, department, description, price, unit, tax, rate, available, vegetarian, variants, modifiers, group, additional, additionalGroups] = values;
     const amount = (value: string) => /^\d+(?:\.\d{1,2})?$/.test(value) ? Number(value) : null;
     const flag = (value: string, fallback: boolean) =>
       value === '' ? fallback : /^yes$|^true$/i.test(value) ? true : /^no$|^false$/i.test(value) ? false : null;
-    rows.push({ row, name, category, group, department: department || 'Kitchen', description, price: amount(price), unit, tax,
+    rows.push({ row, name, category, group, additionalGroups: additionalGroups.split(';').map(value => value.trim()).filter(Boolean), additionalCategories: additional.split(';').map(value => value.trim()).filter(Boolean), department: department || 'Kitchen', description, price: amount(price), unit, tax,
       taxRate: amount(rate || '0'), available: flag(available, true), vegetarian: flag(vegetarian, true),
       variants: priceOptions(variants, row, 'Variants JSON'), modifiers: priceOptions(modifiers, row, 'Modifiers JSON'),
     });

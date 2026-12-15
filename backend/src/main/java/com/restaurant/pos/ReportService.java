@@ -80,6 +80,12 @@ public class ReportService {
                     : "select i.snapshot->>'menu_item_id' as menu_item_id,i.snapshot->>'name' as name,coalesce(i.snapshot->>'variant','') as variant,coalesce(i.snapshot->'modifiers','[]'::jsonb) as modifiers,sum(i.quantity) as quantity,"+itemMoney+itemPaid+"group by i.snapshot->>'menu_item_id',i.snapshot->>'name',coalesce(i.snapshot->>'variant',''),coalesce(i.snapshot->'modifiers','[]'::jsonb)";
                 columns=List.of("menu_item_id","name","variant","modifiers","quantity","subtotal","discount","tax","total"); sums=List.of("quantity","subtotal","discount","tax","total"); order="total desc,name,menu_item_id,variant,modifiers::text";
             }
+            case "group-sales" -> {
+                sql="select i.snapshot->>'menu_group_id' as group_id,coalesce(i.snapshot->>'menu_group_name','Unassigned group') as name,sum(i.quantity) as quantity,"+itemMoney+itemPaid
+                    +"group by i.snapshot->>'menu_group_id',coalesce(i.snapshot->>'menu_group_name','Unassigned group')";
+                columns=List.of("group_id","name","quantity","subtotal","discount","tax","total");
+                sums=List.of("quantity","subtotal","discount","tax","total"); order="total desc,name,group_id";
+            }
             case "category-sales" -> {
                 sql=branchScoped
                     ? "select null::text as category_id,i.snapshot->>'category_name' as name,sum(i.quantity) as quantity,"+itemMoney+itemPaid+"group by i.snapshot->>'category_name'"

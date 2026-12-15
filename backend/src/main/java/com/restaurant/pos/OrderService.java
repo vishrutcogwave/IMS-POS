@@ -109,8 +109,10 @@ public class OrderService {
             availableTable(a,outlet,table,orderId);
         }
         if(support.lines(a,order,false).size()>=500) throw new ApiException(422,"An order can contain at most 500 distinct lines");
-        Map<String,Object> menu=support.menu(a,outlet,request.menuItemId());
+        Map<String,Object> menu=support.menu(a,outlet,request.menuItemId(),request.categoryId());
+        Map<String,Object> group=support.menuGroup(a,outlet,id(menu.get("category_id")),request.groupId());
         if(!Boolean.TRUE.equals(menu.get("available"))) throw new ApiException(422,"Menu item is unavailable");
+        if(!Boolean.TRUE.equals(menu.get("category_available"))) throw new ApiException(422,"This menu category is unavailable.");
         String variant=text(request.variant()); BigDecimal price=OperationsMoney.amount(menu.get("price"));
         if(!variant.isEmpty()) price=choice(objects(menu.get("variants")),variant,"variant");
         List<String> names=request.modifiers()==null?List.of():request.modifiers();
@@ -121,7 +123,7 @@ public class OrderService {
             modifiers.add(Map.of("name",name,"price",extra));
         }
         price=OperationsMoney.money(price);
-        db.update("insert into order_items(id,tenant_id,order_id,menu_item_id,category_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes,qr_request_line_id) values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?)",UUID.randomUUID(),a.tenantId(),orderId,request.menuItemId(),id(menu.get("category_id")),menu.get("name"),request.quantity(),price,menu.get("tax_rate"),variant,db.json(modifiers),text(request.notes()),qrRequestLineId);
+        db.update("insert into order_items(id,tenant_id,order_id,menu_item_id,category_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes,qr_request_line_id,menu_group_id,menu_group_name) values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?)",UUID.randomUUID(),a.tenantId(),orderId,request.menuItemId(),id(menu.get("category_id")),menu.get("name"),request.quantity(),price,menu.get("tax_rate"),variant,db.json(modifiers),text(request.notes()),qrRequestLineId,id(group),group.get("name"));
         if("DRAFT".equals(order.get("status"))) db.update("update orders set status='OPEN' where tenant_id=? and outlet_id=? and id=? and status='DRAFT'",a.tenantId(),outlet,orderId);
         support.assertDiscount(a,order); support.bump(a,order); return detail(a,orderId);
     }
@@ -232,6 +234,10 @@ public class OrderService {
         // Resolve every route and every snapshot before allocating document numbers or writing anything.
         for(Map<String,Object> line:unsent) {
             if(integer(line.get("sent_quantity"))!=0) throw new ApiException(409,"Partial previously sent lines require operator reconciliation");
+            Map<String,Object> menu=support.menu(a,outlet,id(line.get("menu_item_id")),id(line.get("category_id")));
+            support.menuGroup(a,outlet,id(line.get("category_id")),line.get("menu_group_id")==null?null:id(line.get("menu_group_id")));
+            if(!Boolean.TRUE.equals(menu.get("available")) || !Boolean.TRUE.equals(menu.get("category_available")))
+                throw new ApiException(409,"Item or category is no longer available: "+line.get("name")+". Remove it before sending the KOT.");
             Map<String,Object> printer=printing.route(a,outlet,id(line.get("category_id")));
             if(printer==null) throw new ApiException(422,"No enabled kitchen route or fallback for item: "+line.get("name"));
             groups.computeIfAbsent(id(printer),p -> new ArrayList<>()).add(support.snapshot(a,outlet,line));

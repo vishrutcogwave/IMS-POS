@@ -25,7 +25,7 @@ public sealed class BridgeHost
     public BridgeHost(BridgeConfig config, string? workerDataFolder = null)
     {
         _config = config;
-        _worker = new BackgroundPrintWorker(_printer,workerDataFolder);
+        _worker = new BackgroundPrintWorker(_printer,()=>Config.ReceiptDarkness,workerDataFolder);
     }
 
     public BridgeConfig Config => Volatile.Read(ref _config);

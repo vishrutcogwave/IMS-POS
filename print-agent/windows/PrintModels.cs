@@ -20,8 +20,35 @@ public sealed class ThermalLine
     [JsonPropertyName("rule")]
     public bool Rule { get; set; }
 
+    [JsonPropertyName("fontFamily")]
+    public string? FontFamily { get; set; }
+
+    [JsonPropertyName("fontSize")]
+    public float? FontSize { get; set; }
+
+    [JsonPropertyName("leftText")]
+    public string? LeftText { get; set; }
+
+    [JsonPropertyName("rightText")]
+    public string? RightText { get; set; }
+
+    [JsonPropertyName("cells")]
+    public List<ThermalCell>? Cells { get; set; }
+
     [JsonPropertyName("qrPayload")]
     public string? QrPayload { get; set; }
+}
+
+public sealed class ThermalCell
+{
+    [JsonPropertyName("text")]
+    public string Text { get; set; } = string.Empty;
+
+    [JsonPropertyName("widthPercent")]
+    public float WidthPercent { get; set; }
+
+    [JsonPropertyName("align")]
+    public string Align { get; set; } = "left";
 }
 
 public sealed record InvoiceRaster(int Width, int Height, byte[] Bits);

@@ -150,7 +150,9 @@ public class MenuMastersController {
                      @NotNull @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal taxRate,
                      @NotNull Boolean available, @NotNull Boolean vegetarian,
                      @NotNull @Size(max=30) List<@NotNull @Valid Option> variants,
-                     @NotNull @Size(max=30) List<@NotNull @Valid Option> modifiers) {}
+                     @NotNull @Size(max=30) List<@NotNull @Valid Option> modifiers,
+                     @Size(max=99) List<@NotBlank @Size(max=100) String> additionalCategories,
+                     @Size(max=99) List<@NotBlank @Size(max=100) String> additionalGroups) {}
     record Issue(int row, String field, String message) {}
     record Preview(int items, List<String> groups, List<String> categories, List<String> units, List<String> taxes, List<Issue> issues) {}
 
@@ -235,12 +237,34 @@ public class MenuMastersController {
                     return catalog.category(actor, null, new CatalogDtos.Category(outlet, row.category().strip(),
                             row.department().strip(), 0, groupId));
                 }));
+                if(row.additionalGroups()!=null && !row.additionalGroups().isEmpty()) {
+                    var current=db.one("select * from categories where tenant_id=? and outlet_id=? and id=?",actor.tenantId(),outlet,category);
+                    UUID primary=UUID.fromString(current.get("group_id").toString());
+                    Set<UUID> assigned=new LinkedHashSet<>();
+                    for(var entry:db.list("select group_id from category_menu_groups where tenant_id=? and outlet_id=? and category_id=?",actor.tenantId(),outlet,category))
+                        assigned.add(UUID.fromString(entry.get("group_id").toString()));
+                    assigned.add(primary);
+                    for(String name:row.additionalGroups()) assigned.add(id(groups.computeIfAbsent(key(name),unused ->
+                        catalog.group(actor,null,new CatalogDtos.Group(outlet,name.strip())))));
+                    catalog.category(actor,category,new CatalogDtos.Category(outlet,current.get("name").toString(),
+                        current.get("department").toString(),((Number)current.get("sort_order")).intValue(),primary,
+                        (Boolean)current.get("available"),new ArrayList<>(assigned)));
+                }
                 UUID unit = key(row.unit()).isEmpty() ? null : id(units.computeIfAbsent(key(row.unit()), unused ->
                         saveMaster(actor, outlet, "units", null, row.unit().strip(), null)));
                 UUID tax = key(row.tax()).isEmpty() ? null : id(taxes.computeIfAbsent(key(row.tax()), unused ->
                         saveMaster(actor, outlet, "taxes", null, row.tax().strip(), row.taxRate())));
+                List<UUID> categoryIds=new ArrayList<>(); categoryIds.add(category);
+                for(String name:row.additionalCategories()==null?List.<String>of():row.additionalCategories()) {
+                    UUID extra=id(categories.computeIfAbsent(key(name),unused -> {
+                        String groupName=importGroup(row);
+                        UUID groupId=id(groups.computeIfAbsent(key(groupName),ignored -> catalog.group(actor,null,new CatalogDtos.Group(outlet,groupName))));
+                        return catalog.category(actor,null,new CatalogDtos.Category(outlet,name.strip(),row.department().strip(),0,groupId));
+                    }));
+                    if(!categoryIds.contains(extra)) categoryIds.add(extra);
+                }
                 catalog.item(actor, null, new CatalogDtos.Item(outlet, category, row.name().strip(), row.description(),
-                        row.price(), row.taxRate(), row.available(), row.vegetarian(), row.variants(), row.modifiers(), unit, tax));
+                        row.price(), row.taxRate(), row.available(), row.vegetarian(), row.variants(), row.modifiers(), unit, tax,categoryIds));
             }
             return Map.of("imported", input.rows().size());
         });
@@ -268,6 +292,24 @@ public class MenuMastersController {
             if (!violations.isEmpty()) continue;
             if (!itemNames.add(key(row.name()))) issues.add(new Issue(row.row(), "name", "This item name already exists in the outlet or in the workbook."));
             String category = key(row.category());
+            Set<String> groupNames=new HashSet<>(); groupNames.add(key(importGroup(row)));
+            for(String name:row.additionalGroups()==null?List.<String>of():row.additionalGroups()) {
+                if(!groupNames.add(key(name))) issues.add(new Issue(row.row(),"additionalGroups","Group names must be unique."));
+                else if(!groups.containsKey(key(name))) newGroups.putIfAbsent(key(name),name.strip());
+            }
+            Set<String> assigned=new HashSet<>(); assigned.add(category);
+            for(String name:row.additionalCategories()==null?List.<String>of():row.additionalCategories()) {
+                String extra=key(name);
+                if(!assigned.add(extra)) { issues.add(new Issue(row.row(),"additionalCategories","Category names must be unique.")); continue; }
+                if(!categories.containsKey(extra)) {
+                    newCategories.putIfAbsent(extra,name.strip());
+                    String groupName=importGroup(row); if(!groups.containsKey(key(groupName))) newGroups.putIfAbsent(key(groupName),groupName);
+                    String previousGroup=plannedGroups.putIfAbsent(extra,key(groupName));
+                    if(previousGroup!=null && !previousGroup.equals(key(groupName))) issues.add(new Issue(row.row(),"additionalCategories","Use one group per new category."));
+                    String previousDepartment=plannedDepartments.putIfAbsent(extra,key(row.department()));
+                    if(previousDepartment!=null && !previousDepartment.equals(key(row.department()))) issues.add(new Issue(row.row(),"additionalCategories","Use one kitchen department per new category."));
+                }
+            }
             if (!categories.containsKey(category)) {
                 newCategories.putIfAbsent(category, row.category().strip());
                 String groupName = importGroup(row);

@@ -49,7 +49,14 @@ public final class CatalogDtos {
             @NotNull Boolean billBeforePayment, @NotNull Boolean receiptAfterSettlement) {}
     public record Group(@NotNull UUID outletId, @NotBlank @Size(max=100) String name) {}
     public record Category(@NotNull UUID outletId, @NotBlank @Size(max=100) String name,
-            @NotBlank @Size(max=100) String department, @NotNull @Min(-10000) @Max(10000) Integer sortOrder, UUID groupId) {
+            @NotBlank @Size(max=100) String department, @NotNull @Min(-10000) @Max(10000) Integer sortOrder, UUID groupId, Boolean available,
+            @Size(min=1,max=100) List<@NotNull UUID> groupIds) {
+        public Category(UUID outletId,String name,String department,Integer sortOrder,UUID groupId,Boolean available) {
+            this(outletId,name,department,sortOrder,groupId,available,null);
+        }
+        public Category(UUID outletId, String name, String department, Integer sortOrder, UUID groupId) {
+            this(outletId, name, department, sortOrder, groupId, null);
+        }
         public Category(UUID outletId, String name, String department, Integer sortOrder) {
             this(outletId, name, department, sortOrder, null);
         }
@@ -62,7 +69,13 @@ public final class CatalogDtos {
             @NotNull @DecimalMin("0.00") @DecimalMax("100.00") @Digits(integer=3,fraction=2) BigDecimal taxRate,
             @NotNull Boolean available, @NotNull Boolean vegetarian,
             @NotNull @Size(max=30) List<@NotNull @Valid Option> variants,
-            @NotNull @Size(max=30) List<@NotNull @Valid Option> modifiers, UUID unitId, UUID taxId) {}
+            @NotNull @Size(max=30) List<@NotNull @Valid Option> modifiers, UUID unitId, UUID taxId,
+            @Size(min=1,max=100) List<@NotNull UUID> categoryIds) {
+        public Item(UUID outletId,UUID categoryId,String name,String description,BigDecimal price,BigDecimal taxRate,
+                    Boolean available,Boolean vegetarian,List<Option> variants,List<Option> modifiers,UUID unitId,UUID taxId) {
+            this(outletId,categoryId,name,description,price,taxRate,available,vegetarian,variants,modifiers,unitId,taxId,null);
+        }
+    }
     public record PriceChange(@NotNull UUID itemId,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal expectedPrice,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal price,

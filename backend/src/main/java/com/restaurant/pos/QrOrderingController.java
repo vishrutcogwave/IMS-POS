@@ -34,7 +34,7 @@ public class QrOrderingController {
     record Guest(@NotBlank @Size(max=120) String name, @NotBlank @Pattern(regexp="[0-9+() .-]{7,40}") String mobile) {}
     record RequestLine(@NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity,
                        @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers,
-                       @Size(max=2000) String notes) {}
+                       @Size(max=2000) String notes, UUID categoryId, UUID groupId) {}
     record GuestRequest(@NotBlank @Pattern(regexp="ORDER|BILL") String type,
                         @Size(max=100) List<@NotNull @Valid RequestLine> items) {}
     record Handle(@NotBlank @Pattern(regexp="ACCEPT|REJECT|COMPLETE") String action,
@@ -100,13 +100,15 @@ public class QrOrderingController {
     Map<String,Object> publicMenu(@PathVariable String token) {
         Map<String,Object> table=resolve(token); UUID tenant=UUID.fromString(String.valueOf(table.get("tenant_id"))), outlet=UUID.fromString(String.valueOf(table.get("outlet_id")));
         return db.asTenant(tenant,()->{ table.put("items",db.list("""
-                select m.id,m.category_id,c.name as category_name,c.sort_order as category_sort_order,
+                select m.id,c.id as category_id,c.name as category_name,c.sort_order as category_sort_order,
                   (select image.entity_id from menu_images image where image.tenant_id=c.tenant_id and image.outlet_id=c.outlet_id and image.entity_type='CATEGORY' and image.entity_id=c.id) as category_image_id,
-                  c.group_id,g.name as group_name,m.name,m.description,m.price,m.tax_rate,m.available,m.vegetarian,m.variants,m.modifiers,
+                  g.id as group_id,g.name as group_name,m.name,m.description,m.price,m.tax_rate,m.available,m.vegetarian,m.variants,m.modifiers,
                   (select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id
-                from menu_items m join categories c on c.tenant_id=m.tenant_id and c.outlet_id=m.outlet_id and c.id=m.category_id
-                join menu_groups g on g.tenant_id=c.tenant_id and g.outlet_id=c.outlet_id and g.id=c.group_id
-                where m.tenant_id=? and m.outlet_id=? and m.available order by g.name,c.sort_order,c.name,m.name
+                from menu_items m join menu_item_categories mc on mc.tenant_id=m.tenant_id and mc.outlet_id=m.outlet_id and mc.menu_item_id=m.id
+                join categories c on c.tenant_id=mc.tenant_id and c.outlet_id=mc.outlet_id and c.id=mc.category_id
+                join category_menu_groups cg on (cg.tenant_id,cg.outlet_id,cg.category_id)=(c.tenant_id,c.outlet_id,c.id)
+                join menu_groups g on (g.tenant_id,g.outlet_id,g.id)=(cg.tenant_id,cg.outlet_id,cg.group_id)
+                where m.tenant_id=? and m.outlet_id=? and m.available and c.available order by g.name,c.sort_order,c.name,m.name
                 """,tenant,outlet));
             table.put("customer_page", customerPages.publicContent(tenant, outlet));
             return table; });
@@ -193,13 +195,29 @@ public class QrOrderingController {
             UUID guestSessionId=UUID.fromString(String.valueOf(g.get("id")));
             db.update("insert into qr_service_requests(id,tenant_id,outlet_id,table_id,guest_session_id,request_type) values(?,?,?,?,?,?)",id,tenant,outlet,table,guestSessionId,input.type());
             if(!bill) for(RequestLine line:input.items()) {
-                Map<String,Object> item=db.one("select m.id,m.name,m.category_id,m.price,m.tax_rate,m.available,m.variants,m.modifiers from menu_items m where m.tenant_id=? and m.outlet_id=? and m.id=?",tenant,outlet,line.menuItemId());
-                if(!Boolean.TRUE.equals(item.get("available"))) throw new ApiException(409,"A selected menu item is no longer available. Refresh the menu.");
+                var matches=db.list("""
+                    select m.id,m.name,c.id as category_id,m.price,m.tax_rate,m.available,c.available as category_available,m.variants,m.modifiers
+                    from menu_items m join menu_item_categories mc on mc.tenant_id=m.tenant_id and mc.outlet_id=m.outlet_id and mc.menu_item_id=m.id
+                    join categories c on c.tenant_id=mc.tenant_id and c.outlet_id=mc.outlet_id and c.id=mc.category_id
+                    where m.tenant_id=? and m.outlet_id=? and m.id=? and c.id=coalesce(?::uuid,m.category_id)
+                    """,tenant,outlet,line.menuItemId(),line.categoryId());
+                if(matches.isEmpty()) throw new ApiException(409,"This item is no longer in the selected category. Refresh the menu.");
+                Map<String,Object> item=matches.getFirst();
+                var group=db.list("""
+                    select g.id from category_menu_groups cg join menu_groups g
+                    on (g.tenant_id,g.outlet_id,g.id)=(cg.tenant_id,cg.outlet_id,cg.group_id)
+                    join categories c on (c.tenant_id,c.outlet_id,c.id)=(cg.tenant_id,cg.outlet_id,cg.category_id)
+                    where cg.tenant_id=? and cg.outlet_id=? and cg.category_id=? and g.id=coalesce(?::uuid,c.group_id)
+                    """,tenant,outlet,UUID.fromString(String.valueOf(item.get("category_id"))),line.groupId());
+                if(group.isEmpty()) throw new ApiException(409,"This category is no longer in the selected group. Refresh the menu.");
+                if(!Boolean.TRUE.equals(item.get("available")) || !Boolean.TRUE.equals(item.get("category_available"))) throw new ApiException(409,"A selected menu item or category is no longer available. Refresh the menu.");
                 BigDecimal price=new BigDecimal(String.valueOf(item.get("price"))); String variant=line.variant()==null?"":line.variant();
                 if(!variant.isBlank()) price=optionPrice(item.get("variants"),variant,"variant");
                 List<Map<String,Object>> selected=new ArrayList<>(); Set<String> unique=new HashSet<>();
                 if(line.modifiers()!=null) for(String modifier:line.modifiers()) { if(!unique.add(modifier)) throw new ApiException(422,"Duplicate extras are not allowed."); BigDecimal extra=optionPrice(item.get("modifiers"),modifier,"extra"); price=price.add(extra); selected.add(Map.of("name",modifier,"price",extra)); }
-                db.update("insert into qr_request_lines(id,tenant_id,request_id,menu_item_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes) values(?,?,?,?,?,?,?,?,?,?::jsonb,?)",UUID.randomUUID(),tenant,id,line.menuItemId(),item.get("name"),line.quantity(),price,item.get("tax_rate"),variant,db.json(selected),line.notes()==null?"":line.notes());
+                db.update("insert into qr_request_lines(id,tenant_id,request_id,menu_item_id,category_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes) values(?,?,?,?,?,?,?,?,?,?,?::jsonb,?)",UUID.randomUUID(),tenant,id,line.menuItemId(),UUID.fromString(String.valueOf(item.get("category_id"))),item.get("name"),line.quantity(),price,item.get("tax_rate"),variant,db.json(selected),line.notes()==null?"":line.notes());
+                db.update("update qr_request_lines set menu_group_id=? where tenant_id=? and request_id=? and menu_item_id=? and category_id=? and menu_group_id is null",
+                    UUID.fromString(String.valueOf(group.getFirst().get("id"))),tenant,id,line.menuItemId(),UUID.fromString(String.valueOf(item.get("category_id"))));
             }
             return Map.of("id",id,"status","PENDING","type",input.type());
         });
@@ -361,7 +379,7 @@ public class QrOrderingController {
             else order=orders.createQrOrder(a,new OperationsDtos.CreateOrder(outlet,"DINE_IN",table,1,"",String.valueOf(guest.get("name")),null,input.stewardId(),null));
             for(Map<String,Object> line:lines) {
                 if(!"OPEN".equals(order.get("status")) && !"DRAFT".equals(order.get("status"))) throw new ApiException(409,"The table is already being billed. Finish that bill before accepting this request.");
-                var addRequest=new OperationsDtos.AddItem(((Number)order.get("version")).intValue(),UUID.fromString(String.valueOf(line.get("menu_item_id"))),((Number)line.get("quantity")).intValue(),String.valueOf(line.get("variant")),modifierNames(line.get("modifiers")),String.valueOf(line.get("notes")));
+                var addRequest=new OperationsDtos.AddItem(((Number)order.get("version")).intValue(),UUID.fromString(String.valueOf(line.get("menu_item_id"))),((Number)line.get("quantity")).intValue(),String.valueOf(line.get("variant")),modifierNames(line.get("modifiers")),String.valueOf(line.get("notes")),line.get("category_id")==null?null:UUID.fromString(String.valueOf(line.get("category_id"))),line.get("menu_group_id")==null?null:UUID.fromString(String.valueOf(line.get("menu_group_id"))));
                 order=orders.addQrItem(a,UUID.fromString(String.valueOf(order.get("id"))),addRequest,UUID.fromString(String.valueOf(line.get("id"))));
             }
             UUID orderId=UUID.fromString(String.valueOf(order.get("id")));

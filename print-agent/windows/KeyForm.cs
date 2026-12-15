@@ -11,6 +11,7 @@ public sealed class KeyForm : Form
     private readonly Label _originsLabel;
     private readonly Label _copyLabel;
     private readonly Button _testButton;
+    private readonly ComboBox _darknessBox;
     private readonly System.Windows.Forms.Timer _refreshTimer;
 
     public KeyForm(BridgeHost host)
@@ -21,7 +22,7 @@ public sealed class KeyForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
-        ClientSize = new Size(580, 400);
+        ClientSize = new Size(580, 450);
         Font = new Font("Segoe UI", 9f);
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScroll = true;
@@ -31,11 +32,11 @@ public sealed class KeyForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             Padding = new Padding(18),
-            RowCount = 8,
+            RowCount = 9,
             AutoSize = true,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (var row = 0; row < 8; row++)
+        for (var row = 0; row < 9; row++)
         {
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         }
@@ -133,6 +134,48 @@ public sealed class KeyForm : Form
         buttons.Controls.Add(_testButton);
         buttons.Controls.Add(logButton);
 
+        var qualityPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            Margin = new Padding(0, 8, 0, 0),
+        };
+        qualityPanel.Controls.Add(new Label
+        {
+            Text = "POS bill darkness",
+            AutoSize = true,
+            Padding = new Padding(0, 6, 8, 0),
+        });
+        _darknessBox = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 145,
+            Margin = new Padding(0, 0, 8, 0),
+        };
+        _darknessBox.Items.AddRange(["Normal", "Dark", "Darker"]);
+        _darknessBox.SelectedIndex = BridgeConfig.NormalizeReceiptDarkness(host.Config.ReceiptDarkness) switch
+        {
+            "DARK" => 1,
+            "DARKER" => 2,
+            _ => 0,
+        };
+        _darknessBox.SelectedIndexChanged += (_, _) =>
+        {
+            var config = _host.Config;
+            config.ReceiptDarkness = _darknessBox.SelectedIndex switch { 1 => "DARK", 2 => "DARKER", _ => "NORMAL" };
+            config.Save();
+            _copyLabel.Text = $"POS bill darkness saved: {_darknessBox.SelectedItem}. It applies to POS bills only.";
+        };
+        qualityPanel.Controls.Add(_darknessBox);
+        qualityPanel.Controls.Add(new Label
+        {
+            Text = "Darker settings thicken text; check for smudging on your paper.",
+            AutoSize = true,
+            Padding = new Padding(0, 6, 0, 0),
+        });
+
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(help, 0, 1);
         layout.Controls.Add(keyPanel, 0, 2);
@@ -140,7 +183,8 @@ public sealed class KeyForm : Form
         layout.Controls.Add(_printerLabel, 0, 4);
         layout.Controls.Add(_statusLabel, 0, 5);
         layout.Controls.Add(_originsLabel, 0, 6);
-        layout.Controls.Add(buttons, 0, 7);
+        layout.Controls.Add(qualityPanel, 0, 7);
+        layout.Controls.Add(buttons, 0, 8);
         Controls.Add(layout);
 
         _refreshTimer = new System.Windows.Forms.Timer { Interval = 3000 };
@@ -170,6 +214,8 @@ public sealed class KeyForm : Form
         _statusLabel.Text = $"Bridge: running on {_host.Url}  |  Last result: {_host.LastResult}";
         _originsLabel.Text = $"Websites allowed to use this bridge: {string.Join(", ", _host.Config.AllowedOrigins)}";
         _keyBox.Text = _host.Config.Key;
+        int darknessIndex=BridgeConfig.NormalizeReceiptDarkness(_host.Config.ReceiptDarkness) switch { "DARK"=>1,"DARKER"=>2,_=>0 };
+        if(_darknessBox.SelectedIndex!=darknessIndex) _darknessBox.SelectedIndex=darknessIndex;
     }
 
     private static void OpenLogFolder()

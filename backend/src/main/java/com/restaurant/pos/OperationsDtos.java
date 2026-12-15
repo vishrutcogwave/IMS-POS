@@ -12,7 +12,14 @@ public final class OperationsDtos {
     public record CreateOrder(@NotNull UUID outletId, @NotBlank @Pattern(regexp="DINE_IN|TAKEAWAY|DELIVERY|ROOM_SERVICE") String serviceMode,
             UUID tableId, @NotNull @Min(1) @Max(100) Integer covers, @Size(max=2000) String notes, @Size(max=120) String customerName, @Size(max=120) String waiterName, UUID stewardId, Boolean newTableOrder) {}
     public record AddItem(@NotNull @Min(0) Integer version, @NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity,
-            @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers, @Size(max=2000) String notes) {}
+            @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers, @Size(max=2000) String notes, UUID categoryId, UUID groupId) {
+        public AddItem(Integer version,UUID menuItemId,Integer quantity,String variant,List<String> modifiers,String notes,UUID categoryId) {
+            this(version,menuItemId,quantity,variant,modifiers,notes,categoryId,null);
+        }
+        public AddItem(Integer version,UUID menuItemId,Integer quantity,String variant,List<String> modifiers,String notes) {
+            this(version,menuItemId,quantity,variant,modifiers,notes,null);
+        }
+    }
     public record EditOrder(@NotNull @Min(0) Integer version, @Size(max=2000) String notes, @Size(max=120) String customerName,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discount) {}
     public record EditItem(@NotNull @Min(0) Integer version, @NotNull @Min(1) @Max(999) Integer quantity, @Size(max=2000) String notes) {}
@@ -49,13 +56,18 @@ public final class OperationsDtos {
     public record ModifyBill(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason,
             @NotNull @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discount) {}
     public record BillLineEdit(UUID billItemId, @NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity,
-            @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers) {}
+            @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers, UUID categoryId, UUID groupId) {
+        public BillLineEdit(UUID billItemId,UUID menuItemId,Integer quantity,String variant,List<String> modifiers) { this(billItemId,menuItemId,quantity,variant,modifiers,null,null); }
+        public BillLineEdit(UUID billItemId,UUID menuItemId,Integer quantity,String variant,List<String> modifiers,UUID categoryId) { this(billItemId,menuItemId,quantity,variant,modifiers,categoryId,null); }
+    }
     public record ModifyBillItems(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason,
             @NotEmpty @Size(max=500) List<@NotNull @Valid BillLineEdit> items) {}
     public record BillAdjustment(@NotNull @Min(0) Integer version, @NotBlank @Size(max=500) String reason,
             @NotBlank @Size(max=30) String method, @Size(max=160) String reference, boolean confirmed) {}
     public record KotStatus(@NotBlank @Pattern(regexp="PREPARING|READY|SERVED") String status) {}
-    public record PreviewItem(@NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity) {}
+    public record PreviewItem(@NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity, UUID categoryId) {
+        public PreviewItem(UUID menuItemId,Integer quantity) { this(menuItemId,quantity,null); }
+    }
     public record Preview(@NotNull UUID outletId, @NotEmpty @Size(max=500) List<@NotNull @Valid PreviewItem> items) {}
     public record Claim(@NotNull UUID outletId, @NotEmpty @Size(max=200) List<@NotBlank @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9_.-]{0,99}") String> deviceKeys) {}
     public record Ack(@NotNull UUID claimToken, @NotBlank @Pattern(regexp="PRINTED|FAILED|UNCERTAIN") String status, @Size(max=2000) String error) {}

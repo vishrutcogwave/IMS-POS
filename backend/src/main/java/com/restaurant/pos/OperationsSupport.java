@@ -107,8 +107,20 @@ public class OperationsSupport {
     }
 
     Map<String,Object> menu(Actor a,UUID outlet,UUID menuId) {
+        return menu(a,outlet,menuId,null);
+    }
+    Map<String,Object> menu(Actor a,UUID outlet,UUID menuId,UUID categoryId) {
         db.outlet(a,outlet);
-        return db.one("select m.*,c.name as category_name from menu_items m join categories c on c.tenant_id=m.tenant_id and c.outlet_id=m.outlet_id and c.id=m.category_id where m.tenant_id=? and c.tenant_id=? and m.outlet_id=? and m.id=?",a.tenantId(),a.tenantId(),outlet,menuId);
+        var rows=db.list("""
+            select m.*,c.id as selected_category_id,c.name as category_name,c.available as category_available
+            from menu_items m join menu_item_categories mc on mc.tenant_id=m.tenant_id and mc.outlet_id=m.outlet_id and mc.menu_item_id=m.id
+            join categories c on c.tenant_id=mc.tenant_id and c.outlet_id=mc.outlet_id and c.id=mc.category_id
+            where m.tenant_id=? and m.outlet_id=? and m.id=? and c.id=coalesce(?::uuid,m.category_id)
+            """,a.tenantId(),outlet,menuId,categoryId);
+        if(rows.isEmpty()) throw new ApiException(422,"This item is not assigned to the selected category.");
+        Map<String,Object> menu=new LinkedHashMap<>(rows.getFirst());
+        menu.put("category_id",menu.get("selected_category_id"));
+        return menu;
     }
     void assertDiscount(Actor a,Map<String,Object> order) {
         OperationsMoney.price(lines(a,order,true),OperationsMoney.amount(order.get("discount")));
@@ -125,6 +137,16 @@ public class OperationsSupport {
             String limitText=type.equals("AMOUNT")?"₹"+limit.stripTrailingZeros().toPlainString():limit.stripTrailingZeros().toPlainString()+"% of item subtotal (₹"+allowed.toPlainString()+" on this bill)";
             throw new ApiException(422,"This login can discount up to "+limitText+".",Map.of("discount","Reduce the discount to the limit allowed for this login."));
         }
+    }
+    Map<String,Object> menuGroup(Actor a,UUID outlet,UUID category,UUID requested) {
+        var rows=db.list("""
+            select g.id,g.name from categories c join category_menu_groups cg
+            on (cg.tenant_id,cg.outlet_id,cg.category_id)=(c.tenant_id,c.outlet_id,c.id)
+            join menu_groups g on (g.tenant_id,g.outlet_id,g.id)=(cg.tenant_id,cg.outlet_id,cg.group_id)
+            where c.tenant_id=? and c.outlet_id=? and c.id=? and g.id=coalesce(?::uuid,c.group_id)
+            """,a.tenantId(),outlet,category,requested);
+        if(rows.isEmpty()) throw new ApiException(422,"This category is not assigned to the selected group.");
+        return rows.getFirst();
     }
     Map<String,Object> snapshot(Actor a,UUID outlet,Map<String,Object> line) {
         Map<String,Object> copy=new LinkedHashMap<>(line);

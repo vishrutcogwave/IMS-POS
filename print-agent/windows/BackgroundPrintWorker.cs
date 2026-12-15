@@ -18,6 +18,7 @@ internal sealed class BackgroundPrintWorker
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly PrintService printer;
+    private readonly Func<string> receiptDarkness;
     private readonly HttpClient client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
     private readonly CancellationTokenSource stop = new();
     private readonly SemaphoreSlim settingsLock = new(1);
@@ -26,9 +27,10 @@ internal sealed class BackgroundPrintWorker
     private WorkerState? settings;
     private Task? work;
 
-    internal BackgroundPrintWorker(PrintService printer, string? dataFolder = null)
+    internal BackgroundPrintWorker(PrintService printer,Func<string> receiptDarkness,string? dataFolder = null)
     {
         this.printer = printer;
+        this.receiptDarkness=receiptDarkness;
         folder = dataFolder ?? BridgeConfig.DataFolder;
         stateFile = Path.Combine(folder,"background-print.json");
         if (!File.Exists(stateFile)) return;
@@ -163,7 +165,8 @@ internal sealed class BackgroundPrintWorker
             Save(journal,new JobJournal(results));
             try
             {
-                var printed=printer.PrintReceipt(receipt,paperWidth,"auto",delivery.Printer);
+                bool billReceipt=!Text(job,"document_type").StartsWith("KOT",StringComparison.OrdinalIgnoreCase);
+                var printed=printer.PrintReceipt(receipt,paperWidth,billReceipt?"gdi":"auto",delivery.Printer,billReceipt?receiptDarkness():"NORMAL");
                 if (printed.Success) results[delivery.Id]="PRINTED";
             }
             catch (Exception ex) { Log.Write("Print attempt could not be confirmed: "+ex.GetType().Name); }
@@ -229,8 +232,10 @@ internal sealed class BackgroundPrintWorker
         void Add(string? text,bool bold=false,string? align=null,bool doubleSize=false)
         {
             string clean=Safe(text ?? string.Empty);
-            foreach (string part in Wrap(clean,doubleSize ? Math.Max(1,width/2) : width))
-                result.Add(new ThermalLine { Text=part,Bold=bold,Align=align,DoubleSize=doubleSize });
+            int wrapWidth=doubleSize?(kot?Math.Max(1,width/2):Math.Max(1,(int)Math.Round(width*.6))):width;
+            foreach (string part in Wrap(clean,wrapWidth))
+                result.Add(new ThermalLine { Text=part,Bold=bold,Align=align,DoubleSize=doubleSize,
+                    FontFamily=kot?"Consolas":"Arial",FontSize=doubleSize?(kot?12f:15f):8.5f });
         }
         void AddRaw(string? text,bool bold=false)
         {
@@ -244,19 +249,19 @@ internal sealed class BackgroundPrintWorker
         void Pair(string label,string value,bool bold=false)
         {
             label=Safe(label); value=Safe(value);
+            if(!kot)
+            {
+                result.Add(new ThermalLine { LeftText=label,RightText=value,Bold=bold,FontFamily="Arial",FontSize=8.5f });
+                return;
+            }
             if (label.Length+value.Length+1>width)
             {
                 int labelWidth=Math.Max(1,width-value.Length-1);
                 var parts=Wrap(label,labelWidth);
                 foreach (string part in parts.Take(parts.Count-1)) Add(part,bold);
                 string last=parts[^1];
-                if (last.Length+value.Length+1<=width)
-                    AddRaw(last+new string(' ',Math.Max(1,width-last.Length-value.Length))+value,bold);
-                else
-                {
-                    Add(last,bold);
-                    Add(PadLeft(value,width),bold);
-                }
+                if (last.Length+value.Length+1<=width) AddRaw(last+new string(' ',Math.Max(1,width-last.Length-value.Length))+value,bold);
+                else { Add(last,bold); Add(PadLeft(value,width),bold); }
                 return;
             }
             int gap=Math.Max(1,width-label.Length-value.Length);
@@ -281,9 +286,7 @@ internal sealed class BackgroundPrintWorker
             var parts=(prefix.Length>0?Wrap(prefix,nameWidth):new List<string>()).Append(string.Join(" ",words.Skip(tailStart))).ToList();
             foreach(string part in parts.Take(parts.Count-1)) Add(part);
             string last=parts[^1]+suffix;
-            if(last.Length+amount.Length+1<=width)
-                AddRaw(last+new string(' ',Math.Max(1,width-last.Length-amount.Length))+amount);
-            else Pair(last,amount);
+            Pair(last,amount);
         }
         void TaxLines()
         {
@@ -329,7 +332,7 @@ internal sealed class BackgroundPrintWorker
             preview ? (nc ? "NC BILL - PAYMENT DUE" : "UNPAID BILL") :
             nc ? "NC BILL" : title.Contains("REPRINT",StringComparison.OrdinalIgnoreCase) ? "REPRINT BILL" : "RECEIPT";
         string documentHeading=kot ? (string.IsNullOrWhiteSpace(title) ? "KOT" : title) : invoiceTitle;
-        Center(documentHeading,true,Safe(documentHeading).Length<=width/2);
+        Center(documentHeading,true,kot && Safe(documentHeading).Length<=width/2);
         Divider(true);
         string created=FormatIndiaTime(Text(payload,"createdAt"));
         if (created.Length>0) Labeled("Date",created);
@@ -389,14 +392,24 @@ internal sealed class BackgroundPrintWorker
             int rateWidth=Math.Max(width>=48?10:7,rates.Select(value => value.Length).DefaultIfEmpty(0).Max());
             int amountWidth=Math.Max(width>=48?11:7,amounts.Select(value => value.Length).DefaultIfEmpty(0).Max());
             int itemWidth=Math.Max(1,width-qtyWidth-rateWidth-amountWidth-3);
-            AddRaw(BillColumns("Item",width>=48?"Qty.":"QTY","Price","Amount",itemWidth,qtyWidth,rateWidth,amountWidth),true);
+            void AddBillCells(string item,string quantity,string rate,string amount,bool bold=false) => result.Add(new ThermalLine
+            {
+                // Reserve more width for monetary values, especially on 58mm
+                // printers; item names wrap inside their narrower first column.
+                Cells=[new ThermalCell { Text=item,WidthPercent=38,Align="left" },
+                    new ThermalCell { Text=quantity,WidthPercent=12,Align="center" },
+                    new ThermalCell { Text=rate,WidthPercent=23,Align="right" },
+                    new ThermalCell { Text=amount,WidthPercent=27,Align="right" }],
+                Bold=bold,FontFamily="Arial",FontSize=8.5f
+            });
+            AddBillCells("Item",width>=48?"Qty.":"QTY","Price","Amount",true);
             Divider();
             for (int index=0;index<items.Length;index++)
             {
                 var item=items[index];
                 var parts=Wrap(Safe(Text(item,"name")),itemWidth);
-                AddRaw(BillColumns(parts[0],quantities[index],rates[index],amounts[index],itemWidth,qtyWidth,rateWidth,amountWidth));
-                foreach (string extra in parts.Skip(1)) AddRaw(BillColumns(extra,"","","",itemWidth,qtyWidth,rateWidth,amountWidth));
+                AddBillCells(parts[0],quantities[index],rates[index],amounts[index]);
+                foreach (string extra in parts.Skip(1)) AddBillCells(extra,"","","");
                 if (Text(item,"variant") is { Length: > 0 } variant) Add("   Variant: "+variant);
                 if (Get(item,"modifiers").ValueKind==JsonValueKind.Array)
                     foreach (var mod in Get(item,"modifiers").EnumerateArray()) Add("   + "+(mod.ValueKind==JsonValueKind.String ? mod.GetString() : Text(mod,"name")));
@@ -447,9 +460,6 @@ internal sealed class BackgroundPrintWorker
         Add(string.Empty);
         return result;
     }
-
-    private static string BillColumns(string item,string qty,string rate,string amount,int itemWidth,int qtyWidth,int rateWidth,int amountWidth) =>
-        PadColumnRight(item,itemWidth)+" "+PadColumnLeft(qty,qtyWidth)+" "+PadColumnLeft(rate,rateWidth)+" "+PadColumnLeft(amount,amountWidth);
 
     private static string AmountWords(decimal value)
     {

@@ -188,7 +188,7 @@ public class PrintingService {
         db.outlet(a,request.outletId());
         Map<UUID,Map<String,Object>> groups=new LinkedHashMap<>(); List<Map<String,Object>> unmapped=new ArrayList<>();
         for(OperationsDtos.PreviewItem input:request.items()) {
-            Map<String,Object> menu=support.menu(a,request.outletId(),input.menuItemId());
+            Map<String,Object> menu=support.menu(a,request.outletId(),input.menuItemId(),input.categoryId());
             Map<String,Object> item=new LinkedHashMap<>(); item.put("menu_item_id",menu.get("id")); item.put("name",menu.get("name")); item.put("quantity",input.quantity());
             Map<String,Object> printer=route(a,request.outletId(),id(menu.get("category_id")));
             if(printer==null) { unmapped.add(item); continue; }

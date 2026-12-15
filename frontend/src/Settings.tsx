@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText, CreditCard, Images } from 'lucide-react';
 import { api } from './api';
+import { categoryGroupIds, itemCategoryIds } from './types';
 import { MasterDelete } from './MasterDelete';
 import { StructureDelete } from './StructureDelete';
 import type { Branch, Category, MenuGroup, MenuItem, Outlet, OutletNamedMaster, PaymentMethodMaster, Permission, PriceOption, Printer as PrinterEntity, RestaurantTable, Role, Settings, SetupEntity, SetupKind, Steward, User } from './types';
@@ -72,7 +73,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
   const groups = scoped(data?.groups);
   const selectedGroup = groups.find(group => group.id === groupId) ?? groups[0];
   const categories = scoped(data?.categories);
-  const groupCategories = categories.filter(category => category.group_id === selectedGroup?.id);
+  const groupCategories = categories.filter(category => selectedGroup && categoryGroupIds(category).includes(selectedGroup.id));
   const items = scoped(data?.items);
   const selectedCategory = categories.find(category => category.id === itemCategory) ?? categories[0];
   const open = (kind: SetupKind, entity?: SetupEntity, categoryId?: string, groupId?: string) => setEdit({ kind, entity, categoryId, groupId });
@@ -106,7 +107,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
       {groups.length ? <div className="table-scroll"><table className="data-table">
         <thead><tr><th>Group</th><th>Categories</th><th>Actions</th></tr></thead>
         <tbody><PaginatedRows rows={groups} columns={3} renderRow={(group: MenuGroup) => <tr key={group.id}>
-          <td>{group.name}</td><td>{categories.filter(category => category.group_id === group.id).length}</td>
+          <td>{group.name}</td><td>{categories.filter(category => categoryGroupIds(category).includes(group.id)).length}</td>
           <td><div className="heading-actions">
             <Button className="secondary" onClick={() => { setGroupId(group.id); setTab('categories'); }}>View categories</Button>
             {editButton('groups', group)}<MasterDelete kind="groups" id={group.id} outletId={outletId} name={group.name} onDeleted={saved} />
@@ -122,10 +123,11 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
         {groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
       </select></Field>}
       {groupCategories.length ? <div className="table-scroll"><table className="data-table">
-        <thead><tr><th>Category</th><th>Image</th><th>Items</th><th>Actions</th></tr></thead>
-        <tbody><PaginatedRows rows={groupCategories} columns={4} renderRow={category => <tr key={category.id}>
+        <thead><tr><th>Category</th><th>Image</th><th>Items</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody><PaginatedRows rows={groupCategories} columns={5} renderRow={category => <tr key={category.id}>
           <td><strong>{category.name}</strong></td><td><MenuImageControl type="CATEGORY" id={category.id} outletId={outletId} imageId={category.image_id} name={category.name} onSaved={saved} /></td>
-          <td>{items.filter(item => item.category_id === category.id).length}</td>
+          <td>{items.filter(item => itemCategoryIds(item).includes(category.id)).length}</td>
+          <td><Badge status={category.available ? 'AVAILABLE' : 'DISABLED'}>{category.available ? 'Available' : 'Unavailable'}</Badge></td>
           <td><div className="heading-actions">
             <Button className="secondary" onClick={() => { setItemCategory(category.id); setTab('items'); }}>View items</Button>
             {editButton('categories', category)}<MasterDelete kind="categories" id={category.id} outletId={outletId} name={category.name} onDeleted={saved} />
@@ -147,13 +149,13 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
         <Field label="Item category"><select aria-label="Item category" value={selectedCategory.id}
           onChange={event => setItemCategory(event.target.value)}>
           {groups.map(group => <optgroup key={group.id} label={group.name}>
-            {categories.filter(category => category.group_id === group.id).map(category =>
+            {categories.filter(category => categoryGroupIds(category).includes(group.id)).map(category =>
               <option key={category.id} value={category.id}>{category.name}</option>)}
           </optgroup>)}
         </select></Field>
-        {items.some(item => item.category_id === selectedCategory.id) ? <div className="table-scroll"><table className="data-table">
+        {items.some(item => itemCategoryIds(item).includes(selectedCategory.id)) ? <div className="table-scroll"><table className="data-table">
           <thead><tr><th>Item</th><th>Image</th><th>Price / tax</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody><PaginatedRows rows={items.filter(item => item.category_id === selectedCategory.id)} columns={5} renderRow={item => <tr key={item.id}>
+          <tbody><PaginatedRows rows={items.filter(item => itemCategoryIds(item).includes(selectedCategory.id))} columns={5} renderRow={item => <tr key={item.id}>
             <td><strong><span className={item.vegetarian ? 'diet-mark' : 'diet-mark nonveg'}><i /></span> {item.name}</strong>
               <small>{item.variants?.length || 0} variants · {item.modifiers?.length || 0} extras</small></td>
             <td><MenuImageControl type="ITEM" id={item.id} outletId={outletId} imageId={item.image_id} name={item.name} onSaved={saved} /></td>
@@ -300,14 +302,15 @@ function initialValues(kind: SetupKind, entity?: SetupEntity): FormValues {
   const common: FormValues = { name: entity?.name || '' };
   if (kind === 'branches') return { ...common, address: (entity as Branch | undefined)?.address || '' };
   if (kind === 'outlets') { const e = entity as Outlet | undefined; return { ...common, branchId: e?.branch_id || '', serviceModes: e?.service_modes?.join(', ') || 'DINE_IN, TAKEAWAY, DELIVERY', currency: e?.currency || 'INR', timezone: e?.timezone || 'Asia/Kolkata' }; }
-  if (kind === 'categories') { const e = entity as Category | undefined; return { ...common, department: e?.department || 'Kitchen', groupId: e?.group_id || '', sortOrder: String(e?.sort_order ?? 0) }; }
+  if (kind === 'categories') { const e = entity as Category | undefined; return { ...common, department: e?.department || 'Kitchen', groupId: e?.group_id || '', sortOrder: String(e?.sort_order ?? 0), available: e?.available ?? true }; }
   if (kind === 'items') { const e = entity as MenuItem | undefined; return { ...common, categoryId: e?.category_id || '', unitId: e?.unit_id || '', taxId: e?.tax_id || '', description: e?.description || '', price: String(e?.price ?? ''), taxRate: String(e?.tax_rate ?? 0), available: e?.available ?? true, vegetarian: e?.vegetarian ?? true }; }
   if (kind === 'tables') { const e = entity as RestaurantTable | undefined; return { ...common, section: e?.section || 'Tables', seats: String(e?.seats ?? 2) }; }
   if (kind === 'users') { const e = entity as User | undefined; return { ...common, email: e?.email || '', password: '', role: e?.role || 'WAITER', active: e?.active ?? true, discountLimitType: e?.discount_limit_type || 'PERCENT', discountLimitValue: String(e?.discount_limit_value ?? e?.discount_limit_percent ?? 0) }; }
   const e = entity as PrinterEntity | undefined; return { ...common, deviceKey: e?.device_key || '', documentType: e?.document_type || 'KOT', paperWidth: String(e?.paper_width ?? 80), copies: String(e?.copies ?? 1), enabled: e?.enabled ?? true, isFallback: e?.is_fallback ?? false, isReceipt: e?.is_receipt ?? false, template: e?.template || 'STANDARD' };
 }
 function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved }: { kind: SetupKind; entity?: SetupEntity; categoryId?: string; groupId?: string; data: Settings; onClose: () => void; onSaved: (id?: string) => Promise<void> }) {
-  const { outletId } = useWorkspace(); const [form, setForm] = useState<FormValues>(() => ({ ...initialValues(kind, entity), ...(!entity ? { ...(categoryId ? { categoryId } : {}), ...(groupId ? { groupId } : {}) } : {}) })); const [access, setAccess] = useState<string[]>(kind === 'users' && entity ? (entity as User).outlet_ids || [] : outletId ? [outletId] : []); const [variants, setVariants] = useState<PriceOption[]>(kind === 'items' && entity ? (entity as MenuItem).variants || [] : []); const [modifiers, setModifiers] = useState<PriceOption[]>(kind === 'items' && entity ? (entity as MenuItem).modifiers || [] : []); const action = useAction(onClose);
+  const { outletId } = useWorkspace(); const [form, setForm] = useState<FormValues>(() => ({ ...initialValues(kind, entity), ...(!entity ? { ...(categoryId ? { categoryId } : {}), ...(groupId ? { groupId } : {}) } : {}) })); const [access, setAccess] = useState<string[]>(kind === 'users' && entity ? (entity as User).outlet_ids || [] : outletId ? [outletId] : []); const [variants, setVariants] = useState<PriceOption[]>(kind === 'items' && entity ? (entity as MenuItem).variants || [] : []); const [extraCategories, setExtraCategories] = useState<string[]>(kind === 'items' && entity ? itemCategoryIds(entity as MenuItem) : []); const [modifiers, setModifiers] = useState<PriceOption[]>(kind === 'items' && entity ? (entity as MenuItem).modifiers || [] : []); const action = useAction(onClose);
+  const [extraGroups, setExtraGroups] = useState<string[]>(kind === 'categories' && entity ? categoryGroupIds(entity as Category) : []);
   const str = (key: string) => String(form[key] ?? ''); const bool = (key: string) => form[key] === true; const set = (key: string, value: string | boolean) => setForm(f => ({ ...f, [key]: value }));
   const configuredUser = kind === 'users' ? entity as User | undefined : undefined;
   const [branchId, setBranchId] = useState(() => {
@@ -338,10 +341,10 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
       }
       case 'groups':
         savedId = (await api.saveSetup('groups', { name, outletId }, entity?.id)).id; break;
-      case 'categories': savedId = (await api.saveSetup('categories', { name, outletId, groupId: str('groupId'), department: str('department'), sortOrder: Number(str('sortOrder')) }, entity?.id)).id; break;
+      case 'categories': savedId = (await api.saveSetup('categories', { name, outletId, groupId: str('groupId'), groupIds: [...new Set([str('groupId'), ...extraGroups])], department: str('department'), sortOrder: Number(str('sortOrder')), available: bool('available') }, entity?.id)).id; break;
       case 'items': {
         for (const [title, options] of [['Variants', variants], ['Modifiers', modifiers]] as const) { if (options.some(o => !o.name.trim() || !Number.isFinite(number(o.price)) || number(o.price) < 0)) throw new Error(`${title} require a name and non-negative price.`); if (new Set(options.map(o => o.name.trim().toLowerCase())).size !== options.length) throw new Error(`${title} names must be unique.`); }
-        await api.saveSetup('items', { name, outletId, categoryId: str('categoryId'), description: str('description'), price: Number(str('price')), taxRate: str('taxId') ? 0 : Number(str('taxRate')), unitId: str('unitId') || null, taxId: str('taxId') || null, available: bool('available'), vegetarian: bool('vegetarian'), variants: variants.map(v => ({ name: v.name.trim(), price: number(v.price) })), modifiers: modifiers.map(v => ({ name: v.name.trim(), price: number(v.price) })) }, entity?.id); break;
+        await api.saveSetup('items', { name, outletId, categoryId: str('categoryId'), categoryIds: [...new Set([str('categoryId'), ...extraCategories])], description: str('description'), price: Number(str('price')), taxRate: str('taxId') ? 0 : Number(str('taxRate')), unitId: str('unitId') || null, taxId: str('taxId') || null, available: bool('available'), vegetarian: bool('vegetarian'), variants: variants.map(v => ({ name: v.name.trim(), price: number(v.price) })), modifiers: modifiers.map(v => ({ name: v.name.trim(), price: number(v.price) })) }, entity?.id); break;
       }
       case 'tables': await api.saveSetup('tables', { name, outletId, section: str('section'), seats: Number(str('seats')) }, entity?.id); break;
       case 'users':
@@ -363,8 +366,8 @@ function SetupDialog({ kind, entity, categoryId, groupId, data, onClose, onSaved
   return <Modal title={`${entity ? 'Edit' : 'Add'} ${singular[kind]}`} subtitle={['groups', 'categories', 'items', 'tables', 'printers'].includes(kind) ? 'Saved in the currently selected outlet. Relationships are verified by the server.' : 'Set up the details your restaurant runs on.'} onClose={onClose} wide={['items', 'users', 'printers', 'outlets'].includes(kind)} noClose={action.busy}><form onSubmit={e => { e.preventDefault(); void action.run(save); }}><fieldset disabled={action.blocked}>{text('name', kind === 'users' ? 'Full name' : 'Name')}
     {kind === 'branches' && <Field label="Address"><textarea value={str('address')} onChange={e => set('address', e.target.value)} /></Field>}
     {kind === 'outlets' && <>{select('branchId', 'Branch', data.branches)}<div className="form-grid">{text('serviceModes', 'Enabled service modes', { hint: 'Comma-separated: DINE_IN, TAKEAWAY, DELIVERY, ROOM_SERVICE' })}{text('currency', 'Currency code', { pattern: '[A-Za-z]{3}', hint: 'ISO currency code, for example INR' })}{text('timezone', 'Outlet timezone', { hint: 'IANA timezone, for example Asia/Kolkata' })}</div><p className="small-text muted">Payment methods are configured centrally for the selected branch in Masters → Payment methods.</p></>}
-    {kind === 'categories' && <div className="form-grid">{select('groupId', 'Group', data.groups.filter(group => group.outlet_id === outletId))}{text('sortOrder', 'Display position', { type: 'number', min: 0, step: '1' })}</div>}
-    {kind === 'items' && <>{select('categoryId', 'Category', data.categories.filter(c => c.outlet_id === outletId))}<Field label="Description"><textarea value={str('description')} onChange={e => set('description', e.target.value)} /></Field><div className="form-grid">{text('price', 'Base price', { type: 'number', min: 0, step: '0.01' })}<Field label="Unit"><select aria-label="Unit" value={str('unitId')} onChange={event => set('unitId', event.target.value)}>
+    {kind === 'categories' && <><div className="form-grid">{select('groupId', 'Primary group', data.groups.filter(group => group.outlet_id === outletId))}{text('sortOrder', 'Display position', { type: 'number', min: 0, step: '1' })}</div><div className="form-grid"><strong>Also show in groups</strong>{data.groups.filter(group => group.outlet_id === outletId && group.id !== str('groupId')).map(group => <CheckField key={group.id} label={group.name} checked={extraGroups.includes(group.id)} onChange={checked => setExtraGroups(previous => checked ? [...previous, group.id] : previous.filter(id => id !== group.id))} />)}</div>{toggle('available', 'Available for ordering')}<p className="small-text muted">Turning this off hides the category and its items from ordering for this outlet.</p></>}
+    {kind === 'items' && <>{select('categoryId', 'Primary category', data.categories.filter(c => c.outlet_id === outletId))}<div className="form-grid"><strong>Also show in categories</strong>{data.categories.filter(c => c.outlet_id === outletId && c.id !== str('categoryId')).map(c => <CheckField key={c.id} label={c.name} checked={extraCategories.includes(c.id)} onChange={checked => setExtraCategories(previous => checked ? [...previous, c.id] : previous.filter(id => id !== c.id))} />)}</div><Field label="Description"><textarea value={str('description')} onChange={e => set('description', e.target.value)} /></Field><div className="form-grid">{text('price', 'Base price', { type: 'number', min: 0, step: '0.01' })}<Field label="Unit"><select aria-label="Unit" value={str('unitId')} onChange={event => set('unitId', event.target.value)}>
       <option value="">No unit</option>{data.units.filter(unit => unit.outlet_id === outletId).map(unit => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
     </select></Field>
     <Field label="Tax master"><select aria-label="Tax master" value={str('taxId')} onChange={event => set('taxId', event.target.value)}>
@@ -413,7 +416,7 @@ function OutletItemMasterDialog({ outletId, categories, items, onClose, onSaved 
   const format = useMoney();
   const { outlet } = useWorkspace();
   const action = useAction(onClose);
-  const visible = items.filter(item => (category === 'all' || item.category_id === category) &&
+  const visible = items.filter(item => (category === 'all' || itemCategoryIds(item).includes(category)) &&
     `${item.name} ${categories.find(row => row.id === item.category_id)?.name || ''}`.toLowerCase().includes(search.toLowerCase()));
   const chosen = items.filter(item => selected.has(item.id));
   const changes = chosen.flatMap(item => {
@@ -532,7 +535,7 @@ function OutletPriceDialog({ outletId, categories, items, onClose, onSaved }: {
   const { outlet } = useWorkspace();
   const action = useAction(onClose);
   const adjustment = Number(value);
-  const selected = items.filter(item => item.category_id === category);
+  const selected = items.filter(item => itemCategoryIds(item).includes(category));
   const changes = selected.map(item => {
     const original = Math.round(number(item.price) * 100);
     const next = mode === 'amount' ? original + Math.round(adjustment * 100)

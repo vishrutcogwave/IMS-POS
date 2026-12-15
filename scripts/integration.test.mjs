@@ -427,6 +427,15 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(Number(afterRate.items[0].tax_rate), 12);
     const otherCatalog = await ok(a, '/catalog?outletId=' + outlet.id);
     assert.ok(!otherCatalog.items.some(item => item.name === row.name));
+    const sharedImport = { outletId: secondOutlet.id, rows: [{ ...row, name: 'Z shared import ' + suffix,
+      taxRate: 12, additionalGroups: ['Second import group'] }] };
+    const sharedPreview = await ok(a, previewPath, sharedImport);
+    assert.deepEqual(sharedPreview.issues, []);
+    assert.ok(sharedPreview.groups.includes('Second import group'));
+    await ok(a, confirmPath, sharedImport);
+    const sharedCatalog = await ok(a, '/catalog?outletId=' + secondOutlet.id);
+    const sharedCategory = sharedCatalog.categories.find(category => category.id === result.categories[0].id);
+    assert.ok(sharedCategory.group_ids.includes(sharedCatalog.groups.find(group => group.name === 'Second import group').id));
   });
   await t.test('Windows PCs keep independent routes and can be selected as the default', async () => {
     const catalog = await ok(a, '/catalog?outletId=' + secondOutlet.id);
@@ -832,6 +841,31 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const guestA = await guestLogin('Guest A', '6363145587');
     const guestB = await guestLogin('Guest B', '9876501234');
     assert.ok(guestA.cookie && guestB.cookie);
+    // Availability applies to this outlet and preserves each item's own setting.
+    let probe = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: qrTable.id, covers: 2, stewardId: steward.id });
+    probe = await ok(a, `/orders/${probe.id}/items`, { version: probe.version, menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [], notes: '' });
+    const categoryInput = { outletId: outlet.id, groupId: categoryA.group_id, name: categoryA.name, department: categoryA.department, sortOrder: categoryA.sort_order };
+    const itemAvailability = (expectedAvailable, available) => ({ outletId: outlet.id, changes: [{ itemId: itemB.id, expectedAvailable, available }] });
+    try {
+      await ok(a, `/settings/categories/${categoryA.id}`, { ...categoryInput, available: false }, 'PUT');
+      await ok(a, '/settings/items/prices', itemAvailability(true, false), 'PUT');
+      const publicMenu = await ok(null, `/qr/public/${token}`);
+      assert.ok(!publicMenu.items.some(item => [itemA.id, itemB.id].includes(item.id)));
+      assert.equal((await request(a, `/orders/${probe.id}/items`, { version: probe.version, menuItemId: itemA.id, quantity: 1 })).status, 422);
+      assert.equal((await request(a, `/orders/${probe.id}/send`, { version: probe.version })).status, 409);
+      for (const id of [itemA.id, itemB.id]) {
+        const rejected = await request(null, '/qr/public/requests', { type: 'ORDER', items: [{ menuItemId: id, quantity: 1 }] }, 'POST', { Cookie: guestA.cookie });
+        assert.equal(rejected.status, 409);
+      }
+      const master = await ok(a, '/catalog?outletId=' + outlet.id);
+      assert.equal(master.categories.find(row => row.id === categoryA.id).available, false);
+      assert.equal(master.items.find(row => row.id === itemA.id).available, true);
+    } finally {
+      await ok(a, `/settings/categories/${categoryA.id}`, { ...categoryInput, available: true }, 'PUT');
+      await ok(a, '/settings/items/prices', itemAvailability(false, true), 'PUT');
+      await ok(a, `/orders/${probe.id}/cancel`, { version: probe.version, reason: 'Availability test complete' });
+    }
+    assert.ok((await ok(null, `/qr/public/${token}`)).items.some(item => item.id === itemA.id));
     const firstRequest = await request(null, '/qr/public/requests', { type: 'ORDER', items: [
       { menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [], notes: '' },
     ] }, 'POST', { Cookie: guestA.cookie });
@@ -874,6 +908,44 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.ok(splitDetails.every(bill => bill.order.customer_name === firstContact.name && bill.order.customer_phone === firstContact.phone),
       'all split bills retain the first guest as the billing contact');
     await ok(a, `/orders/${acceptedA.orderId}/cancel`, { version: shared.version, reason: 'Automated shared QR order verification finished' });
+  });
+  await t.test('one item retains its selected category across POS, QR and group billing', async () => {
+    const sharedItem = await ok(a, '/settings/items', {
+      outletId: outlet.id, categoryId: categoryA.id, categoryIds: [categoryA.id, categoryB.id],
+      name: 'Shared category item ' + suffix, description: '', price: 100, taxRate: 5,
+      available: true, vegetarian: true, variants: [], modifiers: [],
+    });
+    const catalog = await ok(a, '/catalog?outletId=' + outlet.id);
+    assert.deepEqual([...catalog.items.find(row => row.id === sharedItem.id).category_ids].sort(), [categoryA.id, categoryB.id].sort());
+    const sharedTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Shared categories ' + suffix, section: 'Dining', seats: 4 });
+    let order = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: sharedTable.id, covers: 2 });
+    for (const categoryId of [categoryA.id, categoryB.id]) {
+      order = await ok(a, `/orders/${order.id}/items`, { version: order.version, menuItemId: sharedItem.id, categoryId, quantity: 1 });
+    }
+    assert.deepEqual(order.items.map(line => line.category_id).sort(), [categoryA.id, categoryB.id].sort());
+    order = await ok(a, `/orders/${order.id}/send`, { version: order.version });
+    const groups = order.items.map(line => ({ items: [{ itemId: line.id, quantity: line.quantity }] }));
+    order = await ok(a, `/orders/${order.id}/bills`, { version: order.version, groups });
+    assert.equal(order.bills.length, 2);
+    await ok(a, `/orders/${order.id}/cancel`, { version: order.version, reason: 'Shared category test complete' });
+
+    const qrTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Shared category QR ' + suffix, section: 'Dining', seats: 4 });
+    const code = await ok(a, '/qr/codes', { outletId: outlet.id, tableId: qrTable.id });
+    const token = new URL(code.url).pathname.split('/').at(-1);
+    const publicMenu = await ok(null, `/qr/public/${token}`);
+    assert.deepEqual(publicMenu.items.filter(row => row.id === sharedItem.id).map(row => row.category_id).sort(), [categoryA.id, categoryB.id].sort());
+    const login = await request(null, `/qr/public/${token}/session`, { name: 'Category guest', mobile: '9876504321' });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.getSetCookie().find(value => value.startsWith('pos_qr_guest='))?.split(';')[0];
+    assert.ok(cookie);
+    const submitted = await request(null, '/qr/public/requests', { type: 'ORDER', items: [{ menuItemId: sharedItem.id, categoryId: categoryB.id, quantity: 1 }] }, 'POST', { Cookie: cookie });
+    assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+    const branchId = catalog.outlet.branch_id;
+    const steward = await ok(a, '/settings/stewards', { branchId, name: 'Category waiter ' + suffix, active: true });
+    const accepted = await ok(a, `/qr/requests/${submitted.data.id}`, { action: 'ACCEPT', stewardId: steward.id });
+    const qrOrder = await ok(a, `/orders/${accepted.orderId}`);
+    assert.equal(qrOrder.items[0].category_id, categoryB.id);
+    await ok(a, `/orders/${qrOrder.id}/cancel`, { version: qrOrder.version, reason: 'Shared category QR test complete' });
   });
   await t.test('transfer, kitchen cancellation and unpaid bill modification preserve history', async () => {
     const target = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'T2', section: 'Dining', seats: 4 });
@@ -1360,6 +1432,60 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       assert.equal((await ok(a,statusPath)).online,true);
       assert.ok((await ok(a,catalogPath)).outlet);
     } finally { await db.end(); }
+  });
+  await t.test('shared categories retain the selected group through QR, KOT, billing and reports', async () => {
+    const categoryInput = { outletId: outlet.id, groupId: categoryA.group_id, name: categoryA.name,
+      department: categoryA.department, sortOrder: categoryA.sort_order, available: true };
+    try {
+      await ok(a, `/settings/categories/${categoryA.id}`, { ...categoryInput, groupIds: [categoryA.group_id, categoryB.group_id] }, 'PUT');
+      const catalog = await ok(a, '/catalog?outletId=' + outlet.id);
+      assert.deepEqual([...catalog.categories.find(row => row.id === categoryA.id).group_ids].sort(), [categoryA.group_id, categoryB.group_id].sort());
+      const sharedTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Shared groups ' + suffix, section: 'Dining', seats: 4 });
+      let order = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: sharedTable.id, covers: 2 });
+      denied(await request(a, `/orders/${order.id}/items`, { version: order.version, menuItemId: itemA.id, categoryId: categoryA.id, groupId: categoryA.id, quantity: 1 }), [422]);
+      for (const groupId of [categoryA.group_id, categoryB.group_id]) {
+        order = await ok(a, `/orders/${order.id}/items`, { version: order.version, menuItemId: itemA.id, categoryId: categoryA.id, groupId, quantity: 1 });
+      }
+      assert.deepEqual(order.items.map(line => line.menu_group_id).sort(), [categoryA.group_id, categoryB.group_id].sort());
+      order = await ok(a, `/orders/${order.id}/send`, { version: order.version });
+      order = await ok(a, `/orders/${order.id}/bills`, { version: order.version, groups: order.items.map(line => ({ items: [{ itemId: line.id, quantity: 1 }] })) });
+      for (const row of order.bills) {
+        let bill = await ok(a, `/bills/${row.id}`);
+        assert.ok([categoryA.group_id, categoryB.group_id].includes(bill.items[0].menu_group_id));
+        if (bill.items[0].menu_group_id === categoryA.group_id) {
+          const original = bill.items[0];
+          const lines = [
+            { billItemId: original.bill_item_id, menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [] },
+            { menuItemId: itemA.id, categoryId: categoryA.id, groupId: categoryB.group_id, quantity: 1, variant: '', modifiers: [] },
+          ];
+          denied(await request(a, `/bills/${bill.id}/items`, { version: bill.version, reason: 'Verify invalid group', items: [lines[0], { ...lines[1], groupId: categoryA.id }] }, 'PUT'), [422]);
+          bill = await ok(a, `/bills/${bill.id}/items`, { version: bill.version, reason: 'Add shared group item', items: lines }, 'PUT');
+          assert.deepEqual(bill.items.map(line => line.menu_group_id).sort(), [categoryA.group_id, categoryB.group_id].sort());
+        }
+        await ok(a, `/bills/${bill.id}/settle`, { version: bill.version, payments: [{ method: 'CASH', amount: Number(bill.total) }], cashTendered: Number(bill.total) });
+      }
+      const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+      const report = await ok(a, `/reports/group-sales?outletId=${outlet.id}&from=${today}&to=${today}&size=200`);
+      assert.ok(report.rows.some(row => row.group_id === categoryA.group_id));
+      assert.ok(report.rows.some(row => row.group_id === categoryB.group_id));
+      const qrTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Shared group QR ' + suffix, section: 'Dining', seats: 4 });
+      const code = await ok(a, '/qr/codes', { outletId: outlet.id, tableId: qrTable.id });
+      const token = new URL(code.url).pathname.split('/').at(-1);
+      const menu = await ok(null, `/qr/public/${token}`);
+      assert.deepEqual(menu.items.filter(row => row.id === itemA.id).map(row => row.group_id).sort(), [categoryA.group_id, categoryB.group_id].sort());
+      const login = await request(null, `/qr/public/${token}/session`, { name: 'Group guest', mobile: '9876501234' });
+      const cookie = login.headers.getSetCookie().find(value => value.startsWith('pos_qr_guest='))?.split(';')[0];
+      assert.ok(cookie);
+      const submitted = await request(null, '/qr/public/requests', { type: 'ORDER', items: [{ menuItemId: itemA.id, categoryId: categoryA.id, groupId: categoryB.group_id, quantity: 1 }] }, 'POST', { Cookie: cookie });
+      assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+      const steward = await ok(a, '/settings/stewards', { branchId: catalog.outlet.branch_id, name: 'Group waiter ' + suffix, active: true });
+      const accepted = await ok(a, `/qr/requests/${submitted.data.id}`, { action: 'ACCEPT', stewardId: steward.id });
+      const qrOrder = await ok(a, `/orders/${accepted.orderId}`);
+      assert.equal(qrOrder.items[0].menu_group_id, categoryB.group_id);
+      await ok(a, `/orders/${qrOrder.id}/cancel`, { version: qrOrder.version, reason: 'Shared group test complete' });
+    } finally {
+      await ok(a, `/settings/categories/${categoryA.id}`, { ...categoryInput, groupIds: [categoryA.group_id] }, 'PUT');
+    }
   });
   await t.test('logout revokes server session', async () => {
     await ok(cashier, '/auth/logout', {});

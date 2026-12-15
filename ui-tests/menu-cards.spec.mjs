@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { uiLogin } from '../playwright.config.mjs';
+import { createLocalFloorOrder, cleanLocalFloorOrder } from './local-order-fixture.mjs';
+
+test.afterEach(async ({ page }) => cleanLocalFloorOrder(page));
 
 test('staff menu photos and SVG fallbacks stay aligned at phone, tablet and desktop widths', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -13,6 +16,7 @@ test('staff menu photos and SVG fallbacks stay aligned at phone, tablet and desk
   await page.getByLabel('Password').fill(uiLogin.password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.locator('.nav-item[aria-current="page"]')).toBeAttached();
+  await createLocalFloorOrder(page);
   await page.getByRole('button', { name: 'Tables', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Tables' })).toBeVisible();
 

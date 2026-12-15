@@ -16,9 +16,12 @@ class OperationsOrderSafetyTest {
         actor=new Actor(UUID.randomUUID(),UUID.randomUUID(),"OWNER","Owner","owner@test.invalid"); orderId=UUID.randomUUID(); outlet=UUID.randomUUID(); lineId=UUID.randomUUID(); category=UUID.randomUUID();
         order=new LinkedHashMap<>(Map.of("id",orderId.toString(),"outlet_id",outlet.toString(),"version",3,"status","OPEN","discount",BigDecimal.ZERO));
         when(support.order(actor,orderId,true)).thenReturn(order);
+        when(support.menu(eq(actor),eq(outlet),any(UUID.class),any(UUID.class))).thenReturn(Map.of("available",true,"category_available",true));
+        when(support.menuGroup(eq(actor),eq(outlet),any(UUID.class),nullable(UUID.class))).thenReturn(Map.of("id",UUID.randomUUID().toString(),"name","Food"));
     }
     Map<String,Object> line(UUID id,UUID category,int sent) {
-        Map<String,Object> line=OperationsMoneyTest.line(id,2,"25.00","5.00"); line.put("category_id",category.toString()); line.put("sent_quantity",sent); line.put("cancelled",false); return line;
+        Map<String,Object> line=OperationsMoneyTest.line(id,2,"25.00","5.00"); line.put("menu_item_id",id.toString()); line.put("category_id",category.toString()); line.put("sent_quantity",sent); line.put("cancelled",false);
+        return line;
     }
     @Test void routingFailureNeverWritesPartialKotOrSentQuantities() {
         UUID secondCategory=UUID.randomUUID(); var first=line(lineId,category,0); var second=line(UUID.randomUUID(),secondCategory,0);
@@ -48,7 +51,7 @@ class OperationsOrderSafetyTest {
     @Test void billPendingOrderCannotChangeCart() {
         order.put("status","BILL_PENDING");
         assertEquals(409,assertThrows(ApiException.class,() -> service.add(actor,orderId,new OperationsDtos.AddItem(3,UUID.randomUUID(),1,"",List.of(),""))).status());
-        verify(support,never()).menu(any(),any(),any()); verify(db,never()).update(anyString(),any(Object[].class));
+        verify(support,never()).menu(any(),any(),any(),any()); verify(db,never()).update(anyString(),any(Object[].class));
     }
     @Test void explicitlyStartingAnotherTableOrderKeepsItSeparateFromTheExistingOrder() {
         UUID table=UUID.randomUUID();
@@ -69,7 +72,7 @@ class OperationsOrderSafetyTest {
     }
     @Test void duplicateOrUnknownModifiersRejectWithoutWriting() {
         UUID menuId=UUID.randomUUID();
-        when(support.menu(actor,outlet,menuId)).thenReturn(Map.of("id",menuId.toString(),"available",true,"price",new BigDecimal("10.00"),"variants",List.of(),"modifiers",List.of(Map.of("name","Extra","price",new BigDecimal("2.00")))));
+        when(support.menu(actor,outlet,menuId,null)).thenReturn(Map.of("id",menuId.toString(),"category_id",category.toString(),"available",true,"category_available",true,"price",new BigDecimal("10.00"),"variants",List.of(),"modifiers",List.of(Map.of("name","Extra","price",new BigDecimal("2.00")))));
         for(List<String> modifiers:List.of(List.of("Extra","Extra"),List.of("Unknown")))
             assertEquals(422,assertThrows(ApiException.class,() -> service.add(actor,orderId,new OperationsDtos.AddItem(3,menuId,1,"",modifiers,""))).status());
         verify(db,never()).update(anyString(),any(Object[].class));

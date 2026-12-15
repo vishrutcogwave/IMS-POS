@@ -92,13 +92,16 @@ public class DemoSeeder implements ApplicationRunner {
                 insert into categories(id,tenant_id,outlet_id,name,department,sort_order,group_id)
                 select ?,?,?,?,?,?,id from menu_groups where tenant_id=? and outlet_id=? and lower(name)='general'
                 """, id, tenant, outlet, name, department, order, tenant, outlet);
+        db.update("insert into category_menu_groups(tenant_id,outlet_id,category_id,group_id) select tenant_id,outlet_id,id,group_id from categories where tenant_id=? and id=?",tenant,id);
         db.update("insert into category_routes(tenant_id,outlet_id,category_id,printer_id) values (?,?,?,?)", tenant, outlet, id, printer);
         return id;
     }
     private Map<String, Object> option(String name, String price) { return Map.of("name", name, "price", new BigDecimal(price)); }
     private void item(UUID tenant, UUID outlet, UUID category, String name, String description, String price,
             boolean vegetarian, List<Map<String, Object>> variants, List<Map<String, Object>> modifiers) {
+        UUID item=UUID.randomUUID();
         db.update("insert into menu_items(id,tenant_id,outlet_id,category_id,name,description,price,tax_rate,vegetarian,variants,modifiers) values (?,?,?,?,?,?,?,5,?,?::jsonb,?::jsonb)",
-                UUID.randomUUID(), tenant, outlet, category, name, description, new BigDecimal(price), vegetarian, db.json(variants), db.json(modifiers));
+                item, tenant, outlet, category, name, description, new BigDecimal(price), vegetarian, db.json(variants), db.json(modifiers));
+        db.update("insert into menu_item_categories(tenant_id,outlet_id,menu_item_id,category_id) values(?,?,?,?)",tenant,outlet,item,category);
     }
 }

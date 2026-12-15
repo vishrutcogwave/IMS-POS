@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Check, CreditCard, FilePenLine, Plus, Printer, ReceiptText, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from './api';
+import { categoryGroupIds, itemCategoryIds } from './types';
 import { discountInputMaximum, discountLimitAmount, discountLimitText } from './discount';
 import { qrSvgData } from './qrCode';
 import { brandTitle } from './Brand';
@@ -139,15 +140,16 @@ function Receipt({ bill }: { bill: Bill }) {
     <footer>{tenant.receipt_footer || bill.receipt_footer || 'Thank you for dining with us.'}<small>{brandTitle}</small></footer>
   </article>;
 }
-type BillEditLine = { billItemId?: string; menuItemId: string; quantity: number; variant: string; modifiers: string[] };
+type BillEditLine = { billItemId?: string; menuItemId: string; categoryId?: string; groupId?: string; quantity: number; variant: string; modifiers: string[] };
 function BillItemsDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () => void; onSaved: (bill: Bill) => void }) {
   const { outletId } = useWorkspace(); const catalog = useLoad(() => api.catalog(outletId), [outletId]); const action = useAction(onClose);
   const [reason, setReason] = useState('');
   const [lines, setLines] = useState<BillEditLine[]>(() => (bill.items || []).map(line => ({
-    billItemId: line.bill_item_id, menuItemId: line.menu_item_id, quantity: line.quantity,
+    billItemId: line.bill_item_id, menuItemId: line.menu_item_id, categoryId: line.category_id, quantity: line.quantity,
     variant: line.variant || '', modifiers: (line.modifiers || []).map(m => typeof m === 'string' ? m : m.name),
   })));
   const menu = catalog.data?.items || [];
+  const availableCategories = new Set(catalog.data?.categories.filter(category => category.available).map(category => category.id));
   const changeLine = (index: number, patch: Partial<BillEditLine>) => setLines(rows => rows.map((line, i) => i === index ? { ...line, ...patch } : line));
   async function save() {
     const result = await api.modifyBillItems(bill.id, bill.version, reason.trim(), lines);
@@ -159,7 +161,16 @@ function BillItemsDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () =
       <div className="bill-edit-lines">{lines.map((line, index) => {
         const item = menu.find(row => row.id === line.menuItemId);
         return <section className="bill-edit-line" key={line.billItemId || `new-${index}`}>
-          <Field label={`Item ${index + 1}`}><select required value={line.menuItemId} onChange={e => changeLine(index, { menuItemId: e.target.value, billItemId: undefined, variant: '', modifiers: [] })}><option value="">Select menu item</option>{menu.filter(row => row.available || row.id === line.menuItemId).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
+          <Field label={`Item ${index + 1}`}><select required value={line.menuItemId} onChange={e => {
+            const selected = menu.find(row => row.id === e.target.value);
+            changeLine(index, { menuItemId: e.target.value, billItemId: undefined, categoryId: selected && itemCategoryIds(selected).find(id => availableCategories.has(id)), groupId: undefined, variant: '', modifiers: [] });
+          }}><option value="">Select menu item</option>{menu.filter(row => (row.available && itemCategoryIds(row).some(id => availableCategories.has(id))) || row.id === line.menuItemId).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
+          {!line.billItemId && item && itemCategoryIds(item).filter(id => availableCategories.has(id)).length > 1 && <Field label="Order category"><select value={line.categoryId || itemCategoryIds(item).find(id => availableCategories.has(id))} onChange={e => changeLine(index, { categoryId: e.target.value, groupId: undefined })}>{itemCategoryIds(item).filter(id => availableCategories.has(id)).map(id => <option key={id} value={id}>{catalog.data?.categories.find(category => category.id === id)?.name}</option>)}</select></Field>}
+          {!line.billItemId && item && (() => {
+            const category = catalog.data?.categories.find(row => row.id === (line.categoryId || itemCategoryIds(item).find(id => availableCategories.has(id))));
+            const groups = category ? categoryGroupIds(category) : [];
+            return groups.length > 1 && <Field label="Order group"><select value={line.groupId || groups[0]} onChange={e => changeLine(index, { groupId: e.target.value })}>{groups.map(id => <option key={id} value={id}>{catalog.data?.groups?.find(group => group.id === id)?.name}</option>)}</select></Field>;
+          })()}
           <Field label="Quantity"><input type="number" required min={1} max={999} value={line.quantity} onChange={e => changeLine(index, { quantity: Number(e.target.value) })} /></Field>
           {!!item?.variants?.length && <Field label="Variant"><select value={line.variant} onChange={e => changeLine(index, { variant: e.target.value })}><option value="">Default</option>{item.variants.map(option => <option key={option.name} value={option.name}>{option.name} · {String(option.price)}</option>)}</select></Field>}
           {!!item?.modifiers?.length && <Field label="Modifiers"><select multiple value={line.modifiers} onChange={e => changeLine(index, { modifiers: Array.from(e.currentTarget.selectedOptions, option => option.value) })}>{item.modifiers.map(option => <option key={option.name} value={option.name}>{option.name} · {String(option.price)}</option>)}</select></Field>}
