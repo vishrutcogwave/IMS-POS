@@ -83,7 +83,8 @@ export async function downloadReportExcel(input: {
   } else {
     const columns = input.columns.length ? input.columns : ['message'];
     addTop(sheet, input.title, input.scope, input.from, input.to, columns.length);
-    styleHeader(sheet.addRow(columns.map(titleCase)));
+    styleHeader(sheet.addRow(columns.map(key => key === 'extra_charges' ? 'Service Charges'
+      : key === 'subtotal' && columns.includes('extra_charges') ? 'Subtotal incl. charges' : titleCase(key))));
     for (const row of input.rows) sheet.addRow(columns.map(key => plain(row[key])));
     sheet.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: columns.length } };
     const summary = workbook.addWorksheet('Summary');

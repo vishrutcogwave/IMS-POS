@@ -36,11 +36,11 @@ export function OwnerDashboardPage() {
     grouped.set(day, [...(grouped.get(day) || []), row]);
   }
   return <div className="page owner-dashboard-page">
-    <PageHeader eyebrow="OWNER CONTROL" title="Owner Dashboard" description="Live service across your tables and a date-wise record of bill changes." actions={<Refresh onClick={refresh} busy={audit.loading} />} />
+    <PageHeader eyebrow="OWNER CONTROL" title="Owner Dashboard" description="Live service across your tables and a date-wise record of bill changes." />
     <div className="overview-strip"><div><span className="tiny-dot" /><strong>{branchName}</strong><span className="muted">Live floor · {outlet?.timezone || 'all accessible outlets'}</span></div><DateFilters value={range} onChange={setRange} /></div>
     <OwnerLiveFloor branchId={branchId} outlets={session.outlets} />
     <section className="card owner-audit" aria-labelledby="owner-audit-title">
-      <div className="owner-audit-heading"><div><span className="eyebrow">AUDIT TRAIL</span><h2 id="owner-audit-title">Bill changes</h2><p>Who changed a bill, what changed, and the recorded reason.</p></div><Badge>{audit.data?.totalElements ?? 0} RECORDS</Badge></div>
+      <div className="owner-audit-heading"><div><span className="eyebrow">AUDIT TRAIL</span><h2 id="owner-audit-title">Bill changes</h2><p>Who changed a bill, what changed, and the recorded reason.</p></div><Badge>{audit.data?.totalElements ?? 0} RECORDS</Badge><Refresh onClick={refresh} busy={audit.loading} /></div>
       {audit.error ? <LoadError error={audit.error} retry={audit.reload} /> : audit.loading && !audit.data ? <Loading /> : !audit.data?.rows.length ? <Empty title="No bill changes in this period" text="Discount, item, balance, and payment corrections will appear here when staff make them." /> : <div className="owner-audit-days">{[...grouped.entries()].map(([day, rows]) => <section className="owner-audit-day" key={day}><h3>{day}</h3><div className="owner-audit-list">{rows.map(row => <BillChangeRecord key={String(row.id)} row={row} format={format} />)}</div></section>)}{audit.data.totalElements > audit.data.rows.length && <p className="small-text muted">Showing the latest 100 changes in this date range. Narrow the dates to view older entries.</p>}</div>}
     </section>
   </div>;
@@ -367,8 +367,14 @@ export function ReportsPage() {
     ? ['outlet','bill_number','date','time','sale','tax','cgst','sgst','total','rounding','grand',...chanceMethods,'status']
     : type === 'table-bills'
       ? ['bill_number','status','bill_created','order_number','table_section','table_name','items','subtotal','discount','extra_charges','tax','round_off','total','payments']
-      : [...new Set(rows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key));
+      : [...new Set(rows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key) && !(type === 'bill-reprints' && key === 'created_at' && rows.some(row => row.bill_created)));
   const reportColumns = type === 'bill-reprints' ? [...columns, 'print_action'] : columns;
+  const columnTitle = (key: string) => {
+    if (key === 'print_action') return 'Action';
+    if (key === 'extra_charges') return 'Service charges';
+    if (key === 'subtotal' && columns.includes('extra_charges')) return 'Subtotal incl. charges';
+    return label(key);
+  };
   const printBillFromReport = (row: Record<string, unknown>) => {
     const reason = window.prompt(String(row.status) === 'PAID' ? 'Reason for receipt reprint:' : 'Reason for unpaid bill preview:');
     if (reason === null) return;
@@ -402,7 +408,7 @@ export function ReportsPage() {
     }) : full.rows;
     const exportColumns = type === 'chance-sheet'
       ? ['outlet','bill_number','date','time','sale','tax','cgst','sgst','total','rounding','grand',...allMethods,'status']
-      : type === 'table-bills' ? columns : [...new Set(fullRows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key));
+      : type === 'table-bills' ? columns : [...new Set(fullRows.flatMap(row => Object.keys(row)))].filter(key => !hiddenReportField(key) && !(type === 'bill-reprints' && key === 'created_at' && fullRows.some(row => row.bill_created)));
     const title = reportLabel(type);
     const exportRange = type === 'table-bills' ? `${range.from} ${fromTime} — ${range.to} ${toTime}` : `${range.from} — ${range.to}`;
     const exportScope = type === 'table-bills' && selectedTable ? `${scopeName} · ${selectedTable.table_section} ${selectedTable.table_name}` : scopeName;
@@ -427,7 +433,7 @@ export function ReportsPage() {
           {type === 'table-bills' && !tableId ? <Empty title="Choose a table" text="Select a table and date and time range to view its bills." /> : <>
           <div className="report-totals">{Object.entries(data.totals).map(([key, value]) => <div key={key}><span>{label(key)}</span><strong><ReportValue field={key} value={value} /></strong></div>)}</div>
           <div className="card report-table-card"><div className="section-heading"><h3>{data.totalElements.toLocaleString()} {data.totalElements === 1 ? 'bill' : 'bills'}</h3><Refresh onClick={state.reload} /></div>
-            {displayRows.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{reportColumns.map(column => <th key={column}>{column === 'print_action' ? 'Action' : label(column)}</th>)}</tr></thead><tbody>{displayRows.map((row, index) => <tr key={String(row.id ?? index)}>{columns.map(column => <td className={moneyColumns.has(column) || chanceMethods.includes(column) ? 'align-right' : undefined} key={column}><ReportValue field={chanceMethods.includes(column) ? 'amount' : column} value={row[column] as Amount} timezone={outlet?.timezone} /></td>)}{type === 'bill-reprints' && <td>{row.status === 'OPEN' && can('PRINT_BILL') ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Print bill</Button> : row.status === 'PAID' && can('REPRINT_BILL') && Math.abs(Number(row.balance_due ?? 0)) < 0.005 ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Reprint receipt</Button> : <span className="muted small-text">—</span>}</td>}</tr>)}</tbody></table></div> : <Empty title="Nothing in this period" text="Choose a different date range, or return after restaurant activity has been recorded." />}
+            {displayRows.length ? <div className="table-scroll"><table className={type === 'bill-reprints' ? 'data-table compact-records bill-report-records' : 'data-table compact-records'}><thead><tr>{reportColumns.map(column => <th key={column}>{columnTitle(column)}</th>)}</tr></thead><tbody>{displayRows.map((row, index) => <tr key={String(row.id ?? index)}>{columns.map(column => <td data-label={columnTitle(column)} className={moneyColumns.has(column) || chanceMethods.includes(column) ? 'align-right' : undefined} key={column}><ReportValue field={chanceMethods.includes(column) ? 'amount' : column} value={row[column] as Amount} timezone={outlet?.timezone} /></td>)}{type === 'bill-reprints' && <td data-label="Action">{row.status === 'OPEN' && can('PRINT_BILL') ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Print bill</Button> : row.status === 'PAID' && can('REPRINT_BILL') && Math.abs(Number(row.balance_due ?? 0)) < 0.005 ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Reprint receipt</Button> : <span className="muted small-text">—</span>}</td>}</tr>)}</tbody></table></div> : <Empty title="Nothing in this period" text="Choose a different date range, or return after restaurant activity has been recorded." />}
             <div className="pagination"><span>Page {data.page + 1} of {Math.max(1, Math.ceil(data.totalElements / data.size))} · {data.size} per page</span><div><Button className="subtle" disabled={page === 0} onClick={() => setPage(value => value - 1)}><ChevronLeft size={16} />Previous</Button><Button className="subtle" disabled={(page + 1) * data.size >= data.totalElements} onClick={() => setPage(value => value + 1)}>Next<ChevronRight size={16} /></Button></div></div>
           </div></>}
           {type === 'chance-sheet' && <div className="chance-summary-grid"><section className="card"><div className="section-heading"><h3>Remarks Summary</h3></div>{data.paymentSummary?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Particular</th><th className="align-right">Amount</th></tr></thead><tbody>{data.paymentSummary.map((row,index) => <tr key={index}><td>{outlet?.payment_method_labels?.[String(row.method ?? '')] || label(String(row.method ?? ''))}</td><td className="align-right"><ReportValue field="total" value={row.total} /></td></tr>)}</tbody></table></div> : <p className="muted">No payments or pending bills in this period.</p>}</section>

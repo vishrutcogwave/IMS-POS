@@ -32,7 +32,7 @@ function drawTable(context: CanvasRenderingContext2D, columns: string[], rows: R
   const left = 58, width = pageWidth - 116, rowHeight = 36, columnWidth = width / columns.length;
   context.fillStyle = '#214d46'; context.fillRect(left, startY, width, 40);
   context.font = '600 14px Inter, Arial, sans-serif'; context.fillStyle = '#ffffff';
-  columns.forEach((column, index) => textCell(context, titleCase(column), left + index * columnWidth, startY + 3, columnWidth));
+  columns.forEach((column, index) => textCell(context, column === 'extra_charges' ? 'Service Charges' : column === 'subtotal' && columns.includes('extra_charges') ? 'Subtotal incl. charges' : titleCase(column), left + index * columnWidth, startY + 3, columnWidth));
   let y = startY + 40;
   rows.forEach((row, rowIndex) => {
     context.fillStyle = rowIndex % 2 ? '#f5f7f4' : '#ffffff'; context.fillRect(left, y, width, rowHeight);

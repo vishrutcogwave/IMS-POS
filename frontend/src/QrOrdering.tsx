@@ -38,7 +38,7 @@ export function QrRequestsPage() {
   const branchOutlets = useMemo(() => session.outlets.filter(outlet => allBranches || outlet.branch_id === branchId), [session.outlets, allBranches, branchId]);
   const activeOutlets = useMemo(() => outletFilter === ALL_OUTLETS ? branchOutlets : branchOutlets.filter(outlet => outlet.id === outletFilter), [branchOutlets, outletFilter]);
   const tableOptions = useMemo(() => outletCatalogs.flatMap(({ outlet, catalog }) => catalog.tables.map(table => ({ outlet, table })))
-    .sort((a, b) => a.outlet.name.localeCompare(b.outlet.name) || a.table.section.localeCompare(b.table.section) || a.table.name.localeCompare(b.table.name)), [outletCatalogs]);
+    .sort((a, b) => a.outlet.name.localeCompare(b.outlet.name) || (a.table.section_order ?? 0) - (b.table.section_order ?? 0) || a.table.section.localeCompare(b.table.section, undefined, { numeric: true }) || (a.table.sort_order ?? 0) - (b.table.sort_order ?? 0) || a.table.name.localeCompare(b.table.name, undefined, { numeric: true })), [outletCatalogs]);
   const selectedTableOption = tableOptions.find(({ outlet, table }) => tableKey(outlet.id, table.id) === selectedTable);
   const requestRows = rows.filter(row => !['COMPLETED', 'REJECTED'].includes(row.status));
   const completedRows = rows.filter(row => ['COMPLETED', 'REJECTED'].includes(row.status));

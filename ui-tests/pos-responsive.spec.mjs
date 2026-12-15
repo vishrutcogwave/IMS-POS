@@ -175,6 +175,32 @@ test('receipt preview keeps five-digit prices and totals intact', async ({ page 
   }
 });
 
+for (const split of [false, true]) test('settled cart uses saved bill totals ' + (split ? 'with splits' : 'with charges'), async ({ page }) => {
+  await signIn(page);
+  const bill = { id: 'layout', order_id: 'historical', bill_number: 'TEST-123', order_number: 'TEST',
+    created_at: new Date().toISOString(), status: 'PAID', total: split ? 18091.95 : 28091.95,
+    subtotal: 28383.30, discount: 300, tax: 8.65, items: [] };
+  const bills = [bill, { ...bill, id: 'void', status: 'CANCELLED', total: 999 }];
+  if (split) bills.push({ ...bill, id: 'second', bill_number: 'TEST-124', total: 10000 });
+  await page.route('**/api/bills?*', route => route.fulfill({ json: [bill] }));
+  await page.route('**/api/bills/layout', route => route.fulfill({ json: bill }));
+  await page.route('**/api/orders/historical', route => route.fulfill({ json: {
+    id: 'historical', status: 'SETTLED', order_number: 'TEST', items: [], kots: [], bills,
+    subtotal: 26424, total: 26432.75, tax: 8.75, discount: 0, service_mode: 'DINE_IN'
+  } }));
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openPage(page, 'Bills');
+  await expect(page.getByRole('button', { name: 'View bill' })).toBeVisible();
+  await checkPanels(page, 'Paid bills');
+  await page.getByRole('button', { name: 'View bill' }).click();
+  await page.getByRole('button', { name: 'View order' }).click();
+  const toggle = page.locator('.mobile-cart-toggle');
+  await expect(toggle).toContainText('28,091.95');
+  await toggle.click();
+  await expect(page.locator('.cart-pane .grand-total')).toContainText('28,091.95');
+  await expect(page.locator('.cart-pane .totals')).not.toContainText('999.00');
+});
+
 test('staff can adjust their own local order and reach KOT and billing controls', async ({ page }) => {
   await signIn(page);
   const order = await createLocalFloorOrder(page);
@@ -201,6 +227,13 @@ test('staff can adjust their own local order and reach KOT and billing controls'
   }
 });
 
+async function checkPanels(page, name) {
+  const panels = page.locator('.table-scroll:has(> .compact-records), .inventory-tabs, .report-filters, .topbar-left, .outlet-select');
+  const overflow = await panels.evaluateAll(nodes => nodes.filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 2)
+    .map(e => [e.className, e.clientWidth, e.scrollWidth]));
+  expect.soft(overflow, name).toEqual([]);
+}
+
 test('all Masters sections stay within the viewport on mobile and desktop', async ({ page }) => {
   const settings = [
     'Branches & outlets', 'Tables', 'Customer page', 'Groups', 'Categories', 'Items', 'Units', 'Taxes',
@@ -226,6 +259,7 @@ test('all Masters sections stay within the viewport on mobile and desktop', asyn
         await expect(tab).toHaveClass(/active/);
       }
       await expect.poll(() => documentWidth(page), name + ' at ' + width).toBeLessThanOrEqual(width + 1);
+      await checkPanels(page, name + ' at ' + width);
     }
   }
   expect(pageErrors, 'browser runtime errors while switching Masters sections').toEqual([]);
@@ -240,18 +274,20 @@ test('every inventory and POS report tab renders without mobile page overflow', 
   await openPage(page, 'Inventory & Purchases');
   for (const name of ['Stock', 'Recipes', 'Consumption', 'Purchases']) {
     const tab = page.getByRole('tab', { name, exact: true });
-    if (!(await tab.isVisible())) continue;
+    await expect(tab).toBeVisible();
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await checkPanels(page, name);
     await expect.poll(() => documentWidth(page), `Inventory ${name} overflows`).toBeLessThanOrEqual(321);
   }
 
   await openPage(page, 'Inventory Reports');
   for (const name of ['Stock report', 'Stock movement detail', 'Consumption', 'Purchases']) {
     const tab = page.getByRole('tab', { name, exact: true });
-    if (!(await tab.isVisible())) continue;
+    await expect(tab).toBeVisible();
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await checkPanels(page, name);
     await expect.poll(() => documentWidth(page), `Inventory report ${name} overflows`).toBeLessThanOrEqual(321);
   }
 
@@ -265,7 +301,14 @@ test('every inventory and POS report tab renders without mobile page overflow', 
     const name = (await tab.innerText()).trim();
     await picker.selectOption({ index });
     await expect(page.locator('#pos-report-filters h2')).toHaveText(name);
+    await expect(page.getByText('Preparing your report…')).toBeHidden();
+    await checkPanels(page, name);
     await expect.poll(() => documentWidth(page), `Report ${name} overflows`).toBeLessThanOrEqual(321);
+    if (name === 'All bills' || name === 'Table-wise bills') {
+      await page.setViewportSize({ width: 768, height: 900 });
+      await checkPanels(page, name + ' on tablet');
+      await page.setViewportSize({ width: 320, height: 900 });
+    }
   }
   expect(pageErrors, 'browser runtime errors while switching inventory and report tabs').toEqual([]);
 });

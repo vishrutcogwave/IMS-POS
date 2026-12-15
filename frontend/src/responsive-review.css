@@ -28,7 +28,7 @@
 .pos-workspace .menu-toolbar, .pos-workspace .category-rail { top: var(--menu-offset, 54px); }
 .category-rail > button { flex-shrink: 0; }
 @media (min-width: 1081px) {
-  .pos-workspace { grid-template-columns: clamp(166px, 12vw, 210px) minmax(0,1fr) clamp(305px, 23vw, 370px); }
+  .pos-workspace { grid-template-columns: clamp(196px, 15vw, 230px) minmax(0,1fr) clamp(305px, 23vw, 370px); }
   .pos-workspace > .cart-pane, .pos-workspace .category-rail {
     top: var(--menu-offset, 54px);
     max-height: calc(100dvh - var(--menu-offset, 54px) - 8px);
@@ -92,7 +92,7 @@
 }
 
 /* Promotional posters retain their complete artwork at every aspect ratio. */
-.customer-showcase-slider { background: #292019; }
+.customer-showcase-slider { width: 100%; background: #292019; }
 .customer-showcase-slider > img { object-fit: contain; }
 .customer-showcase-slider.portrait { aspect-ratio: 4 / 5; max-height: 460px; }
 .customer-slide-arrow { background: #fffaf3e8; }
@@ -130,3 +130,65 @@
 .qr-links-panel { margin-top: 16px; }
 #owner-audit-title { scroll-margin-top: 16px; }
 @media print { .report-type-search { display: none; } }
+
+@media screen {
+  .table-scroll:has(> .compact-records) { container-type: inline-size; }
+  .report-filters, .report-filters > div, .report-filters form, .owner-audit-heading {
+    min-width: 0; max-width: 100%; flex-wrap: wrap;
+  }
+  .report-filters .field { min-width: 0; max-width: 100%; }
+  .report-filters .field > :is(input,select) { max-width: 100%; }
+  .category-rail button > span:last-child { word-break: normal; overflow-wrap: break-word; min-width: 0; }
+  .category-rail > button { padding-inline: 8px; gap: 7px; }
+  .menu-image-control input[type=file] { max-width: 100%; }
+  @container (max-width: 1800px) {
+    .compact-records:is(.inventory-stock-report-table,.bill-report-records) {
+      --record-layout: block;
+      --record-grid: grid;
+    }
+  }
+  @container (max-width: 900px) {
+    .compact-records { --record-layout: block; --record-grid: grid; }
+  }
+  .table-scroll .compact-records, .compact-records tbody {
+    display: var(--record-layout, revert); min-width: 0; width: 100%;
+  }
+  .compact-records tbody tr {
+    display: var(--record-grid, table-row); grid-template-columns: repeat(auto-fit,minmax(min(100%,215px),1fr));
+    gap: 4px 14px; padding-block: 10px; border-bottom: 1px solid #decbb9;
+  }
+  .compact-records tbody tr td[data-label] {
+    display: var(--record-grid,table-cell); grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center; gap: 6px; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+    text-align: left; position: static; box-shadow: none; padding: 9px 6px;
+  }
+  .compact-records td[data-label]::before {
+    content: attr(data-label); display: var(--record-layout,none); color: #775542;
+    font-size: 12px; font-weight: 600; grid-column: 1; grid-row: 1;
+  }
+  .compact-records td[data-label] > * { min-width: 0; max-width: 100%; grid-column: 2; white-space: normal; }
+  .compact-records td .heading-actions { flex-wrap: wrap; }
+  .compact-records td[colspan] { grid-column: 1 / -1; }
+  @container (max-width: 1800px) {
+    .compact-records:is(.inventory-stock-report-table,.bill-report-records) thead { display: none; }
+  }
+  @container (max-width: 900px) {
+    .compact-records thead { display: none; }
+  }
+}
+@media screen and (max-width: 1080px) {
+  .report-page .report-filters { flex-wrap: wrap; }
+  .report-filters > div, .report-filters .date-filter { width: 100%; }
+  .inventory-tabs[role=tablist] { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,145px),1fr)); overflow: visible; height: auto; }
+  .inventory-tabs[role=tablist] button { min-width: 0; white-space: normal; height: auto; min-height: 44px; justify-content: center; }
+}
+@media screen and (max-width: 600px) {
+  .topbar .breadcrumb { display: none; }
+  .topbar .topbar-right { flex: 1; justify-content: flex-end; }
+  .topbar .outlet-select select { width: min(48vw,180px); max-width: 100%; }
+  .overview-strip .date-filter, .report-filters .date-filter { display: flex; flex-wrap: wrap; gap: 8px; }
+  .overview-strip .date-filter .field, .report-filters .date-filter .field { flex: 1 1 126px; }
+  .overview-strip .date-filter .button, .report-filters .date-filter .button { flex-basis: 100%; }
+  .owner-dashboard-page .page-header { margin-bottom: 12px; }
+  .inventory-tabs[role=tablist] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
