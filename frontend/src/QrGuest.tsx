@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, LogOut, Minus, Plus, ReceiptText, Search, ShoppingBag, ShoppingCart, Trash2, X } from 'lucide-react';
 import { Button, Field, Modal, money } from './ui';
 import { MenuItemImage } from './MenuItemImage';
+import { ScrollTabs, returnToMenu } from './ScrollTabs';
 import type { PriceOption } from './types';
 
 type Item = {
@@ -75,8 +76,9 @@ export default function QrGuestPage({ token }: { token: string }) {
   const [mobile, setMobile] = useState('');
   const [signed, setSigned] = useState(false);
   const [cart, setCart] = useState<Cart>({});
-  const [cartMinimized, setCartMinimized] = useState(false);
-  useEffect(() => { const mobile = window.matchMedia('(max-width: 600px)'); const sync = () => setCartMinimized(mobile.matches); sync(); mobile.addEventListener('change', sync); return () => mobile.removeEventListener('change', sync); }, []);
+  const [cartMinimized, setCartMinimized] = useState(true);
+  const cartPanel = useRef<HTMLElement>(null);
+  const cartButton = useRef<HTMLButtonElement>(null);
   const [selectedItem, setSelectedItem] = useState<Item>();
   const [selectedVariant, setSelectedVariant] = useState('');
   const [selectedModifiers, setSelectedModifiers] = useState<string[]>([]);
@@ -84,6 +86,8 @@ export default function QrGuestPage({ token }: { token: string }) {
   const [search, setSearch] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState('');
+  const menuAnchor = useRef<HTMLDivElement>(null);
+  const [currentSection, setCurrentSection] = useState<{ group: string; category: string } | null>(null);
   const [requests, setRequests] = useState<GuestRequest[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -137,11 +141,8 @@ export default function QrGuestPage({ token }: { token: string }) {
   }, [signed, refreshRequests]);
 
   const menuGroups = useMemo<MenuGroup[]>(() => {
-    const query = search.trim().toLocaleLowerCase();
     const groups = new Map<string, Map<string, MenuCategory>>();
     for (const item of table?.items || []) {
-      const matches = !query || [item.name, item.description, item.category_name, item.group_name, ...(item.variants || []).map(option => option.name), ...(item.modifiers || []).map(option => option.name)].some(value => value?.toLocaleLowerCase().includes(query));
-      if (!matches) continue;
       if (!groups.has(item.group_id)) groups.set(item.group_id, new Map());
       const categories = groups.get(item.group_id)!;
       if (!categories.has(item.category_id)) categories.set(item.category_id, { id: item.category_id, name: item.category_name, sortOrder: Number(item.category_sort_order || 0), imageId: item.category_image_id, items: [] });
@@ -154,13 +155,38 @@ export default function QrGuestPage({ token }: { token: string }) {
       })).sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name));
       return { id: groupId, name: items[0]?.items[0]?.group_name || 'Menu', categories: items };
     }).sort((left, right) => left.name.localeCompare(right.name));
-  }, [table?.items, search]);
+  }, [table?.items]);
 
   const visibleGroups = useMemo(() => menuGroups
     .filter(group => !selectedGroupId || group.id === selectedGroupId)
-    .map(group => ({ ...group, categories: group.categories.filter(category => !selectedCategoryId || category.id === selectedCategoryId) }))
-    .filter(group => group.categories.length > 0), [menuGroups, selectedGroupId, selectedCategoryId]);
+    .map(group => ({ ...group, categories: group.categories.filter(category => !selectedCategoryId || category.id === selectedCategoryId)
+      .map(category => ({ ...category, items: category.items.filter(item => {
+        const query = search.trim().toLocaleLowerCase();
+        return !query || [item.name, item.description, item.category_name, item.group_name, ...(item.variants || []).map(option => option.name), ...(item.modifiers || []).map(option => option.name)].some(value => value?.toLocaleLowerCase().includes(query));
+      }) })).filter(category => category.items.length > 0) }))
+    .filter(group => group.categories.length > 0), [menuGroups, selectedGroupId, selectedCategoryId, search]);
   const visibleDishCount = visibleGroups.reduce((count, group) => count + group.categories.reduce((sum, category) => sum + category.items.length, 0), 0);
+
+  useEffect(() => {
+    if (!signed) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const menu = menuAnchor.current?.parentElement;
+      const controls = menu?.querySelector('.qr-menu-controls');
+      if (!menu || !controls) return;
+      const threshold = controls.getBoundingClientRect().bottom + 12;
+      const sections = [...menu.querySelectorAll<HTMLElement>('[data-menu-category]')];
+      const current = sections.filter(section => section.getBoundingClientRect().top <= threshold).at(-1);
+      const next = current ? { group: current.dataset.menuGroup || '', category: current.dataset.menuCategory || '' } : null;
+      setCurrentSection(previous => previous?.group === next?.group && previous?.category === next?.category ? previous : next);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    schedule();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    return () => { window.removeEventListener('scroll', schedule); window.removeEventListener('resize', schedule); if (frame) cancelAnimationFrame(frame); };
+  }, [signed, visibleGroups]);
 
   const signIn = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -197,7 +223,24 @@ export default function QrGuestPage({ token }: { token: string }) {
 
   const cartLines = Object.values(cart).filter(line => line.quantity > 0);
   const quantity = cartLines.reduce((sum, line) => sum + line.quantity, 0);
-  useEffect(() => { if (quantity === 0) setCartMinimized(window.matchMedia('(max-width: 600px)').matches); }, [quantity]);
+  useEffect(() => { if (quantity === 0) setCartMinimized(true); }, [quantity]);
+  useEffect(() => {
+    if (!quantity || cartMinimized) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    cartPanel.current?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCartMinimized(true);
+      if (event.key !== 'Tab') return;
+      const controls = [...(cartPanel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled)') || [])];
+      if (!controls.length) { event.preventDefault(); return; }
+      if (event.shiftKey && (document.activeElement === controls[0] || document.activeElement === cartPanel.current)) { event.preventDefault(); controls.at(-1)?.focus(); }
+      else if (!event.shiftKey && document.activeElement === controls.at(-1)) { event.preventDefault(); controls[0].focus(); }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => { document.removeEventListener('keydown', handleKey); document.body.style.overflow = overflow; requestAnimationFrame(() => (previous?.isConnected ? previous : cartButton.current)?.focus({ preventScroll: true })); };
+  }, [!!quantity, cartMinimized]);
   const cartItems = cartLines.map(line => ({ line, item: table?.items.find(item => item.id === line.menuItemId && item.category_id === line.categoryId && item.group_id === line.groupId) })).filter((entry): entry is { line: CartLine; item: Item } => !!entry.item);
   useEffect(() => {
     if (!table) return;
@@ -280,19 +323,22 @@ export default function QrGuestPage({ token }: { token: string }) {
     </form> : <>
       <section className="qr-guest-card card">
         <div className="qr-menu-title"><div><span className="eyebrow">MADE WITH CARE</span><h2>Explore the menu</h2><p>{orderAccepted ? 'Your order is accepted. You can add more items anytime, or request your bill.' : 'Find a favourite or browse by category.'}</p></div>{orderAccepted && !billAlreadyRequested && <button className="button secondary qr-bill-button" onClick={() => void requestBill()} disabled={busy}><ReceiptText size={16} />Get the bill</button>}</div>
-        <label className="qr-menu-search"><Search size={18} /><input type="search" aria-label="Search menu" value={search} onChange={event => { setSearch(event.target.value); setSelectedGroupId(''); setSelectedCategoryId(''); }} placeholder="Search dishes, categories…" autoComplete="off" />{search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')}><X size={17} /></button>}</label>
-        {menuGroups.length > 0 && <p className="qr-menu-count">Showing {visibleDishCount} {visibleDishCount === 1 ? 'dish' : 'dishes'}</p>}
-        {menuGroups.length > 0 && <nav className="qr-menu-group-nav" aria-label="Menu groups">
-          <button type="button" className={!selectedGroupId ? 'active' : ''} aria-pressed={!selectedGroupId} onClick={() => { setSelectedGroupId(''); setSelectedCategoryId(''); }}>All groups</button>
-          {menuGroups.map(group => <button key={group.id} type="button" className={selectedGroupId === group.id ? 'active' : ''} aria-pressed={selectedGroupId === group.id} onClick={() => { setSelectedGroupId(group.id); setSelectedCategoryId(''); }}>{group.name}</button>)}
-        </nav>}
-        {menuGroups.length > 0 && <nav className="qr-menu-category-nav" aria-label="Menu categories">
-          <button type="button" className={!selectedCategoryId ? 'active' : ''} aria-pressed={!selectedCategoryId} onClick={() => setSelectedCategoryId('')}>All categories</button>
-          {menuGroups.filter(group => !selectedGroupId || group.id === selectedGroupId).flatMap(group => group.categories.map(category => <button key={category.id} type="button" className={selectedCategoryId === category.id ? 'active' : ''} aria-pressed={selectedCategoryId === category.id} onClick={() => setSelectedCategoryId(category.id)}>{category.name}</button>))}
-        </nav>}
+        <div ref={menuAnchor} className="menu-controls-anchor" />
+        <div className="qr-menu-controls">
+          <label className="qr-menu-search"><Search size={18} /><input type="search" aria-label="Search menu" value={search} onChange={event => { setSearch(event.target.value); setSelectedGroupId(''); setSelectedCategoryId(''); returnToMenu(menuAnchor.current); }} placeholder="Search dishes, categories…" autoComplete="off" />{search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')}><X size={17} /></button>}</label>
+          {menuGroups.length > 0 && <ScrollTabs className="qr-menu-group-nav" label="Menu groups">
+            <button type="button" className={!selectedGroupId ? 'active' : ''} aria-pressed={!selectedGroupId} onClick={() => { setSelectedGroupId(''); setSelectedCategoryId(''); returnToMenu(menuAnchor.current); }}>All groups</button>
+            {menuGroups.map(group => <button key={group.id} type="button" className={selectedGroupId === group.id ? 'active' : ''} aria-pressed={selectedGroupId === group.id} aria-current={!selectedGroupId && currentSection?.group === group.id ? 'location' : undefined} onClick={() => { setSelectedGroupId(group.id); setSelectedCategoryId(''); returnToMenu(menuAnchor.current); }}>{group.name}</button>)}
+          </ScrollTabs>}
+          {menuGroups.length > 0 && <ScrollTabs className="qr-menu-category-nav" label="Menu categories">
+            <button type="button" className={!selectedCategoryId ? 'active' : ''} aria-pressed={!selectedCategoryId} onClick={() => { setSelectedCategoryId(''); returnToMenu(menuAnchor.current); }}>All categories</button>
+            {menuGroups.filter(group => !selectedGroupId || group.id === selectedGroupId).flatMap(group => group.categories.map(category => <button key={`${group.id}-${category.id}`} type="button" className={selectedCategoryId === category.id ? 'active' : ''} aria-pressed={selectedCategoryId === category.id} aria-current={!selectedCategoryId && currentSection?.group === group.id && currentSection.category === category.id ? 'location' : undefined} onClick={() => { setSelectedCategoryId(category.id); returnToMenu(menuAnchor.current); }}>{category.name}</button>))}
+          </ScrollTabs>}
+        </div>
+        {menuGroups.length > 0 && <p className="qr-menu-count" aria-live="polite">Showing {visibleDishCount} {visibleDishCount === 1 ? 'dish' : 'dishes'}</p>}
         {visibleGroups.length ? visibleGroups.map(group => <section className="qr-menu-group" id={`qr-menu-group-${group.id}`} key={group.id}>
           <h3>{group.name}</h3>
-          {group.categories.map(category => <section className="qr-menu-category" id={`qr-menu-category-${category.id}`} key={category.id}>
+          {group.categories.map(category => <section className="qr-menu-category" data-menu-group={group.id} data-menu-category={category.id} id={`qr-menu-category-${group.id}-${category.id}`} key={category.id}>
           <div className="qr-category-heading"><h4>{category.name}</h4>{category.imageId && <img className="qr-category-image" loading="lazy" src={`/api/qr/public/${encodeURIComponent(token)}/images/CATEGORY/${category.imageId}`} alt={`${category.name} category`} />}</div>
             {category.items.map(item => <article className="qr-menu-item" key={item.id}>
               <MenuItemImage className="qr-menu-item-image" src={item.image_id ? `/api/qr/public/${encodeURIComponent(token)}/images/ITEM/${item.image_id}` : null} alt={item.name} />
@@ -301,11 +347,11 @@ export default function QrGuestPage({ token }: { token: string }) {
               </div>
             </article>)}
           </section>)}
-        </section>) : menuGroups.length ? <p className="qr-menu-no-results">No dishes are available in this section.</p> : table?.items.length ? <p className="qr-menu-no-results">No menu items match “{search}”. Try another name or category.</p> : <p>No menu items are available at this table yet.</p>}
+        </section>) : search ? <p className="qr-menu-no-results">No menu items match “{search}”. Try another name or category.</p> : menuGroups.length ? <p className="qr-menu-no-results">No dishes are available in this section.</p> : <p>No menu items are available at this table yet.</p>}
       </section>
       {quantity > 0 && !cartMinimized && <button type="button" className="qr-cart-scrim" aria-label="Close cart" onClick={() => setCartMinimized(true)} />}
-      {quantity > 0 && cartMinimized && <button type="button" className="qr-cart-floating-toggle" aria-label={`Open cart with ${quantity} ${quantity === 1 ? 'item' : 'items'}`} onClick={() => setCartMinimized(false)}><ShoppingCart size={22} /><span>Cart</span><b>{quantity}</b><strong>{money(total, table?.currency || 'INR')}</strong></button>}
-      {quantity > 0 && <section className={`card qr-cart${cartMinimized ? ' minimized' : ''}`} aria-label="Your cart" aria-expanded={!cartMinimized}>
+      {quantity > 0 && cartMinimized && <button ref={cartButton} type="button" className="qr-cart-floating-toggle" aria-label={`Open cart with ${quantity} ${quantity === 1 ? 'item' : 'items'}`} onClick={() => setCartMinimized(false)}><ShoppingCart size={22} /><span>Cart</span><b>{quantity}</b><strong>{money(total, table?.currency || 'INR')}</strong></button>}
+      {quantity > 0 && <section ref={cartPanel} tabIndex={-1} role={cartMinimized ? undefined : 'dialog'} aria-modal={cartMinimized ? undefined : true} className={`card qr-cart${cartMinimized ? ' minimized' : ''}`} aria-label="Your cart" aria-expanded={!cartMinimized}>
         <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><ShoppingBag size={17} />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>{cartMinimized ? money(total, table?.currency || 'INR') : 'Review before sending'}</span><button type="button" className="qr-cart-toggle" aria-label={cartMinimized ? 'Expand cart' : 'Close cart'} onClick={() => setCartMinimized(value => !value)}>{cartMinimized ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button></div>
         {!cartMinimized && <><div className="qr-cart-lines">{cartItems.map(({ item, line }) => <article className="qr-cart-item" key={line.key}>
           <div className="qr-cart-item-copy"><strong>{item.name}</strong><span>{item.group_name} · {item.category_name}</span>{line.variant && <span>{line.variant}</span>}{line.modifiers.length > 0 && <span>+ {line.modifiers.join(', ')}</span>}<span>{money(priceFor(item, line.variant, line.modifiers), table?.currency || 'INR')} each</span></div>
