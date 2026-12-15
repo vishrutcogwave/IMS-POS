@@ -33,12 +33,13 @@ type MenuGroup = { id: string; name: string; categories: MenuCategory[] };
 function CustomerPageShowcase({ page, token, outletName }: { page?: CustomerPage; token: string; outletName: string }) {
   const images = page?.images || [];
   const [active, setActive] = useState(0);
+  const [portrait, setPortrait] = useState(false);
   useEffect(() => { setActive(0); }, [token, images.length]);
   if (!images.length && !page?.instagramUrl && !page?.facebookUrl && !page?.whatsappUrl) return null;
   const move = (delta: number) => setActive(index => (index + delta + images.length) % images.length);
   return <section className="customer-showcase" aria-label={`${outletName} highlights`}>
-    {images.length > 0 && <div className="customer-showcase-slider">
-      <img src={`/api/qr/public/${encodeURIComponent(token)}/customer-page/images/${images[active]?.id}`} alt={`${outletName} highlight ${active + 1}`} />
+    {images.length > 0 && <div className={`customer-showcase-slider${portrait ? " portrait" : ""}`}>
+      <img key={images[active]?.id} onLoad={event => setPortrait(event.currentTarget.naturalHeight > event.currentTarget.naturalWidth)} src={`/api/qr/public/${encodeURIComponent(token)}/customer-page/images/${images[active]?.id}`} alt={`${outletName} highlight ${active + 1}`} />
       {images.length > 1 && <>
         <button type="button" className="customer-slide-arrow previous" aria-label="Previous photo" onClick={() => move(-1)}>‹</button>
         <button type="button" className="customer-slide-arrow next" aria-label="Next photo" onClick={() => move(1)}>›</button>

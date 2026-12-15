@@ -7,6 +7,7 @@ import './inventory.css';
 import './readable-type.css';
 import './classic-ticket.css';
 import './navigation-ux.css';
+import './responsive-review.css';
 
 if (/^\/platform\/?$/.test(window.location.pathname)) window.history.replaceState(null, '', '/');
 createRoot(document.getElementById('root')!).render(<App />);

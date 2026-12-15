@@ -209,7 +209,7 @@
 
 /* Mobile ordering carts: reachable without scrolling to the bottom of the menu */
 .mobile-cart-toggle,.mobile-cart-scrim,.mobile-cart-close,.qr-cart-floating-toggle,.qr-cart-scrim{display:none}
-@media(max-width:680px){
+@media(max-width:1080px){
   .pos-workspace{position:relative;overflow:visible}
   .pos-workspace>.cart-pane{display:none}
   .pos-workspace>.cart-pane.mobile-cart-open{position:fixed;z-index:92;inset:auto 9px max(9px,env(safe-area-inset-bottom));display:flex;width:auto;max-height:min(88dvh,760px);min-height:0;overflow:hidden;flex-direction:column;border:1px solid #e2cbb3;border-radius:17px;background:#fffdf9;box-shadow:0 18px 55px #27180f45}

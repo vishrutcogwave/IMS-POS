@@ -222,42 +222,6 @@ export function QrRequestsPage() {
       <p className="muted">{outletFilter === ALL_OUTLETS ? `Showing requests and QR links from all ${activeOutlets.length} accessible outlets in ${branchId === 'ALL' ? 'your selected view' : session.branches?.find(branch => branch.id === branchId)?.name || 'this branch'}.` : `Showing requests and tables for ${activeOutlets[0]?.name}.`}</p>
     </section>}
 
-    {canManageQr && !!activeOutlets.length && <section className="card">
-      <h2>Table QR links</h2>
-      <p>Create a link for a table, or view and print its active QR without changing the link.</p>
-      <div className="form-grid">
-        <Field label="Outlet · table">
-          <select value={selectedTable} onChange={event => { setSelectedTable(event.target.value); setNewUrl(''); }}>
-            <option value="">Select a table</option>
-            {tableOptions.map(({ outlet, table }) => <option key={tableKey(outlet.id, table.id)} value={tableKey(outlet.id, table.id)}>
-              {outletFilter === ALL_OUTLETS ? `${outlet.name} · ${table.section} · ${table.name}` : `${table.section} · ${table.name}`}
-            </option>)}
-          </select>
-        </Field>
-        <div className="field"><span>&nbsp;</span><Button disabled={!selectedTableOption || busy} busy={busy} onClick={() => void makeLink()}><Link2 size={16} />Create / rotate link</Button></div>
-      </div>
-      {newUrl && selectedTableOption && <div className="notice info qr-ready qr-print-target">
-        <div><strong>{selectedTableOption.outlet.name} · {selectedTableOption.table.section} · {selectedTableOption.table.name}</strong>
-          <div className="qr-link-output"><a href={newUrl} target="_blank" rel="noreferrer">{newUrl}</a>
-            <Button className="secondary" onClick={() => void navigator.clipboard.writeText(newUrl)}><Copy size={15} />Copy link</Button>
-            <Button className="secondary" onClick={() => window.open(newUrl, '_blank', 'noopener,noreferrer')}><ExternalLink size={15} />Open</Button>
-            <Button className="secondary" onClick={() => window.print()}><Printer size={15} />Print QR</Button>
-          </div>
-          <small>Customer orders stay pending until a staff member accepts them.</small>
-        </div>
-        <img className="table-qr-image" alt={`Scannable QR code for ${selectedTableOption.outlet.name}, ${selectedTableOption.table.section}, ${selectedTableOption.table.name}`} src={'data:image/svg+xml,' + encodeURIComponent(qrSvgData(newUrl))} />
-      </div>}
-      {codes.length > 0 && <div className="table-scroll mobile-card-table"><table className="data-table"><thead><tr>
-        {outletFilter === ALL_OUTLETS && <th>Outlet</th>}<th>Table</th><th>Section</th><th>Link</th><th>Action</th>
-      </tr></thead><tbody><PaginatedRows rows={codes} columns={outletFilter === ALL_OUTLETS ? 5 : 4} renderRow={code => <tr key={code.id}>
-        {outletFilter === ALL_OUTLETS && <td data-label="Outlet">{code.outlet_name}</td>}<td data-label="Table">{code.table_name}</td><td data-label="Section">{code.table_section || 'Tables'}</td><td data-label="Link">{code.link_active ? 'Active' : 'Disabled'}</td>
-        <td data-label="Actions">{code.link_active && <div className="heading-actions">
-          {code.can_reprint ? <Button className="secondary" disabled={busy} onClick={() => void showQrLink(code)}><Printer size={15} />View / print</Button> : <span className="muted">Reprint unavailable for this older link. Create / rotate to replace it.</span>}
-          <Button className="subtle" disabled={busy} onClick={async () => { setBusy(true); try { await api.disableQrCode(code.id); await refreshCodes(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable the link.'); } finally { setBusy(false); } }}><X size={15} />Disable</Button>
-        </div>}</td>
-      </tr>} /></tbody></table></div>}
-    </section>}
-
     {!!activeOutlets.length && <section className="card">
       <div className="section-heading"><div><h2>Guest requests</h2><p>Refreshes automatically every five seconds.</p></div></div>
       {!can('ORDER') && <div className="notice info">This login can handle QR requests. Assign the regular Order permission too if this staff member should open accepted orders and send their KOTs.</div>}
@@ -300,5 +264,40 @@ export function QrRequestsPage() {
         </article>;
       })}</div> : <Empty title={requestSection === 'completed' ? 'No completed requests yet' : 'No guest requests yet'} text={requestSection === 'completed' ? completedSearch ? 'No completed requests match that search.' : 'Completed and declined requests will appear here.' : 'New order and bill requests from the selected outlet scope will appear here.'} />}
     </section>}
+
+    {canManageQr && !!activeOutlets.length && <details className="card qr-links-panel"><summary>Table QR links · manage and print</summary>
+      <p>Create a link for a table, or view and print its active QR without changing the link.</p>
+      <div className="form-grid">
+        <Field label="Outlet · table">
+          <select value={selectedTable} onChange={event => { setSelectedTable(event.target.value); setNewUrl(''); }}>
+            <option value="">Select a table</option>
+            {tableOptions.map(({ outlet, table }) => <option key={tableKey(outlet.id, table.id)} value={tableKey(outlet.id, table.id)}>
+              {outletFilter === ALL_OUTLETS ? `${outlet.name} · ${table.section} · ${table.name}` : `${table.section} · ${table.name}`}
+            </option>)}
+          </select>
+        </Field>
+        <div className="field"><span>&nbsp;</span><Button disabled={!selectedTableOption || busy} busy={busy} onClick={() => void makeLink()}><Link2 size={16} />Create / rotate link</Button></div>
+      </div>
+      {newUrl && selectedTableOption && <div className="notice info qr-ready qr-print-target">
+        <div><strong>{selectedTableOption.outlet.name} · {selectedTableOption.table.section} · {selectedTableOption.table.name}</strong>
+          <div className="qr-link-output"><a href={newUrl} target="_blank" rel="noreferrer">{newUrl}</a>
+            <Button className="secondary" onClick={() => void navigator.clipboard.writeText(newUrl)}><Copy size={15} />Copy link</Button>
+            <Button className="secondary" onClick={() => window.open(newUrl, '_blank', 'noopener,noreferrer')}><ExternalLink size={15} />Open</Button>
+            <Button className="secondary" onClick={() => window.print()}><Printer size={15} />Print QR</Button>
+          </div>
+          <small>Customer orders stay pending until a staff member accepts them.</small>
+        </div>
+        <img className="table-qr-image" alt={`Scannable QR code for ${selectedTableOption.outlet.name}, ${selectedTableOption.table.section}, ${selectedTableOption.table.name}`} src={'data:image/svg+xml,' + encodeURIComponent(qrSvgData(newUrl))} />
+      </div>}
+      {codes.length > 0 && <div className="table-scroll mobile-card-table"><table className="data-table"><thead><tr>
+        {outletFilter === ALL_OUTLETS && <th>Outlet</th>}<th>Table</th><th>Section</th><th>Link</th><th>Action</th>
+      </tr></thead><tbody><PaginatedRows rows={codes} columns={outletFilter === ALL_OUTLETS ? 5 : 4} renderRow={code => <tr key={code.id}>
+        {outletFilter === ALL_OUTLETS && <td data-label="Outlet">{code.outlet_name}</td>}<td data-label="Table">{code.table_name}</td><td data-label="Section">{code.table_section || 'Tables'}</td><td data-label="Link">{code.link_active ? 'Active' : 'Disabled'}</td>
+        <td data-label="Actions">{code.link_active && <div className="heading-actions">
+          {code.can_reprint ? <Button className="secondary" disabled={busy} onClick={() => void showQrLink(code)}><Printer size={15} />View / print</Button> : <span className="muted">Reprint unavailable for this older link. Create / rotate to replace it.</span>}
+          <Button className="subtle" disabled={busy} onClick={async () => { setBusy(true); try { await api.disableQrCode(code.id); await refreshCodes(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable the link.'); } finally { setBusy(false); } }}><X size={15} />Disable</Button>
+        </div>}</td>
+      </tr>} /></tbody></table></div>}
+    </details>}
   </div>;
 }

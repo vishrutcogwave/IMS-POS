@@ -152,6 +152,55 @@ async function documentWidth(page) {
   return page.evaluate(() => document.documentElement.scrollWidth);
 }
 
+test('receipt preview keeps five-digit prices and totals intact', async ({ page }) => {
+  await signIn(page);
+  const bill = { id: 'layout', bill_number: 'TEST-123', order_number: 'TEST', created_at: new Date().toISOString(),
+    status: 'PAID', total: 12790.12, subtotal: 12937, discount: 146.88, tax: 0,
+    items: [{ name: 'Long name for a bottle', quantity: 1, unit_price: 12937, total: 12790.12 }] };
+  await page.route('**/api/bills?*', route => route.fulfill({ json: [bill] }));
+  await page.route('**/api/bills/layout', route => route.fulfill({ json: bill }));
+  await openPage(page, 'Bills');
+  await page.locator('.bills-card tbody button').first().click();
+  const amounts = page.locator('.receipt-table tbody .align-right');
+  await expect(amounts).toHaveCount(2);
+  for (const width of [320, 390, 730, 1440]) {
+    await page.setViewportSize({ width, height: 780 });
+    expect(await amounts.evaluateAll(cells => cells.every(cell => {
+      const range = document.createRange();
+      range.selectNodeContents(cell);
+      const rect = range.getBoundingClientRect();
+      return range.getClientRects().length === 1 && rect.right <= cell.closest('.receipt').getBoundingClientRect().right
+        && rect.left >= cell.previousElementSibling.getBoundingClientRect().right - 1;
+    })), 'amount alignment at ' + width).toBe(true);
+  }
+});
+
+test('staff can adjust their own local order and reach KOT and billing controls', async ({ page }) => {
+  await signIn(page);
+  const order = await createLocalFloorOrder(page);
+  await openPage(page, 'Tables');
+  await page.getByRole('button', { name: 'Resume latest order at ' + order.table_name, exact: true }).click();
+  const cart = page.locator('.cart-pane');
+  for (const width of [390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 760 });
+    if (width <= 1080) await page.locator('.mobile-cart-toggle').click();
+    await expect(cart).toBeVisible();
+    await expect(cart.locator('.cart-quantity')).toHaveText('1');
+    if (width === 768) {
+      await cart.getByRole('button', { name: /^Increase / }).click();
+      await expect(cart.locator('.cart-quantity')).toHaveText('2');
+      await cart.getByRole('button', { name: /^Decrease / }).click();
+      await expect(cart.locator('.cart-quantity')).toHaveText('1');
+    }
+    for (const name of [/Send KOT/, /Create bill/]) {
+      const button = cart.getByRole('button', { name });
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport();
+    }
+    if (width <= 1080) await page.keyboard.press('Escape');
+  }
+});
+
 test('all Masters sections stay within the viewport on mobile and desktop', async ({ page }) => {
   const settings = [
     'Branches & outlets', 'Tables', 'Customer page', 'Groups', 'Categories', 'Items', 'Units', 'Taxes',
@@ -163,23 +212,20 @@ test('all Masters sections stay within the viewport on mobile and desktop', asyn
   page.on('pageerror', error => pageErrors.push(error.message));
   await signIn(page);
   await openPage(page, 'Masters');
-  await expect(page.locator('.settings-tabs').getByRole('button')).toHaveCount(settings.length);
-
-  for (const name of settings) {
-    const tab = page.locator('#main-content').getByRole('button', { name, exact: true });
-    if (!(await tab.isVisible())) continue;
-    await tab.click();
-    await expect(tab).toHaveClass(/active/);
-    await expect.poll(() => documentWidth(page), `${name} overflows at 320px`).toBeLessThanOrEqual(321);
-  }
-
-  for (const width of [390, 768, 1440]) {
+  const picker = page.getByLabel('Master section');
+  await expect(picker.locator('option')).toHaveCount(settings.length);
+  for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     for (const name of settings) {
-      const tab = page.locator('#main-content').getByRole('button', { name, exact: true });
-      if (!(await tab.isVisible())) continue;
-      await tab.click();
-      await expect.poll(() => documentWidth(page), `${name} overflows at ${width}px`).toBeLessThanOrEqual(width + 1);
+      if (width <= 1100) {
+        await picker.selectOption({ label: name });
+        await expect(picker.locator('option:checked')).toHaveText(name);
+      } else {
+        const tab = page.locator('.settings-tabs').getByRole('button', { name, exact: true });
+        await tab.click();
+        await expect(tab).toHaveClass(/active/);
+      }
+      await expect.poll(() => documentWidth(page), name + ' at ' + width).toBeLessThanOrEqual(width + 1);
     }
   }
   expect(pageErrors, 'browser runtime errors while switching Masters sections').toEqual([]);
@@ -210,14 +256,15 @@ test('every inventory and POS report tab renders without mobile page overflow', 
   }
 
   await openPage(page, 'Reports');
-  const reportTabs = page.getByRole('tablist', { name: 'POS reports' }).getByRole('tab');
+  const picker = page.getByLabel('Report', { exact: true });
+  const reportTabs = picker.locator('option');
   const count = await reportTabs.count();
   expect(count, 'all POS report types should be reachable').toBeGreaterThanOrEqual(19);
   for (let index = 0; index < count; index++) {
     const tab = reportTabs.nth(index);
     const name = (await tab.innerText()).trim();
-    await tab.click();
-    await expect(tab).toHaveAttribute('aria-selected', 'true');
+    await picker.selectOption({ index });
+    await expect(page.locator('#pos-report-filters h2')).toHaveText(name);
     await expect.poll(() => documentWidth(page), `Report ${name} overflows`).toBeLessThanOrEqual(321);
   }
   expect(pageErrors, 'browser runtime errors while switching inventory and report tabs').toEqual([]);

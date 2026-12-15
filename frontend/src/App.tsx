@@ -160,7 +160,7 @@ class PageBoundary extends Component<{ children: ReactNode }, { failed: boolean 
 function BranchPrintFeedback({ state }: { state: BranchPrintState }) {
   const labels = { QUEUED: 'Queued', SENT_TO_PRINTER: 'Sent to printer', FAILED: 'Failed', NEEDS_REVIEW: 'Needs review' };
   const important = state.jobs.filter(job => job.status === 'NEEDS_REVIEW' || job.status === 'FAILED');
-  return <section className="card" aria-label="Branch print status">
+  return <section className="branch-print-feedback" aria-label="Branch print status">
     {!state.online && <p className="notice warning">Branch print PC is offline. Jobs stay queued until it reconnects or they expire.</p>}
     {important.length > 0 && <div className="notice warning" role="status">
       {important.slice(0,3).map(job => <p key={job.id}>{job.document_type.replace('_',' ')} · {labels[job.status]}{job.error ? ' · '+job.error : ''}

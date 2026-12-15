@@ -64,7 +64,12 @@ test('staff ordering controls remain reachable on a phone', async ({ page }) => 
     await page.evaluate(() => window.scrollTo(0, 900));
     await expect.poll(() => page.locator('.pos-group-tabs').evaluate(el => el.getBoundingClientRect().top)).toBeLessThanOrEqual(1);
     await expect(page.getByLabel('Search menu items')).toBeInViewport();
-    await expect(page.locator('.category-rail')).toBeInViewport();
+    await expect(page.getByLabel('Menu category')).toBeInViewport();
+    const category = page.getByLabel('Menu category');
+    if (await category.locator('option').count() > 1) {
+      await category.selectOption({ index: 1 });
+      await expect(category).toHaveValue(await category.locator('option').nth(1).getAttribute('value'));
+    }
     await page.getByLabel('Search menu items').fill('naan');
     await expect(page.getByLabel('Search menu items')).toBeFocused();
   } finally {

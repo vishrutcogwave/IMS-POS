@@ -1,4 +1,5 @@
 import { ReturnToFilters } from './ScrollTabs';
+import { SectionPicker } from './ResponsiveSections';
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowRight, Banknote, ChartNoAxesCombined, ChevronLeft, ChevronRight, Clock3, CreditCard, FileSpreadsheet, FileText, LayoutGrid, Plus, Printer, ReceiptText, RefreshCw, Search, Users } from 'lucide-react';
@@ -70,6 +71,9 @@ function BillChangeRecord({ row, format }: { row: Record<string, unknown>; forma
 function OwnerLiveFloor({ branchId, outlets }: { branchId: string; outlets: Outlet[] }) {
   const format = useMoney();
   const accessibleOutlets = outlets.filter(outlet => branchId === 'ALL' || outlet.branch_id === branchId);
+  const [liveOnly, setLiveOnly] = useState(false);
+  const [liveSection, setLiveSection] = useState('');
+  useEffect(() => setLiveSection(''), [branchId]);
   const outletKey = accessibleOutlets.map(outlet => outlet.id).sort().join(',');
   const state = useLoad(async () => Promise.all(accessibleOutlets.map(async outlet => {
     const [catalog, orders] = await Promise.all([api.catalog(outlet.id), api.orders(outlet.id)]);
@@ -105,18 +109,20 @@ function OwnerLiveFloor({ branchId, outlets }: { branchId: string; outlets: Outl
         <div><span>Items awaiting KOT</span><strong>{awaitingKotCount}</strong></div>
         <div><span>Unpaid bills</span><strong>{unpaidBillCount}</strong></div>
       </div>
+      <div className="review-filter-bar"><label className="field"><span>Section</span><select value={liveSection} onChange={event => setLiveSection(event.target.value)}><option value="">All sections</option>{[...new Set(snapshots.flatMap(snapshot => snapshot.tables.map(table => table.section?.trim() || 'Tables')))].map(section => <option key={section}>{section}</option>)}</select></label><label className="check-field"><input type="checkbox" checked={liveOnly} onChange={event => setLiveOnly(event.target.checked)} /> Show tables in service only</label><a className="text-button" href="#owner-audit-title">Jump to bill changes ↓</a></div>
       {snapshots.map(({ outlet, tables, orders }) => {
         const ordersByTable = new Map<string, Order[]>();
         for (const order of orders) if (order.table_id) ordersByTable.set(order.table_id, [...(ordersByTable.get(order.table_id) || []), order]);
         const sections = new Map<string, RestaurantTable[]>();
         for (const table of [...tables].sort((a, b) => (a.section_order ?? 0) - (b.section_order ?? 0) || (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name, undefined, { numeric: true }))) {
+          if (liveOnly && !ordersByTable.has(table.id) && !(table.pending_bills || []).some(b => b.status === 'OPEN' || Number(b.balance_due) > 0.005)) continue;
           const section = table.section?.trim() || 'Tables';
           sections.set(section, [...(sections.get(section) || []), table]);
         }
         return <div className="owner-live-outlet" key={outlet.id}>
           <div className="owner-live-outlet-title"><div><h3>{outlet.name}</h3><span>{outlet.branch_name || 'Branch'} · {tables.length} tables</span></div><span className="owner-live-live"><i />Live</span></div>
-          {tables.length ? [...sections.entries()].map(([section, sectionTables]) => <section className="owner-live-section" key={`${outlet.id}-${section}`}>
-            <h4>{section}</h4>
+          {tables.length ? [...sections.entries()].filter(([section]) => !liveSection || section === liveSection).map(([section, sectionTables]) => <details open className="owner-live-section" key={`${outlet.id}-${section}`}>
+            <summary>{section} · {sectionTables.length} tables</summary>
             <div className="owner-live-grid">{sectionTables.map(table => {
               const tableOrders = ordersByTable.get(table.id) || [];
               const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
@@ -140,7 +146,7 @@ function OwnerLiveFloor({ branchId, outlets }: { branchId: string; outlets: Outl
                 {pendingBills.length > 0 && <div className="owner-live-bills"><strong><ReceiptText size={14} /> Awaiting payment</strong>{pendingBills.map(bill => <div key={bill.id}><span>#{bill.bill_number}</span><b>{format(bill.balance_due)}</b></div>)}</div>}
               </article>;
             })}</div>
-          </section>) : <Empty title="No tables configured" text="Add tables to this outlet to see its live floor." />}
+          </details>) : <Empty title="No tables configured" text="Add tables to this outlet to see its live floor." />}
         </div>;
       })}
       <p className="owner-live-footnote"><Clock3 size={14} />Live floor is view-only. Order and bill changes remain in their usual workspace screens.</p>
@@ -157,9 +163,12 @@ export function TablesPage() {
   const outletKey = branchOutlets.map(outlet => outlet.id).join(',');
   const state = useLoad(() => Promise.all(branchOutlets.map(async outlet => ({ outlet, catalog: await api.catalog(outlet.id) }))), [branchId, outletKey]);
   const [search, setSearch] = useState('');
+  const [sectionFilter, setSectionFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  useEffect(() => { setSectionFilter(''); setActiveOutletId('ALL'); }, [branchId]);
   const outletTables = (state.data ?? []).map(({ outlet, catalog }) => ({
     outlet,
-    tables: catalog.tables.filter(table => `${table.name} ${table.section || ''}`.toLowerCase().includes(search.toLowerCase())),
+    tables: catalog.tables.filter(table => `${table.name} ${table.section || ''}`.toLowerCase().includes(search.toLowerCase()) && (!sectionFilter || (table.section?.trim() || 'Tables') === sectionFilter) && (statusFilter === 'ALL' || (statusFilter === 'BUSY' ? !!table.active_order_id : !table.active_order_id))),
   }));
   const allTables = outletTables.flatMap(group => group.tables);
   const { loading, reload } = state;
@@ -207,7 +216,7 @@ export function TablesPage() {
   return <div className="page"><PageHeader title="Tables" description={`Outlets and tables in ${branchName}.`} actions={<Refresh onClick={state.reload} busy={state.loading} />} />
     {!branchOutlets.length && !state.loading && !state.error ? <Empty title="No outlets in this branch" text="This branch has no service outlets assigned to your login. Ask the owner to add an outlet or update your outlet access in Masters." action={can('SETTINGS') ? <Button onClick={() => navigate({ page: 'settings' })}>Open Masters <ArrowRight size={17} /></Button> : undefined} /> : <>
       <div className="floor-summary"><div><span className="status-dot available" /><strong>{displayedTables.filter(table => !table.active_order_id).length}</strong> available</div><div><span className="status-dot occupied" /><strong>{displayedTables.filter(table => table.active_order_id).length}</strong> in service</div><div><Users size={16} /><strong>{displayedTables.reduce((sum, table) => sum + table.seats, 0)}</strong> configured seats</div></div>
-      <div className="toolbar"><div className="search-box"><Search size={17} /><input aria-label="Find a table" placeholder="Find a table…" value={search} onChange={event => setSearch(event.target.value)} /></div></div>
+      <div className="toolbar review-filter-bar"><div className="search-box"><Search size={17} /><input aria-label="Find a table" placeholder="Find a table…" value={search} onChange={event => setSearch(event.target.value)} /></div><label className="field"><span>Section</span><select value={sectionFilter} onChange={event => setSectionFilter(event.target.value)}><option value="">All sections</option>{[...new Set((state.data || []).flatMap(group => group.catalog.tables.map(table => table.section?.trim() || 'Tables')))].map(section => <option key={section}>{section}</option>)}</select></label><label className="field"><span>Table status</span><select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="FREE">Available</option><option value="BUSY">In service</option></select></label></div>
       {branchOutlets.length > 1 && <div className="tabs floor-outlet-tabs" aria-label="Filter by outlet">
         <button type="button" className={activeOutletId === 'ALL' ? 'active' : ''} onClick={() => setActiveOutletId('ALL')}>
           All outlets <span>{allTables.length}</span>
@@ -219,7 +228,7 @@ export function TablesPage() {
           </button>;
         })}
       </div>}
-      {state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !state.data ? <Loading text="Loading outlets and tables…" /> : displayedGroups.map(({ outlet, tables }) => <section className="branch-floor-outlet" key={outlet.id}><div className="section-heading"><div><h2>{outlet.name} {branchId === 'ALL' && outlet.branch_name ? <small className="muted"> · {outlet.branch_name}</small> : null}</h2><p>{tables.length} {tables.length === 1 ? 'table' : 'tables'} · {outlet.service_modes?.map(label).join(' · ') || 'Service outlet'}</p></div></div>{tables.length ? sectionGroups(tables).map(({ section, tables: sectionTables }) => <section className="floor-section-group" key={section} aria-label={`${section} section`}><div className="floor-section-heading"><h3>{section}</h3><span>{sectionTables.length} {sectionTables.length === 1 ? 'table' : 'tables'}</span></div><div className="table-grid">{sectionTables.map(table => renderTable(table, outlet.id))}</div></section>) : <p className="muted branch-floor-empty">{search ? 'No table in this outlet matches your search.' : 'No tables configured for this outlet yet.'}</p>}</section>)}
+      {state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !state.data ? <Loading text="Loading outlets and tables…" /> : displayedGroups.map(({ outlet, tables }) => <section className="branch-floor-outlet" key={outlet.id}><div className="section-heading"><div><h2>{outlet.name} {branchId === 'ALL' && outlet.branch_name ? <small className="muted"> · {outlet.branch_name}</small> : null}</h2><p>{tables.length} {tables.length === 1 ? 'table' : 'tables'} · {outlet.service_modes?.map(label).join(' · ') || 'Service outlet'}</p></div></div>{tables.length ? sectionGroups(tables).map(({ section, tables: sectionTables }) => <section className="floor-section-group" key={section} aria-label={`${section} section`}><div className="floor-section-heading"><h3>{section}</h3><span>{sectionTables.length} {sectionTables.length === 1 ? 'table' : 'tables'}</span></div><div className="table-grid">{sectionTables.map(table => renderTable(table, outlet.id))}</div></section>) : <p className="muted branch-floor-empty">{search || sectionFilter || statusFilter !== 'ALL' ? 'No table in this outlet matches your search.' : 'No tables configured for this outlet yet.'}</p>}</section>)}
       {!state.loading && !state.error && branchOutlets.length > 0 && displayedTables.length === 0 && search && <Empty title="No matching tables" text="Try a table name or section." />}
     </>}
   </div>;
@@ -328,6 +337,7 @@ function reportValue(field: string, value: unknown, timezone: string | undefined
 }
 export function ReportsPage() {
   const { session, branchId, branchName, outlet, can } = useWorkspace();
+  const [reportQuery, setReportQuery] = useState('');
   const [type, setType] = useState<ReportType>('chance-sheet');
   const [range, setRange] = useDateRange(); const [page, setPage] = useState(0); const [outletFilter, setOutletFilter] = useState('ALL');
   const [tableId, setTableId] = useState(''); const [fromTime, setFromTime] = useState('00:00'); const [toTime, setToTime] = useState('23:59');
@@ -402,8 +412,10 @@ export function ReportsPage() {
       totals: full.totals, chanceSheet: type === 'chance-sheet', outletSummary: full.outletSummary, paymentSummary: full.paymentSummary });
   }, `${format === 'pdf' ? 'PDF' : 'Excel'} report downloaded for ${scopeName}.`);
   const outletSummaryColumns = ['name','bill_count','sale','tax','cgst','sgst','grand'];
-  return <div className="page report-page"><PageHeader eyebrow="KNOW YOUR RESTAURANT" title="Clarity, on the record." description="Outlet-level sales and audit reports, with printable exports for your records." actions={<div className="report-download-actions"><Button className="secondary" onClick={() => exportAction('pdf')} busy={action.busy} disabled={action.blocked || (type === 'table-bills' && !tableId)}><FileText size={16} />Download PDF</Button><Button onClick={() => exportAction('excel')} busy={action.busy} disabled={action.blocked || (type === 'table-bills' && !tableId)}><FileSpreadsheet size={16} />Download Excel</Button></div>} />
-    <div className="report-page-body"><nav className="inventory-tabs report-type-tabs" role="tablist" aria-label="POS reports">{reportTypes.map(t => <button key={t} id={`pos-report-tab-${t}`} type="button" role="tab" aria-selected={t === type} aria-controls="pos-report-panel" className={t === type ? 'active' : ''} onClick={() => { setType(t); setPage(0); }}><ReceiptText size={16} />{reportLabel(t)}</button>)}</nav>
+  return <div className="page report-page"><PageHeader eyebrow="KNOW YOUR RESTAURANT" title="Reports" description="Outlet-level sales and audit reports, with printable exports for your records." actions={<div className="report-download-actions"><Button className="secondary" onClick={() => exportAction('pdf')} busy={action.busy} disabled={action.blocked || (type === 'table-bills' && !tableId)}><FileText size={16} />Download PDF</Button><Button onClick={() => exportAction('excel')} busy={action.busy} disabled={action.blocked || (type === 'table-bills' && !tableId)}><FileSpreadsheet size={16} />Download Excel</Button></div>} />
+    <div className="report-page-body">
+      <div className="search-box report-type-search"><Search size={16} /><input type="search" aria-label="Find a report" placeholder="Find a report…" value={reportQuery} onChange={event => setReportQuery(event.target.value)} /></div>
+      <SectionPicker label="Report" value={type} choices={reportTypes.filter(t => t === type || reportLabel(t).toLowerCase().includes(reportQuery.trim().toLowerCase())).map(t => ({ value: t, label: reportLabel(t) }))} onChange={value => { setReportQuery(''); setType(value as ReportType); setPage(0); }} /><nav className="inventory-tabs report-type-tabs" role="tablist" aria-label="POS reports">{reportTypes.map(t => <button key={t} hidden={!!reportQuery && !reportLabel(t).toLowerCase().includes(reportQuery.trim().toLowerCase())} id={`pos-report-tab-${t}`} type="button" role="tab" aria-selected={t === type} aria-controls="pos-report-panel" className={t === type ? 'active' : ''} onClick={() => { setReportQuery(''); setType(t); setPage(0); }}><ReceiptText size={16} />{reportLabel(t)}</button>)}</nav>
       <section className="report-content" id="pos-report-panel" role="tabpanel" aria-labelledby={`pos-report-tab-${type}`}><ReturnToFilters target="pos-report-filters" /><div id="pos-report-filters" tabIndex={-1} className="card report-filters"><div><h2>{reportLabel(type)}</h2><p>{scopeName} · {range.from} — {range.to}{type === 'table-bills' ? ` · ${fromTime}–${toTime}` : ''}</p></div><label className="field report-outlet-filter"><span>Outlet</span><select aria-label="Report outlet" value={outletFilter} onChange={event => { setOutletFilter(event.target.value); setPage(0); }}><option value="ALL">All outlets</option>{availableOutlets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><DateFilters value={range} onChange={value => { setRange(value); setPage(0); }} />
         {type === 'table-bills' && <div className="table-bill-filters"><label className="field"><span>Table</span><select aria-label="Table for bill report" value={tableId} onChange={event => { setTableId(event.target.value); setPage(0); }}><option value="">Choose a table</option>{tableOptions.map(item => <option key={item.table_id} value={item.table_id}>{item.table_section} · {item.table_name}{outletFilter === 'ALL' ? ` — ${item.outlet_name}` : ''}</option>)}</select></label><label className="field"><span>From time</span><input aria-label="From time" type="time" value={fromTime} onChange={event => { setFromTime(event.target.value); setPage(0); }} /></label><label className="field"><span>To time</span><input aria-label="To time" type="time" value={toTime} onChange={event => { setToTime(event.target.value); setPage(0); }} /></label></div>}
         {type === 'bill-reprints' && <label className="field report-search-filter"><span>Search bill number</span><input aria-label="Search bill number" value={billSearch} onChange={event => { setBillSearch(event.target.value); setPage(0); }} placeholder="Enter a bill number" /></label>}
@@ -415,7 +427,7 @@ export function ReportsPage() {
           {type === 'table-bills' && !tableId ? <Empty title="Choose a table" text="Select a table and date and time range to view its bills." /> : <>
           <div className="report-totals">{Object.entries(data.totals).map(([key, value]) => <div key={key}><span>{label(key)}</span><strong><ReportValue field={key} value={value} /></strong></div>)}</div>
           <div className="card report-table-card"><div className="section-heading"><h3>{data.totalElements.toLocaleString()} {data.totalElements === 1 ? 'bill' : 'bills'}</h3><Refresh onClick={state.reload} /></div>
-            {displayRows.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{reportColumns.map(column => <th key={column}>{column === 'print_action' ? 'Action' : label(column)}</th>)}</tr></thead><tbody>{displayRows.map((row, index) => <tr key={String(row.id ?? index)}>{columns.map(column => <td className={moneyColumns.has(column) ? 'align-right' : undefined} key={column}><ReportValue field={column} value={row[column] as Amount} timezone={outlet?.timezone} /></td>)}{type === 'bill-reprints' && <td>{row.status === 'OPEN' && can('PRINT_BILL') ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Print bill</Button> : row.status === 'PAID' && can('REPRINT_BILL') && Math.abs(Number(row.balance_due ?? 0)) < 0.005 ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Reprint receipt</Button> : <span className="muted small-text">—</span>}</td>}</tr>)}</tbody></table></div> : <Empty title="Nothing in this period" text="Choose a different date range, or return after restaurant activity has been recorded." />}
+            {displayRows.length ? <div className="table-scroll"><table className="data-table"><thead><tr>{reportColumns.map(column => <th key={column}>{column === 'print_action' ? 'Action' : label(column)}</th>)}</tr></thead><tbody>{displayRows.map((row, index) => <tr key={String(row.id ?? index)}>{columns.map(column => <td className={moneyColumns.has(column) || chanceMethods.includes(column) ? 'align-right' : undefined} key={column}><ReportValue field={chanceMethods.includes(column) ? 'amount' : column} value={row[column] as Amount} timezone={outlet?.timezone} /></td>)}{type === 'bill-reprints' && <td>{row.status === 'OPEN' && can('PRINT_BILL') ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Print bill</Button> : row.status === 'PAID' && can('REPRINT_BILL') && Math.abs(Number(row.balance_due ?? 0)) < 0.005 ? <Button className="subtle" disabled={action.busy} onClick={() => printBillFromReport(row)}><Printer size={15} />Reprint receipt</Button> : <span className="muted small-text">—</span>}</td>}</tr>)}</tbody></table></div> : <Empty title="Nothing in this period" text="Choose a different date range, or return after restaurant activity has been recorded." />}
             <div className="pagination"><span>Page {data.page + 1} of {Math.max(1, Math.ceil(data.totalElements / data.size))} · {data.size} per page</span><div><Button className="subtle" disabled={page === 0} onClick={() => setPage(value => value - 1)}><ChevronLeft size={16} />Previous</Button><Button className="subtle" disabled={(page + 1) * data.size >= data.totalElements} onClick={() => setPage(value => value + 1)}>Next<ChevronRight size={16} /></Button></div></div>
           </div></>}
           {type === 'chance-sheet' && <div className="chance-summary-grid"><section className="card"><div className="section-heading"><h3>Remarks Summary</h3></div>{data.paymentSummary?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>Particular</th><th className="align-right">Amount</th></tr></thead><tbody>{data.paymentSummary.map((row,index) => <tr key={index}><td>{outlet?.payment_method_labels?.[String(row.method ?? '')] || label(String(row.method ?? ''))}</td><td className="align-right"><ReportValue field="total" value={row.total} /></td></tr>)}</tbody></table></div> : <p className="muted">No payments or pending bills in this period.</p>}</section>
