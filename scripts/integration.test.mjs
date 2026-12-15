@@ -1664,6 +1664,10 @@ test('Platform administrator controls access and audits subscriptions without te
   order = await ok(resetOwner, '/orders/' + order.id + '/send', { version: order.version });
   order = await ok(resetOwner, '/orders/' + order.id + '/bills', { version: order.version });
   assert.ok(order.kots.length && order.bills.length);
+  let resetBill = await ok(resetOwner, `/bills/${order.bills[0].id}`);
+  resetBill = await ok(resetOwner, `/bills/${resetBill.id}/modify`, {
+    version: resetBill.version, reason: 'Reset-range audit fixture', discount: 1,
+  });
 
   // Exercise the destructive date-range reset against an isolated tenant before
   // the tenant itself is removed. Keep the master data and an out-of-range
@@ -1696,6 +1700,8 @@ test('Platform administrator controls access and audits subscriptions without te
   try {
     await dateDb.query('begin');
     await dateDb.query("select set_config('app.tenant_id',$1,true)", [id]);
+    await dateDb.query("update orders set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id, order.id]);
+    await dateDb.query("update audit_log set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and outlet_id=$2 and (entity_id=$3 or entity_id=$4 or details->>'order_id'=$3::text)", [id, resetOutletId, order.id, resetBill.id]);
     await dateDb.query("update inventory_movements set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and reference_type='OPENING_IMPORT'", [id]);
     await dateDb.query("update inventory_receipts set received_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id, inRangeReceipt.id]);
     await dateDb.query("update inventory_receipts set received_at='2020-01-04T12:00:00Z' where tenant_id=$1 and id in ($2,$3)", [id, keptReceipt.id, linkedReceipt.id]);
@@ -1706,8 +1712,11 @@ test('Platform administrator controls access and audits subscriptions without te
     await dateDb.query('commit');
   } catch (error) { await dateDb.query('rollback'); throw error; }
   finally { await dateDb.end(); }
+  const billChangesBeforeReset = await ok(resetOwner, `/reports/bill-modifications?outletId=${resetOutletId}&from=2020-01-02&to=2020-01-03`);
+  assert.ok(billChangesBeforeReset.rows.some(row => row.entity_id === resetBill.id), 'reset fixture should be visible in bill changes before reset');
   const resetPath = `${path}/transactions/reset`;
   const preview = await ok(null, `${path}/transactions/reset-preview?from=${resetDates.from}&to=${resetDates.to}`, undefined, 'GET', authorization);
+  assert.ok(preview.transactionAuditEntries > 0, 'reset preview must count linked transaction audit entries');
   assert.equal(preview.inventory_purchase_orders, 1, `reset preview inventory counters: ${JSON.stringify(preview)}`);
   assert.equal(preview.inventory_purchase_order_lines, 1);
   assert.equal(preview.inventory_receipts, 2, 'a receipt linked to a selected PO is included even if received outside the date range');
@@ -1718,6 +1727,24 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.ok(preview.inventory_movements >= 6);
   const resetResult = await ok(null, resetPath, { ...resetDates, confirmSlug: tenant.slug, reason: 'Integration test inventory date reset' }, 'POST', authorization);
   assert.equal(resetResult.reset, true);
+  const billChangesAfterReset = await ok(resetOwner, `/reports/bill-modifications?outletId=${resetOutletId}&from=2020-01-02&to=2020-01-03`);
+  assert.ok(!billChangesAfterReset.rows.some(row => row.entity_id === resetBill.id), 'reset bill modifications must be removed with their transaction');
+  const orphanAuditDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+  await orphanAuditDb.connect();
+  try {
+    await orphanAuditDb.query('begin');
+    await orphanAuditDb.query("select set_config('app.tenant_id',$1,true)", [id]);
+    await orphanAuditDb.query("insert into audit_log(id,tenant_id,outlet_id,user_id,action,entity_type,entity_id,reason,details,created_at) values($1,$2,$3,$4,'BILL_MODIFY','BILL',$5,'Legacy reset audit fixture',$6::jsonb,'2020-01-02T12:00:00Z')",
+      [crypto.randomUUID(), id, resetOutletId, resetOwner.data.user.id, resetBill.id, JSON.stringify({ number: resetBill.bill_number })]);
+    await orphanAuditDb.query('commit');
+  } catch (error) { await orphanAuditDb.query('rollback'); throw error; }
+  finally { await orphanAuditDb.end(); }
+  const orphanPreview = await ok(null, `${path}/transactions/reset-preview?from=${resetDates.from}&to=${resetDates.to}`, undefined, 'GET', authorization);
+  assert.ok(orphanPreview.transactionAuditEntries > 0, 'reset preview must include orphaned bill audit entries from an earlier reset');
+  const orphanReset = await ok(null, resetPath, { ...resetDates, confirmSlug: tenant.slug, reason: 'Integration test legacy audit cleanup' }, 'POST', authorization);
+  assert.equal(orphanReset.orders, 0, 'legacy audit cleanup must work even when the prior reset already removed all orders');
+  const billChangesAfterOrphanReset = await ok(resetOwner, `/reports/bill-modifications?outletId=${resetOutletId}&from=2020-01-02&to=2020-01-03`);
+  assert.ok(!billChangesAfterOrphanReset.rows.some(row => row.entity_id === resetBill.id), 'a repeated reset must clear orphaned bill changes left by the older reset implementation');
   assert.equal(resetResult.inventory_purchase_orders, 1);
   assert.equal(resetResult.inventory_receipts, 2);
   assert.equal(resetResult.inventory_purchase_returns, 1);

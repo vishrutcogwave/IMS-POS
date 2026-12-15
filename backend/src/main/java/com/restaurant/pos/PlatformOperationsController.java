@@ -62,6 +62,34 @@ public class PlatformOperationsController {
         )
         """;
 
+    private static final String RESET_TRANSACTION_AUDIT_MATCH = """
+        l.tenant_id=? and l.outlet_id=x.id and x.tenant_id=l.tenant_id and (
+          exists (
+            select 1 from orders o
+            where o.tenant_id=l.tenant_id and o.outlet_id=l.outlet_id
+              and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone)
+              and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)
+              and (l.entity_id=o.id or l.details->>'order_id'=o.id::text
+                or (l.entity_type='BILL' and l.entity_id in (select b.id from bills b where b.tenant_id=o.tenant_id and b.order_id=o.id))
+                or (l.entity_type='KOT' and l.entity_id in (select k.id from kots k where k.tenant_id=o.tenant_id and k.order_id=o.id))
+                or (l.entity_type='KOT_ITEM' and l.entity_id in (select ki.id from kot_items ki join kots k on k.tenant_id=ki.tenant_id and k.id=ki.kot_id where k.tenant_id=o.tenant_id and k.order_id=o.id))
+                or (l.entity_type='QR_REQUEST' and l.entity_id in (select r.id from qr_service_requests r where r.tenant_id=o.tenant_id and r.order_id=o.id)))
+          )
+          or (
+            l.created_at >= (cast(? as date)::timestamp at time zone x.timezone)
+            and l.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)
+            and (
+              (l.entity_type='BILL' and not exists(select 1 from bills b where b.tenant_id=l.tenant_id and b.id=l.entity_id))
+              or (l.entity_type='ORDER' and not exists(select 1 from orders o where o.tenant_id=l.tenant_id and o.id=l.entity_id))
+              or (l.entity_type='ORDER_ITEM' and not exists(select 1 from order_items i where i.tenant_id=l.tenant_id and i.id=l.entity_id))
+              or (l.entity_type='KOT' and not exists(select 1 from kots k where k.tenant_id=l.tenant_id and k.id=l.entity_id))
+              or (l.entity_type='KOT_ITEM' and not exists(select 1 from kot_items i where i.tenant_id=l.tenant_id and i.id=l.entity_id))
+              or (l.entity_type='QR_REQUEST' and not exists(select 1 from qr_service_requests r where r.tenant_id=l.tenant_id and r.id=l.entity_id))
+            )
+          )
+        )
+        """;
+
     public PlatformOperationsController(PlatformController platform, TenantJdbc db, PasswordEncoder passwords) {
         this.platform = platform;
         this.db = db;
@@ -139,6 +167,10 @@ public class PlatformOperationsController {
             lockTenantOutlets(tenant);
             Map<String,Object> counts=transactionCounts(tenant,value.from(),value.to());
             long orders=((Number)counts.get("orders")).longValue();
+            // Run before dependent transaction rows are removed. The same query
+            // also cleans orphaned audit entries from earlier reset versions.
+            db.update("delete from audit_log l using outlets x where "+RESET_TRANSACTION_AUDIT_MATCH,
+                    tenant,value.from(),value.to(),value.from(),value.to());
             if(orders>0) {
                 // Preserve the self-reference integrity of print job retry chains. Jobs that printed
                 // these transaction documents are removed; unrelated print history stays intact.
@@ -172,7 +204,7 @@ public class PlatformOperationsController {
                 db.update("delete from orders o using outlets x where o.tenant_id=? and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
             }
             if(inventoryResetCount(counts)>0) resetInventoryTransactions(tenant,value.from(),value.to());
-            String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements");
+            String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", transaction audit entries="+counts.get("transactionAuditEntries")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements");
             audit(tenant,tenant,"TRANSACTION_RESET",auditReason.substring(0,Math.min(500,auditReason.length())));
             counts.put("from",value.from().toString()); counts.put("to",value.to().toString()); counts.put("reset",true);
             return counts;
@@ -291,7 +323,10 @@ public class PlatformOperationsController {
         long printJobs=((Number)db.one("select count(*) n from print_jobs j where j.tenant_id=? and j.reference_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and "+range+" union select k.id from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where k.tenant_id=? and "+range+")",tenant,tenant,from,to,tenant,from,to).get("n")).longValue();
         long qrRequests=((Number)db.one("select count(*) n from qr_service_requests r join orders o on o.tenant_id=r.tenant_id and o.id=r.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where r.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
         long qrRequestLines=((Number)db.one("select count(*) n from qr_request_lines l join qr_service_requests r on r.tenant_id=l.tenant_id and r.id=l.request_id join orders o on o.tenant_id=r.tenant_id and o.id=r.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where l.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
-        Map<String,Object> counts=new java.util.LinkedHashMap<>(Map.of("orders",orders,"bills",bills,"payments",payments,"kots",kots,"printJobs",printJobs,"qrRequests",qrRequests,"qrRequestLines",qrRequestLines));
+        long transactionAuditEntries=((Number)db.one(
+                "select count(*) n from audit_log l join outlets x on x.tenant_id=l.tenant_id and x.id=l.outlet_id where "+RESET_TRANSACTION_AUDIT_MATCH,
+                tenant,from,to,from,to).get("n")).longValue();
+        Map<String,Object> counts=new java.util.LinkedHashMap<>(Map.of("orders",orders,"bills",bills,"payments",payments,"kots",kots,"printJobs",printJobs,"qrRequests",qrRequests,"qrRequestLines",qrRequestLines,"transactionAuditEntries",transactionAuditEntries));
         counts.putAll(inventoryTransactionCounts(tenant,from,to));
         return counts;
     }
