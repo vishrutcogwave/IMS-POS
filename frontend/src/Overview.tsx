@@ -178,7 +178,6 @@ export function TablesPage() {
   const renderTable = (table: RestaurantTable, outletId: string) => {
     const runningOrders = table.active_order_count ?? (table.active_order_id ? 1 : 0);
     const resume = () => { selectOutlet(outletId); navigate({ page: 'pos', ...(table.active_order_id ? { orderId: table.active_order_id } : { tableId: table.id }) }); };
-    const startAnother = () => { selectOutlet(outletId); navigate({ page: 'pos', tableId: table.id, newTableOrder: true }); };
     const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
     return <article key={table.id} className={`floor-table ${runningOrders ? 'in-service' : ''}`}>
       <button type="button" className="floor-table-main" onClick={resume} aria-label={runningOrders ? `Resume latest order at ${table.name}` : `Seat guests at ${table.name}`}>
@@ -187,7 +186,7 @@ export function TablesPage() {
         <strong className="table-name">{table.name}</strong>
         <div className="table-card-bottom"><span><Users size={14} /> {table.seats} seats</span><Badge status={runningOrders ? table.order_status || 'OPEN' : 'AVAILABLE'}>{runningOrders > 0 ? `${runningOrders} ${runningOrders === 1 ? 'order' : 'orders'} running` : undefined}</Badge></div>
       </button>
-      <div className="floor-table-actions"><button className="table-action" onClick={resume}>{runningOrders ? table.order_status === 'BILL_PENDING' ? 'Resume latest · settle bill' : `Resume latest${runningOrders > 1 ? ` of ${runningOrders}` : ''}` : 'Seat your guests'} <ArrowRight size={15} /></button>{runningOrders > 0 && <button className="table-new-order" onClick={startAnother}><Plus size={14} />Start new order</button>}</div>
+      <div className="floor-table-actions"><button className="table-action" onClick={resume}>{runningOrders ? table.order_status === 'BILL_PENDING' ? 'Resume latest · settle bill' : `Resume order${runningOrders > 1 ? ` · ${runningOrders} existing` : ''}` : 'Seat your guests'} <ArrowRight size={15} /></button></div>
       {pendingBills.length > 0 && <div className="floor-pending-bills" aria-label={`Unpaid bills at ${table.name}`}><span className="floor-pending-heading">Awaiting payment</span><div>{pendingBills.map(bill => <button key={bill.id} type="button" className="floor-bill-chip" disabled={!can('BILL')} onClick={() => { selectOutlet(outletId); navigate({ page: 'bills', billId: bill.id, settleBill: true }); }} aria-label={`Settle bill ${bill.bill_number} for ${format(bill.balance_due)}`}>#{bill.bill_number}<strong>{format(bill.balance_due)}</strong></button>)}</div></div>}
     </article>;
   };

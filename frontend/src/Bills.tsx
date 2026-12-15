@@ -107,11 +107,12 @@ function Receipt({ bill }: { bill: Bill }) {
     </header>
     <div className="receipt-title">{title}</div>
     <div className="receipt-meta">
-      <span>Date: {dateTime(bill.created_at)}</span><span>{tableName}</span>
-      <span>Bill No.: {bill.bill_number}</span><span>Order No.: {bill.order?.order_number || bill.order_number || bill.order_id.slice(0, 8)}</span>
+      <span>Bill #{bill.bill_number}</span><span>{tableName}</span>
+      <span>Waiter: {bill.order?.waiter_name || '—'}</span><span>Pax: {bill.order?.covers ?? '—'}</span>
+      <span className="receipt-meta-wide">{dateTime(bill.created_at)}</span>
+      <span className="receipt-meta-wide">Order: {bill.order?.order_number || bill.order_number || bill.order_id.slice(0, 8)}</span>
       {bill.order?.customer_name && <span className="receipt-meta-wide">Name: {bill.order.customer_name}</span>}
       {bill.order?.customer_phone && <span className="receipt-meta-wide">Mobile: {bill.order.customer_phone}</span>}
-      {bill.order?.waiter_name && <span className="receipt-meta-wide">Attended by: {bill.order.waiter_name}</span>}
     </div>
     <table className="receipt-table">
       <thead><tr><th>Item</th><th>Qty.</th><th className="align-right">Price</th><th className="align-right">Amount</th></tr></thead>

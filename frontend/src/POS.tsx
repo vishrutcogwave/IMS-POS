@@ -7,7 +7,7 @@ import { discountInputMaximum, discountLimitAmount, discountLimitText } from './
 import type { Catalog, Kot, MenuItem, Order, OrderItem } from './types';
 import { activeLine, Badge, Button, CheckField, Empty, Field, itemName, label, LoadError, Loading, Modal, number, PageHeader, ReasonDialog, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
-type OrderDialog = { type: 'item'; item: MenuItem } | { type: 'line'; line: OrderItem } | { type: 'remove-qr-line'; line: OrderItem } | { type: 'cancel-line'; kotId: string; items: OrderItem[]; quantity: number } | { type: 'void-kot'; kot: Kot } | { type: 'create'; newTableOrder?: boolean } | { type: 'details' | 'transfer' | 'cancel' | 'bills' } | null;
+type OrderDialog = { type: 'item'; item: MenuItem } | { type: 'line'; line: OrderItem } | { type: 'remove-qr-line'; line: OrderItem } | { type: 'cancel-line'; kotId: string; items: OrderItem[]; quantity: number } | { type: 'void-kot'; kot: Kot } | { type: 'create' } | { type: 'details' | 'transfer' | 'cancel' | 'bills' } | null;
 function groupCartItems(items: OrderItem[]) {
   const groups = new Map<string, { items: OrderItem[]; quantity: number; total: number }>();
   for (const item of items) {
@@ -25,14 +25,14 @@ function groupCartItems(items: OrderItem[]) {
   }
   return [...groups.entries()];
 }
-export function POSPage({ initialOrderId, initialTableId, initialNewTableOrder }: { initialOrderId?: string; initialTableId?: string; initialNewTableOrder?: boolean }) {
+export function POSPage({ initialOrderId, initialTableId }: { initialOrderId?: string; initialTableId?: string }) {
   const { outletId, outlet, can, navigate } = useWorkspace(); const format = useMoney();
   const cart = useRef<HTMLElement>(null);
   const cartToggle = useRef<HTMLButtonElement>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [voidQuantity, setVoidQuantity] = useState(1);
   const [selected, setSelected] = useState(initialOrderId || '');
-  const [dialog, setDialog] = useState<OrderDialog>(initialTableId ? { type: 'create', newTableOrder: initialNewTableOrder } : null);
+  const [dialog, setDialog] = useState<OrderDialog>(initialTableId ? { type: 'create' } : null);
   const [group, setGroup] = useState('all');
   const [ncKot, setNcKot] = useState(false);
   const [ncDepartmentId, setNcDepartmentId] = useState('');
@@ -158,7 +158,7 @@ export function POSPage({ initialOrderId, initialTableId, initialNewTableOrder }
       </div>;
     })}
   </section>)}</details>}<div className="cart-secondary-actions">{can('TRANSFER') && editable && <button className="text-button" onClick={() => setDialog({ type: 'transfer' })} disabled={action.blocked}><ArrowRightLeft size={14} />Transfer</button>}{can('CANCEL') && ['DRAFT', 'OPEN', 'BILL_PENDING'].includes(order.status) && <button className="text-button danger-text" onClick={() => setDialog({ type: 'cancel' })} disabled={action.blocked}>{order.status === 'DRAFT' ? 'Discard draft' : 'Cancel order'}</button>}</div></div></> : <div className="cart-empty"><div className="receipt-illustration"><ReceiptText size={49} strokeWidth={1.1} /></div><h3>A table full of possibilities.</h3><p>Start a new order, or resume an active service above.</p><Button onClick={() => navigate({ page: 'floor' })}><Plus size={17} />Start an order</Button><div className="cart-empty-foot"><Check size={15} />Saved as you serve</div></div>}</aside>{order && !cartOpen && <button ref={cartToggle} type="button" className="mobile-cart-toggle" onClick={() => setCartOpen(true)} aria-label={`Open cart, ${cartQuantity} ${cartQuantity === 1 ? 'item' : 'items'}, ${format(order.total)}`}><ShoppingCart size={21} /><span>Cart</span><b>{cartQuantity}</b><strong>{format(order.total)}</strong></button>}</div></>}
-    {dialog?.type === 'create' && catalog && initialTableId && <CreateOrderDialog catalog={catalog} tableId={initialTableId} newTableOrder={dialog.newTableOrder === true} onClose={() => navigate({ page: 'floor' })} onCreated={value => { update(value); close(); }} />}
+    {dialog?.type === 'create' && catalog && initialTableId && <CreateOrderDialog catalog={catalog} tableId={initialTableId} onClose={() => navigate({ page: 'floor' })} onCreated={value => { update(value); close(); }} />}
     {dialog?.type === 'item' && order && <ItemDialog item={dialog.item} order={order} onClose={close} onSaved={update} onConflict={() => { detail.reload(); close(); }} />}
     {dialog?.type === 'line' && order && <LineDialog line={dialog.line} order={order} onClose={close} onSaved={update} onConflict={() => { detail.reload(); close(); }} />}
     {dialog?.type === 'remove-qr-line' && order && <ReasonDialog title={'Decline ' + itemName(dialog.line) + '?'}
@@ -187,8 +187,8 @@ export function POSPage({ initialOrderId, initialTableId, initialNewTableOrder }
     {!outlet?.service_modes?.length && catalog && <div className="notice info">Configure this outlet's service modes in Settings before opening an order.</div>}
   </div>;
 }
-function CreateOrderDialog({ catalog, tableId, newTableOrder = false, onClose, onCreated }: {
-  catalog: Catalog; tableId: string; newTableOrder?: boolean; onClose: () => void; onCreated: (order: Order) => void;
+function CreateOrderDialog({ catalog, tableId, onClose, onCreated }: {
+  catalog: Catalog; tableId: string; onClose: () => void; onCreated: (order: Order) => void;
 }) {
   const { outletId } = useWorkspace();
   const [pax, setPax] = useState('1');
@@ -196,12 +196,12 @@ function CreateOrderDialog({ catalog, tableId, newTableOrder = false, onClose, o
   const stewards = (catalog.stewards ?? []).filter(steward => steward.active);
   const action = useAction(onClose);
   const table = catalog.tables.find(row => row.id === tableId);
-  return <Modal title={table ? `${newTableOrder ? 'Start another order for ' : 'Open table '}${table.name}` : 'Open table'} subtitle={`${catalog.outlet.name}${table?.section ? ` · ${table.section}` : ''}`} onClose={onClose} noClose={action.busy}>
+  return <Modal title={table ? `Open table ${table.name}` : 'Open table'} subtitle={`${catalog.outlet.name}${table?.section ? ` · ${table.section}` : ''}`} onClose={onClose} noClose={action.busy}>
     <form onSubmit={event => {
       event.preventDefault();
       void action.run(async () => {
         const order = await api.createOrder({ outletId, tableId, serviceMode: 'DINE_IN', covers: Number(pax),
-          stewardId, notes: '', customerName: '', newTableOrder });
+          stewardId, notes: '', customerName: '' });
         onCreated(order);
       });
     }}>
@@ -215,7 +215,7 @@ function CreateOrderDialog({ catalog, tableId, newTableOrder = false, onClose, o
       </fieldset>
       {action.feedback}
       <div className="modal-actions"><Button type="button" className="secondary" onClick={onClose}>Cancel</Button>
-        <Button type="submit" busy={action.busy} disabled={!table || !stewardId}>{newTableOrder ? 'Start new order' : 'Open table'}</Button>
+        <Button type="submit" busy={action.busy} disabled={!table || !stewardId}>Open table</Button>
       </div>
     </form>
   </Modal>;

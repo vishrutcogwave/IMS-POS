@@ -11,3 +11,5 @@ test-results/
 
 print-agent/windows/bin/
 print-agent/windows/obj/
+print-agent/windows-tests/bin/
+print-agent/windows-tests/obj/

@@ -681,19 +681,19 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(liveOrder.items[0].name, itemA.name, 'active order lists should include the current item lines for live floor monitoring');
     assert.equal(Number(liveOrder.items[0].quantity), 2);
     assert.equal((await ok(a, '/catalog?outletId=' + outlet.id)).tables.find(row => row.id === table.id).active_order_id, order.id);
-    denied(await request(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: table.id, covers: 2, notes: '', customerName: '' }), [409]);
+    const resumed = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: table.id, covers: 2, notes: '', customerName: '' });
+    assert.equal(resumed.id, order.id, 'opening an occupied table resumes its order');
     const sharedWaiterOrder = await ok(a, '/orders', { outletId: secondOutlet.id, serviceMode: 'DINE_IN',
       tableId: (await ok(a, '/settings/tables', { outletId: secondOutlet.id, name: 'Shared waiter ' + suffix, section: 'Dining', seats: 2 })).id,
       covers: 1, notes: '', customerName: '', stewardId: sameBranchSteward.id });
     assert.equal(sharedWaiterOrder.waiter_name, 'Shared Branch Steward');
-    const oldVersion = order.version;
     const itemLine = order.items.find(line => line.menu_item_id === itemA.id);
     order = await ok(a, `/orders/${order.id}/items/${itemLine.id}`, {
       version: order.version, quantity: itemLine.quantity, notes: 'Extra spicy, serve cold',
     }, 'PATCH');
     assert.equal(order.items.find(line => line.id === itemLine.id).notes, 'Extra spicy, serve cold');
     order = await ok(a, `/orders/${order.id}/items`, { version: order.version, menuItemId: itemB.id, quantity: 1, variant: '', modifiers: [], notes: '' });
-    denied(await request(a, `/orders/${order.id}/items`, { version: oldVersion, menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [], notes: '' }), [409]);
+    denied(await request(a, `/orders/${order.id}/items`, { version: order.version + 1, menuItemId: itemA.id, quantity: 1, variant: '', modifiers: [], notes: '' }), [409]);
     denied(await request(cashier, `/orders/${order.id}`, { version: order.version, notes: '', customerName: '', discount: 20 }, 'PATCH'), [403]);
     assert.equal(Number(order.subtotal), 280); assert.equal(Number(order.total), 294);
     denied(await request(b, `/orders/${order.id}`));
@@ -1001,8 +1001,23 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const created = results[0].data;
     assert.equal(results[1].data.id, created.id, 'concurrent opens of an empty waiter table must reuse the same draft');
     assert.equal(created.status, 'DRAFT');
+    const adds = await Promise.all([1, 2].map(() => ok(a, `/orders/${created.id}/items`, {
+      version: created.version, menuItemId: itemA.id, quantity: 1,
+    })));
+    assert.ok(adds.every(order => order.id === created.id));
+    const resumed = await ok(a, '/orders', { ...body, newTableOrder: true });
+    assert.equal(resumed.id, created.id, 'legacy start-new flag must not create a parallel order');
     const current = await ok(a, `/orders/${created.id}`);
-    await ok(a, `/orders/${created.id}/cancel`, { version: current.version, reason: 'Concurrency verification finished' });
+    assert.equal(current.items.length, 2, 'concurrent additions both remain on the shared order');
+    const sends = await Promise.all([1, 2].map(() => request(a, `/orders/${created.id}/send`, { version: current.version })));
+    assert.deepEqual(sends.map(r => r.status).sort(), [200, 409], 'only one simultaneous KOT send succeeds');
+    const sent = await ok(a, `/orders/${created.id}`);
+    const bills = await Promise.all([1, 2].map(() => request(a, `/orders/${created.id}/bills`, { version: sent.version })));
+    assert.deepEqual(bills.map(r => r.status).sort(), [200, 409], 'only one simultaneous bill creation succeeds');
+    const billed = await ok(a, `/orders/${created.id}`);
+    assert.equal(billed.bills.length, 1);
+    denied(await request(a, `/orders/${created.id}/items`, { version: billed.version, menuItemId: itemA.id, quantity: 1 }), [409]);
+    await ok(a, `/orders/${created.id}/cancel`, { version: billed.version, reason: 'Concurrency verification finished' });
   });
   await t.test('reports/export are real, tenant scoped and restricted to assigned outlets', async () => {
     const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });

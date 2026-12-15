@@ -51,23 +51,21 @@ public class OrderService {
         return order;
     }
     public Map<String,Object> create(Actor a,OperationsDtos.CreateOrder request) {
-        return create(a,request,false);
+        return createOrder(a,request);
     }
     Map<String,Object> createQrOrder(Actor a,OperationsDtos.CreateOrder request) {
-        return create(a,request,true);
+        return createOrder(a,request);
     }
     void lockQrOutlet(Actor a,UUID outletId) {
         support.outlet(a,outletId);
         support.lockOutlet(a,outletId);
     }
-    private Map<String,Object> create(Actor a,OperationsDtos.CreateOrder request,boolean allowOccupiedTable) {
-        boolean newTableOrder=allowOccupiedTable || Boolean.TRUE.equals(request.newTableOrder());
+    private Map<String,Object> createOrder(Actor a,OperationsDtos.CreateOrder request) {
         Map<String,Object> outlet=support.outlet(a,request.outletId()); support.lockOutlet(a,request.outletId());
         if(!(outlet.get("service_modes") instanceof List<?> modes) || !modes.contains(request.serviceMode())) throw new ApiException(422,"Service mode is not enabled for this outlet");
         if("DINE_IN".equals(request.serviceMode())) {
             if(request.tableId()==null) throw new ApiException(422,"Dine-in orders require a table");
             db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),request.outletId(),request.tableId());
-            if(!newTableOrder) availableTable(a,request.outletId(),request.tableId(),null);
         } else if(request.tableId()!=null) throw new ApiException(422,"Only dine-in orders can occupy a table");
         String stewardName=text(request.waiterName()).strip();
         if(request.stewardId()!=null) {
@@ -77,17 +75,15 @@ public class OrderService {
                     Map.of("stewardId","This steward is unavailable for the selected branch."));
             stewardName=text(stewards.getFirst().get("name"));
         }
-        if(request.tableId()!=null && !newTableOrder) {
-            List<Map<String,Object>> drafts=db.list("select id from orders where tenant_id=? and outlet_id=? and table_id=? and status='DRAFT' order by created_at,id limit 1 for update",a.tenantId(),request.outletId(),request.tableId());
-            if(!drafts.isEmpty()) {
-                UUID draft=id(drafts.getFirst());
-                db.update("update orders set covers=?,notes=?,customer_name=?,waiter_name=?,parallel_table_order=false,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.covers(),text(request.notes()),text(request.customerName()),stewardName,a.tenantId(),request.outletId(),draft);
-                db.audit(a,request.outletId(),"ORDER_DRAFT_UPDATE","ORDER",draft,"",Map.of("table_id",request.tableId().toString(),"waiter_name",stewardName));
-                return detail(a,draft);
-            }
+        if(request.tableId()!=null) {
+            List<Map<String,Object>> existing=db.list("""
+                select id from orders where tenant_id=? and outlet_id=? and table_id=? and status in ('OPEN','BILL_PENDING','DRAFT')
+                order by case when status='DRAFT' then 1 else 0 end,created_at desc,id desc limit 1 for update
+                """,a.tenantId(),request.outletId(),request.tableId());
+            if(!existing.isEmpty()) return detail(a,id(existing.getFirst()));
         }
         UUID order=UUID.randomUUID(); String number=support.number(a,request.outletId(),"ORD");
-        db.update("insert into orders(id,tenant_id,outlet_id,table_id,number,service_mode,covers,notes,customer_name,waiter_name,created_by,status,parallel_table_order) values(?,?,?,?,?,?,?,?,?,?,?,'DRAFT',?)",order,a.tenantId(),request.outletId(),request.tableId(),number,request.serviceMode(),request.covers(),text(request.notes()),text(request.customerName()),stewardName,a.userId(),newTableOrder);
+        db.update("insert into orders(id,tenant_id,outlet_id,table_id,number,service_mode,covers,notes,customer_name,waiter_name,created_by,status,parallel_table_order) values(?,?,?,?,?,?,?,?,?,?,?,'DRAFT',false)",order,a.tenantId(),request.outletId(),request.tableId(),number,request.serviceMode(),request.covers(),text(request.notes()),text(request.customerName()),stewardName,a.userId());
         db.audit(a,request.outletId(),"ORDER_CREATE","ORDER",order,"",Map.of("number",number,"table_id",request.tableId()==null?"":request.tableId().toString()));
         return detail(a,order);
     }
@@ -96,14 +92,17 @@ public class OrderService {
         if(occupants.stream().anyMatch(o -> !id(o).equals(except))) throw new ApiException(409,"Table already has an active order");
     }
     public Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request) {
-        return add(a,orderId,request,false,null);
+        return add(a,orderId,request,null);
     }
     Map<String,Object> addQrItem(Actor a,UUID orderId,OperationsDtos.AddItem request,UUID qrRequestLineId) {
-        return add(a,orderId,request,true,qrRequestLineId);
+        return add(a,orderId,request,qrRequestLineId);
     }
-    private Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request,boolean allowOccupiedTable,UUID qrRequestLineId) {
-        Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); open(order); UUID outlet=id(order.get("outlet_id"));
-        if("DRAFT".equals(order.get("status")) && order.get("table_id")!=null && !allowOccupiedTable && !Boolean.TRUE.equals(order.get("parallel_table_order"))) {
+    private Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request,UUID qrRequestLineId) {
+        Map<String,Object> order=support.order(a,orderId,true); open(order); UUID outlet=id(order.get("outlet_id"));
+        // Appending a new line is safe against an older open-order version under the outlet lock.
+        // Other edits and billing still require the exact current version.
+        if(!"OPEN".equals(order.get("status")) || request.version()==null || request.version()>integer(order.get("version"))) version(order,request.version());
+        if("DRAFT".equals(order.get("status")) && order.get("table_id")!=null) {
             UUID table=id(order.get("table_id"));
             db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),outlet,table);
             availableTable(a,outlet,table,orderId);

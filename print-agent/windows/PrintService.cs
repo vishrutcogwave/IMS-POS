@@ -325,7 +325,7 @@ public sealed class PrintService
         }
         // Leave a thermal-head safe area on both edges; many Windows printer
         // queues report a nominal width wider than their actual printable head.
-        document.DefaultPageSettings.Margins = new Margins(12, 30, 8, 8);
+        document.DefaultPageSettings.Margins = new Margins(10, 10, 8, 8);
         document.PrintController = new StandardPrintController();
         document.DocumentName = "Item Management Receipt";
 
@@ -338,9 +338,17 @@ public sealed class PrintService
                 args.HasMorePages = false;
                 return;
             }
+            var settings = args.PageSettings ?? throw new InvalidOperationException("Printer page settings are unavailable.");
+            // Coordinates below are physical page coordinates in hundredths of an inch.
+            // The driver starts its graphics surface at the hardware margin.
+            graphics.TranslateTransform(-settings.HardMarginX,-settings.HardMarginY);
             graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SingleBitPerPixelGridFit;
-            var y = (float)args.MarginBounds.Top;
-            var bottom = (float)args.MarginBounds.Bottom;
+            var requested = new RectangleF(10,8,width-20,Math.Max(1,args.PageBounds.Height-16));
+            var area = RectangleF.Intersect(requested,settings.PrintableArea);
+            if(area.Width < 80 || area.Height < 30)
+                throw new InvalidOperationException("The driver reports an insufficient printable area for this paper width.");
+            var y = area.Top;
+            var bottom = area.Bottom;
             void DrawStyled(string value,Font drawFont,RectangleF bounds,StringFormat format,bool receipt)
             {
                 graphics.DrawString(value,drawFont,Brushes.Black,bounds,format);
@@ -357,26 +365,27 @@ public sealed class PrintService
                 var line = lines[index];
                 if (line.Rule)
                 {
-                    const float ruleHeight = 1f;
+                    if(y+13 > bottom && index>0) { args.HasMorePages=true; return; }
+                    float ruleHeight = line.Bold ? 1.7f : 1f;
                     var ruleY = y + 6f;
                     using var pen = new Pen(Brushes.Black, ruleHeight);
-                    graphics.DrawLine(pen, args.MarginBounds.Left, ruleY, args.MarginBounds.Right, ruleY);
+                    graphics.DrawLine(pen, area.Left, ruleY, area.Right, ruleY);
                     y += 13f;
                     index++;
                     continue;
                 }
                 if (!string.IsNullOrWhiteSpace(line.QrPayload))
                 {
-                    const float module = 4f;
                     var matrix = QrCode.Matrix(line.QrPayload);
                     var quiet = 4;
+                    var module = Math.Min(4f, area.Width / (matrix.Length + quiet * 2));
                     var symbolSize = (matrix.Length + quiet * 2) * module;
                     if (y + symbolSize > bottom && index > 0)
                     {
                         args.HasMorePages = true;
                         return;
                     }
-                    var left = args.MarginBounds.Left + (args.MarginBounds.Width - symbolSize) / 2;
+                    var left = area.Left + (area.Width - symbolSize) / 2;
                     graphics.FillRectangle(Brushes.White, left, y, symbolSize, symbolSize);
                     for (var row = 0; row < matrix.Length; row++)
                     for (var column = 0; column < matrix.Length; column++)
@@ -390,7 +399,7 @@ public sealed class PrintService
                 var text = line.Text ?? string.Empty;
                 var doubleSize = line.DoubleSize && text.Length <= columns / 2;
                 bool receiptFont=string.Equals(line.FontFamily,"Arial",StringComparison.OrdinalIgnoreCase);
-                var fontStyle=line.Bold || receiptFont?FontStyle.Bold:FontStyle.Regular;
+                var fontStyle=line.Bold?FontStyle.Bold:FontStyle.Regular;
                 using var font = new Font(line.FontFamily ?? "Consolas",line.FontSize ?? (doubleSize ? 12f : 8.5f),fontStyle,GraphicsUnit.Point);
                 var lineHeight = font.GetHeight(graphics) + 1;
                 if (y + lineHeight > bottom && index > 0)
@@ -402,14 +411,20 @@ public sealed class PrintService
                 if (line.Cells is { Count: > 0 } cells)
                 {
                     var cellRects = new List<(ThermalCell Cell,RectangleF Bounds)>();
-                    float x=args.MarginBounds.Left;
+                    float x=area.Left;
                     foreach(var cell in cells)
                     {
-                        float cellWidth=args.MarginBounds.Width*cell.WidthPercent/100f;
+                        float cellWidth=area.Width*cell.WidthPercent/100f;
                         cellRects.Add((cell,new RectangleF(x,y,cellWidth,bottom-y)));
                         x+=cellWidth;
                     }
                     float rowHeight=lineHeight;
+                    foreach(var (cell,bounds) in cellRects)
+                    {
+                        var measured=graphics.MeasureString(cell.Text,font,new SizeF(Math.Max(1,bounds.Width-3),10000));
+                        rowHeight=Math.Max(rowHeight,measured.Height);
+                    }
+                    if(y+rowHeight+1>bottom && index>0) { args.HasMorePages=true; return; }
                     foreach(var (cell,bounds) in cellRects)
                     {
                         if(cell.Text.Length==0) continue;
@@ -424,7 +439,7 @@ public sealed class PrintService
                         }
                         var cellSize=graphics.MeasureString(cell.Text,cellFont,new SizeF(Math.Max(1,bounds.Width-3),Math.Max(1,bounds.Height)),format);
                         rowHeight=Math.Max(rowHeight,cellSize.Height);
-                        DrawStyled(cell.Text,cellFont,new RectangleF(bounds.X,bounds.Y,Math.Max(1,bounds.Width-3),Math.Max(1,bounds.Height)),format,receiptFont);
+                        DrawStyled(cell.Text,cellFont,new RectangleF(bounds.X,bounds.Y,Math.Max(1,bounds.Width-3),rowHeight+1),format,receiptFont);
                         fittedFont?.Dispose();
                     }
                     y+=rowHeight+1;
@@ -433,16 +448,16 @@ public sealed class PrintService
                 }
                 if(line.LeftText is not null || line.RightText is not null)
                 {
-                    float split=args.MarginBounds.Left+args.MarginBounds.Width*.56f;
-                    float leftWidth=split-args.MarginBounds.Left-4;
+                    float split=area.Left+area.Width*.56f;
+                    float leftWidth=split-area.Left-4;
                     var leftParts=string.IsNullOrEmpty(line.LeftText)?new List<string>():WrapMeasured(graphics,line.LeftText,font,leftWidth);
                     if(y+Math.Max(lineHeight,leftParts.Count*lineHeight)>bottom && index>0)
                     { args.HasMorePages=true; return; }
                     for(int part=0;part<leftParts.Count;part++)
-                        DrawStyled(leftParts[part],font,new RectangleF(args.MarginBounds.Left,y+part*lineHeight,leftWidth,lineHeight),StringFormat.GenericDefault,receiptFont);
+                        DrawStyled(leftParts[part],font,new RectangleF(area.Left,y+part*lineHeight,leftWidth,lineHeight),StringFormat.GenericDefault,receiptFont);
                     if(!string.IsNullOrEmpty(line.RightText))
                     {
-                        float rightWidth=args.MarginBounds.Right-split;
+                        float rightWidth=area.Right-split;
                         float size=line.FontSize??8.5f;
                         Font? fittedRight=null;
                         while(size>7f && graphics.MeasureString(line.RightText,fittedRight??font).Width>rightWidth-3)
@@ -457,21 +472,14 @@ public sealed class PrintService
                 }
                 if (text.Length > 0)
                 {
-                    var wrapped=WrapMeasured(graphics,text,font,args.MarginBounds.Width);
+                    var wrapped=WrapMeasured(graphics,text,font,area.Width);
                     float wrappedHeight=wrapped.Count*lineHeight;
                     if(y+wrappedHeight>bottom && index>0) { args.HasMorePages=true; return; }
                     foreach(var part in wrapped)
                     {
-                        var measured=graphics.MeasureString(part,font);
-                        var textX=line.Align switch
-                        {
-                            "center"=>args.MarginBounds.Left+(args.MarginBounds.Width-measured.Width)/2,
-                            "right"=>args.MarginBounds.Right-measured.Width,
-                            _=>(float)args.MarginBounds.Left,
-                        };
                         var alignment=line.Align switch { "center"=>StringAlignment.Center,"right"=>StringAlignment.Far,_=>StringAlignment.Near };
                         using var format=new StringFormat { Alignment=alignment,LineAlignment=StringAlignment.Near,Trimming=StringTrimming.None };
-                        DrawStyled(part,font,new RectangleF(args.MarginBounds.Left,y,args.MarginBounds.Width,lineHeight),format,receiptFont);
+                        DrawStyled(part,font,new RectangleF(area.Left,y,area.Width,lineHeight),format,receiptFont);
                         y+=lineHeight;
                     }
                 }

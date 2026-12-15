@@ -56,7 +56,7 @@ export type ReportType = typeof reportTypes[number];
 export interface Report { paymentModes?: PaymentModeTotal[]; outletSummary?: Record<string, unknown>[]; paymentSummary?: Record<string, unknown>[]; departments?: string[]; rows: Record<string, unknown>[]; totalElements: number; page: number; size: number; totals: Record<string, Amount> }
 export interface TableBillOption { table_id: ID; table_name: string; table_section: string; outlet_id: ID; outlet_name: string }
 export interface DateRange { from: string; to: string }
-export interface CreateOrder { outletId: ID; serviceMode: string; tableId?: ID; covers: number; notes: string; customerName: string; waiterName?: string; stewardId?: ID; newTableOrder?: boolean }
+export interface CreateOrder { outletId: ID; serviceMode: string; tableId?: ID; covers: number; notes: string; customerName: string; waiterName?: string; stewardId?: ID }
 export interface AddItem { version: number; menuItemId: ID; categoryId?: ID; groupId?: ID; quantity: number; variant: string; modifiers: string[]; notes: string }
 export interface BillGroup { items: { itemId: ID; quantity: number }[] }
 export interface BranchInput { name: string; address: string }

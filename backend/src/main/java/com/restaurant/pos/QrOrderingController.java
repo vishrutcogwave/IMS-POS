@@ -364,10 +364,8 @@ public class QrOrderingController {
             List<Map<String,Object>> activeTableOrders=db.list("""
                     select id,status from orders where tenant_id=? and outlet_id=? and table_id=?
                       and status in ('OPEN','DRAFT','BILL_PENDING')
-                    order by case when exists(select 1 from order_items oi where oi.tenant_id=orders.tenant_id
-                              and oi.order_id=orders.id and oi.qr_request_line_id is not null) then 0 else 1 end,
-                      case status when 'OPEN' then 0 when 'DRAFT' then 1 else 2 end,
-                      created_at asc,id limit 1 for update
+                    order by case when status='DRAFT' then 1 else 0 end,
+                      created_at desc,id desc limit 1 for update
                     """,a.tenantId(),outlet,table);
             Map<String,Object> order;
             boolean newTableOrder=activeTableOrders.isEmpty();

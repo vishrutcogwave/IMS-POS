@@ -166,7 +166,8 @@ internal sealed class BackgroundPrintWorker
             try
             {
                 bool billReceipt=!Text(job,"document_type").StartsWith("KOT",StringComparison.OrdinalIgnoreCase);
-                var printed=printer.PrintReceipt(receipt,paperWidth,billReceipt?"gdi":"auto",delivery.Printer,billReceipt?receiptDarkness():"NORMAL");
+                // Both tickets use the Windows graphics driver for measured type and solid rules.
+                var printed=printer.PrintReceipt(receipt,paperWidth,"gdi",delivery.Printer,billReceipt?receiptDarkness():"NORMAL");
                 if (printed.Success) results[delivery.Id]="PRINTED";
             }
             catch (Exception ex) { Log.Write("Print attempt could not be confirmed: "+ex.GetType().Name); }
@@ -235,7 +236,7 @@ internal sealed class BackgroundPrintWorker
             int wrapWidth=doubleSize?(kot?Math.Max(1,width/2):Math.Max(1,(int)Math.Round(width*.6))):width;
             foreach (string part in Wrap(clean,wrapWidth))
                 result.Add(new ThermalLine { Text=part,Bold=bold,Align=align,DoubleSize=doubleSize,
-                    FontFamily=kot?"Consolas":"Arial",FontSize=doubleSize?(kot?12f:15f):8.5f });
+                    FontFamily="Arial",FontSize=doubleSize?15f:8.5f });
         }
         void AddRaw(string? text,bool bold=false)
         {
@@ -246,12 +247,18 @@ internal sealed class BackgroundPrintWorker
         }
         void Center(string? text,bool bold=false,bool doubleSize=false) => Add(text,bold,"center",doubleSize);
         void Divider(bool strong=false) => result.Add(new ThermalLine { Rule=true,Bold=strong });
+        void GridRow(string left,string right,bool bold=false) => result.Add(new ThermalLine
+        {
+            Cells=[new ThermalCell { Text=Safe(left),WidthPercent=56,Align="left" },
+                new ThermalCell { Text=Safe(right),WidthPercent=44,Align="right" }],
+            Bold=bold,FontFamily="Arial",FontSize=8.5f
+        });
         void Pair(string label,string value,bool bold=false)
         {
             label=Safe(label); value=Safe(value);
             if(!kot)
             {
-                result.Add(new ThermalLine { LeftText=label,RightText=value,Bold=bold,FontFamily="Arial",FontSize=8.5f });
+                result.Add(new ThermalLine { LeftText=label,RightText=value,Bold=bold,FontFamily="Arial",FontSize=bold?11f:8.5f });
                 return;
             }
             if (label.Length+value.Length+1>width)
@@ -331,20 +338,20 @@ internal sealed class BackgroundPrintWorker
         string invoiceTitle = title.Contains("CANCEL",StringComparison.OrdinalIgnoreCase) ? "CANCELLED BILL" :
             preview ? (nc ? "NC BILL - PAYMENT DUE" : "UNPAID BILL") :
             nc ? "NC BILL" : title.Contains("REPRINT",StringComparison.OrdinalIgnoreCase) ? "REPRINT BILL" : "RECEIPT";
-        string documentHeading=kot ? (string.IsNullOrWhiteSpace(title) ? "KOT" : title) : invoiceTitle;
-        Center(documentHeading,true,kot && Safe(documentHeading).Length<=width/2);
+        string documentHeading=kot ? (title.Contains("VOID",StringComparison.OrdinalIgnoreCase) || title.Contains("REPRINT",StringComparison.OrdinalIgnoreCase) ? title : nc ? "NC KOT" : "KITCHEN KOT") : invoiceTitle;
+        Center(documentHeading,true);
         Divider(true);
         string created=FormatIndiaTime(Text(payload,"createdAt"));
-        if (created.Length>0) Labeled("Date",created);
-        if(Text(payload,"table").Length>0 || Text(payload,"serviceMode").Length>0)
+        string table=string.Join(" ",new[]{Text(payload,"tableSection"),Text(payload,"table")}.Where(value=>value.Length>0));
+        if(kot && table.Length>0)
         {
-            string location=string.Join(" ",new[]{Text(payload,"tableSection"),Text(payload,"table")}.Where(value=>value.Length>0));
-            Labeled(Text(payload,"serviceMode") is { Length: > 0 } mode ? mode.Replace('_',' ') : "Table",location);
+            Divider(); Center("TABLE  "+table.ToUpperInvariant(),true,true); Divider();
         }
-        Labeled("Order",Text(payload,"order"));
-        Labeled(kot ? "KOT No" : "Bill No",Text(payload,"reference"));
-        Labeled("Attended by",Text(payload,"waiterName"));
-        Labeled("Pax",Text(payload,"covers"));
+        GridRow((kot?"KOT #":"Bill #")+Text(payload,"reference"),kot ? Text(payload,"serviceMode").Replace('_',' ') : "Table "+table);
+        GridRow("Waiter "+Text(payload,"waiterName"),"Pax "+Text(payload,"covers"));
+        if(created.Length>0) Add(created);
+        if(Text(payload,"order") is { Length: > 0 } order) Labeled("Order",order);
+        if(!kot && Text(payload,"serviceMode") is { Length: > 0 } mode) Labeled("Service",mode.Replace('_',' '));
         if (!kot)
         {
             string customer=Text(payload,"customerName");
@@ -370,7 +377,9 @@ internal sealed class BackgroundPrintWorker
             foreach (var item in items)
             {
                 string quantity=Text(item,"quantity");
-                Add(quantity+" x "+Text(item,"name"),true);
+                result.Add(new ThermalLine { Cells=[new ThermalCell { Text=Safe(quantity),WidthPercent=14,Align="left" },
+                    new ThermalCell { Text=Safe(Text(item,"name").ToUpperInvariant()),WidthPercent=86,Align="left" }],
+                    Bold=true,FontFamily="Arial",FontSize=11f });
                 if (Text(item,"variant") is { Length: > 0 } variant) Add("  "+variant);
                 if (Get(item,"modifiers").ValueKind==JsonValueKind.Array)
                     foreach (var mod in Get(item,"modifiers").EnumerateArray())
@@ -379,7 +388,8 @@ internal sealed class BackgroundPrintWorker
             }
             if (Text(payload,"notes") is { Length: > 0 } notes) Labeled("Notes",notes);
             Divider();
-            Center(nc ? "NON-CHARGEABLE" : "PLEASE PREPARE",true,Safe(nc ? "NON-CHARGEABLE" : "PLEASE PREPARE").Length<=width/2);
+            GridRow("TOTAL QTY",FormatQuantity(items.Sum(item => ToDecimal(Text(item,"quantity")))),true);
+            Divider(true);
         }
         else
         {
@@ -388,10 +398,6 @@ internal sealed class BackgroundPrintWorker
             var quantities=items.Select(item => Text(item,"quantity")).ToArray();
             var rates=items.Select(item => FormatAmount(Text(item,"unitPrice"))).ToArray();
             var amounts=items.Select(item => FormatAmount(ItemAmount(item))).ToArray();
-            int qtyWidth=Math.Max(width>=48?4:3,quantities.Select(value => value.Length).DefaultIfEmpty(0).Max());
-            int rateWidth=Math.Max(width>=48?10:7,rates.Select(value => value.Length).DefaultIfEmpty(0).Max());
-            int amountWidth=Math.Max(width>=48?11:7,amounts.Select(value => value.Length).DefaultIfEmpty(0).Max());
-            int itemWidth=Math.Max(1,width-qtyWidth-rateWidth-amountWidth-3);
             void AddBillCells(string item,string quantity,string rate,string amount,bool bold=false) => result.Add(new ThermalLine
             {
                 // Reserve more width for monetary values, especially on 58mm
@@ -407,9 +413,7 @@ internal sealed class BackgroundPrintWorker
             for (int index=0;index<items.Length;index++)
             {
                 var item=items[index];
-                var parts=Wrap(Safe(Text(item,"name")),itemWidth);
-                AddBillCells(parts[0],quantities[index],rates[index],amounts[index]);
-                foreach (string extra in parts.Skip(1)) AddBillCells(extra,"","","");
+                AddBillCells(Safe(Text(item,"name")),quantities[index],rates[index],amounts[index]);
                 if (Text(item,"variant") is { Length: > 0 } variant) Add("   Variant: "+variant);
                 if (Get(item,"modifiers").ValueKind==JsonValueKind.Array)
                     foreach (var mod in Get(item,"modifiers").EnumerateArray()) Add("   + "+(mod.ValueKind==JsonValueKind.String ? mod.GetString() : Text(mod,"name")));
@@ -433,6 +437,7 @@ internal sealed class BackgroundPrintWorker
             if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+" "+FormatAmount(Math.Abs(rounding)));
             Divider(true);
             Pair("Grand Total",currency+" "+FormatAmount(Text(payload,"total")),true);
+            Divider(true);
             if (preview && !nc && Text(payload,"paymentQrPayload") is { Length: > 0 } qrPayload)
             {
                 Add(string.Empty);
@@ -489,7 +494,7 @@ internal sealed class BackgroundPrintWorker
             {
                 '\u20B9' => "Rs", '\u2013' or '\u2014' => "-", '\u2018' or '\u2019' => "'",
                 '\u201C' or '\u201D' => "\"", '\u2026' => "...", '\t' => " ",
-                _ => ch is >= ' ' and <= '~' ? ch.ToString() : "?"
+                _ => !char.IsControl(ch) ? ch.ToString() : " "
             });
         return output.ToString();
     }

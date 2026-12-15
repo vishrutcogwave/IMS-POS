@@ -53,22 +53,19 @@ class OperationsOrderSafetyTest {
         assertEquals(409,assertThrows(ApiException.class,() -> service.add(actor,orderId,new OperationsDtos.AddItem(3,UUID.randomUUID(),1,"",List.of(),""))).status());
         verify(support,never()).menu(any(),any(),any(),any()); verify(db,never()).update(anyString(),any(Object[].class));
     }
-    @Test void explicitlyStartingAnotherTableOrderKeepsItSeparateFromTheExistingOrder() {
+    @Test void legacyStartAnotherRequestResumesTheExistingTableOrder() {
         UUID table=UUID.randomUUID();
         when(support.outlet(actor,outlet)).thenReturn(Map.of("service_modes",List.of("DINE_IN")));
-        when(support.number(actor,outlet,"ORD")).thenReturn("ORD-44");
         when(support.lines(eq(actor),anyMap(),eq(false))).thenReturn(List.of());
-        when(support.order(eq(actor),any(UUID.class),eq(false))).thenAnswer(invocation -> Map.of("id",invocation.getArgument(1).toString(),"outlet_id",outlet.toString(),"table_id",table.toString(),"status","DRAFT","service_mode","DINE_IN","discount",BigDecimal.ZERO));
+        when(support.order(actor,orderId,false)).thenReturn(Map.of("id",orderId.toString(),"outlet_id",outlet.toString(),"table_id",table.toString(),"status","OPEN","service_mode","DINE_IN","discount",BigDecimal.ZERO));
         when(db.one(startsWith("select name,section from restaurant_tables"),any(Object[].class))).thenReturn(Map.of("name","T1","section","Dining"));
-        when(db.list(anyString(),any(Object[].class))).thenReturn(List.of());
-        when(db.update(startsWith("insert into orders"),any(Object[].class))).thenReturn(1);
+        when(db.list(startsWith("select id from orders"),any(Object[].class))).thenReturn(List.of(Map.of("id",orderId.toString())));
 
         var created=service.create(actor,new OperationsDtos.CreateOrder(outlet,"DINE_IN",table,2,"","","",null,true));
 
-        assertNotNull(created.get("id"));
+        assertEquals(orderId.toString(),created.get("id"));
         assertEquals("T1",created.get("table_name"));
-        verify(db).update(startsWith("insert into orders"),any(Object[].class));
-        verify(db,never()).list(startsWith("select id from orders"),any(Object[].class));
+        verify(db,never()).update(startsWith("insert into orders"),any(Object[].class));
     }
     @Test void duplicateOrUnknownModifiersRejectWithoutWriting() {
         UUID menuId=UUID.randomUUID();

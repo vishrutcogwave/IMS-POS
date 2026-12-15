@@ -5,6 +5,7 @@ import './utilities.css';
 import './ims-theme.css';
 import './inventory.css';
 import './readable-type.css';
+import './classic-ticket.css';
 
 if (/^\/platform\/?$/.test(window.location.pathname)) window.history.replaceState(null, '', '/');
 createRoot(document.getElementById('root')!).render(<App />);
