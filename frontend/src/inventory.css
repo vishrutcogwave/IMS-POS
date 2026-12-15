@@ -31,6 +31,23 @@
   align-items: end;
   gap: 14px;
 }
+
+.inventory-purchase-detail-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid var(--line, #ead1b5);
+  border-radius: 10px;
+  background: #fbf3e8;
+}
+.inventory-purchase-detail-summary > div { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.inventory-purchase-detail-summary small { color: #806953; }
+.inventory-purchase-detail-summary strong { overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .inventory-purchase-detail-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 11px; gap: 12px 8px; }
+}
 .inventory-reports-page .inventory-report-filters > .field { min-width: 0; margin: 0; }
 .inventory-reports-page .inventory-report-filters > div:first-child { min-width: 0; align-self: center; }
 .inventory-reports-page .inventory-report-filters .inventory-date-filter { width: 100%; min-width: 0; }
