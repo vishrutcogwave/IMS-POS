@@ -309,8 +309,8 @@ public class ReportService {
                            t.section as table_section,t.name as table_name,b.status,b.created_at,
                            to_char(b.created_at at time zone bill_outlet.timezone,'DD Mon YYYY, HH12:MI AM') as bill_created,
                            b.subtotal,b.discount,b.extra_charges,b.tax,b.round_off_amount as round_off,b.total,
-                           b.total-coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)
-                             -coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) as balance_due
+                           case when b.status='CANCELLED' then 0 else b.total-coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)
+                             -coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) end as balance_due
                     from bills b join orders o on (o.tenant_id,o.outlet_id,o.id)=(b.tenant_id,b.outlet_id,b.order_id)
                     left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id)
                     left join users cashier on cashier.tenant_id=o.tenant_id and cashier.id=o.created_by
@@ -480,7 +480,9 @@ public class ReportService {
     private Map<String,Object> totals(Query query,long count) {
         Map<String,Object> result=new LinkedHashMap<>(); result.put("row_count",count);
         if(!query.sums().isEmpty()) {
-            String fields=String.join(",",query.sums().stream().map(column -> "coalesce(sum("+column+"),0) as "+column).toList());
+            String filter=query.columns().contains("balance_due") && query.columns().contains("status")
+                    ? " filter (where status <> 'CANCELLED')" : "";
+            String fields=String.join(",",query.sums().stream().map(column -> "coalesce(sum("+column+")"+filter+",0) as "+column).toList());
             result.putAll(db.one("select "+fields+" from ("+query.sql()+") report_totals",query.args()));
         }
         return result;

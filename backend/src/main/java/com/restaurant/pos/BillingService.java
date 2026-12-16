@@ -15,7 +15,7 @@ public class BillingService {
 
     public List<Map<String,Object>> list(Actor a,UUID outlet) {
         db.outlet(a,outlet);
-        return db.list("select b.*,b.number as bill_number,o.number as order_number, b.total-coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)-coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) as balance_due from bills b join orders o on o.tenant_id=b.tenant_id and o.outlet_id=b.outlet_id and o.id=b.order_id where b.tenant_id=? and o.tenant_id=? and b.outlet_id=? order by b.created_at desc,b.id",a.tenantId(),a.tenantId(),outlet);
+        return db.list("select b.*,b.number as bill_number,o.number as order_number, case when b.status='CANCELLED' then 0 else b.total-coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)-coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) end as balance_due from bills b join orders o on o.tenant_id=b.tenant_id and o.outlet_id=b.outlet_id and o.id=b.order_id where b.tenant_id=? and o.tenant_id=? and b.outlet_id=? order by b.created_at desc,b.id",a.tenantId(),a.tenantId(),outlet);
     }
     List<Map<String,Object>> items(Actor a,Map<String,Object> bill) {
         UUID outlet=id(bill.get("outlet_id")); db.outlet(a,outlet);
@@ -96,7 +96,7 @@ public class BillingService {
         bill.put("payments",db.list("select p.* from payments p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id where p.tenant_id=? and b.tenant_id=? and b.outlet_id=? and p.bill_id=? and p.reversed_at is null order by p.created_at,p.id",a.tenantId(),a.tenantId(),outlet,billId));
         bill.put("adjustments",db.list("select id,delta,method,reference,reason,created_at from bill_adjustments where tenant_id=? and outlet_id=? and bill_id=? order by created_at,id",a.tenantId(),outlet,billId));
         BigDecimal received=OperationsMoney.amount(db.one("select coalesce((select sum(amount) from payments where tenant_id=? and bill_id=? and reversed_at is null),0)+coalesce((select sum(delta) from bill_adjustments where tenant_id=? and bill_id=?),0) as received",a.tenantId(),billId,a.tenantId(),billId).get("received"));
-        bill.put("balance_due",OperationsMoney.amount(bill.get("total")).subtract(received));
+        bill.put("balance_due","CANCELLED".equals(bill.get("status")) ? java.math.BigDecimal.ZERO : OperationsMoney.amount(bill.get("total")).subtract(received));
         Map<String,Object> order = new LinkedHashMap<>(support.order(a,id(bill.get("order_id")),false));
         order.put("order_number",order.get("number"));
         if (order.get("table_id") != null) {

@@ -72,7 +72,14 @@ for (const width of [320, 390, 768]) {
       expect(box, 'purchase actions cell should have a visible layout box').not.toBeNull();
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
-      for (const button of await actionCell.getByRole('button').all()) await expect(button).toBeInViewport();
+      // Long purchase details can push the actions below the fold.
+      for (const button of await actionCell.getByRole('button').all()) {
+        await button.evaluate(el => window.scrollBy(0, el.getBoundingClientRect().top - window.innerHeight / 2));
+        await expect(button).toBeInViewport();
+        const bounds = await button.boundingBox();
+        expect(bounds.x).toBeGreaterThanOrEqual(0);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width + 1);
+      }
     } else {
       await expect(page.getByText('No purchase orders')).toBeVisible();
     }

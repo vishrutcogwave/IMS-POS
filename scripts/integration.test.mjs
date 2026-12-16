@@ -1533,6 +1533,14 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(Number(other.total),207);
     await ok(a, '/bills/' + other.id + '/cancel', {version:other.version, reason:'Duplicate'});
     assert.equal((await ok(a, '/orders/' + other.order_id)).status, 'CANCELLED');
+    assert.equal(Number((await ok(a, '/bills/' + other.id)).balance_due), 0);
+    for (const type of ['open-bills','bill-reprints']) {
+      const result = await ok(a, '/reports/' + type + '?outletId=' + outlet.id + '&from=' + date + '&to=' + date + '&search=' + encodeURIComponent(other.bill_number));
+      const row = result.rows.find(r => r.id === other.id);
+      assert.equal(Number(row.total), 207);
+      assert.equal(Number(row.balance_due), 0);
+      assert.equal(Number(result.totals.total), 0);
+    }
   });
   await t.test('logout revokes server session', async () => {
     await ok(cashier, '/auth/logout', {});
@@ -1709,6 +1717,7 @@ test('Platform administrator controls access and audits subscriptions without te
     await dateDb.query("update inventory_movements set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and reference_id in ($2,$3,$4)", [id, resetConsumption.id, resetReturn.id, inRangeReceipt.id]);
     await dateDb.query("update inventory_movements set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and reason='Reset-range damage'", [id]);
     await dateDb.query("update inventory_purchase_orders set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id, deletedPurchase.id]);
+    await dateDb.query('update tenants set qr_ordering_enabled=true where id=$1', [id]);
     await dateDb.query('commit');
   } catch (error) { await dateDb.query('rollback'); throw error; }
   finally { await dateDb.end(); }
@@ -1729,6 +1738,12 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(resetResult.reset, true);
   const billChangesAfterReset = await ok(resetOwner, `/reports/bill-modifications?outletId=${resetOutletId}&from=2020-01-02&to=2020-01-03`);
   assert.ok(!billChangesAfterReset.rows.some(row => row.entity_id === resetBill.id), 'reset bill modifications must be removed with their transaction');
+  const qrCode = await ok(resetOwner, '/qr/codes', { outletId, tableId: table.id });
+  const qrToken = new URL(qrCode.url).pathname.split('/').at(-1);
+  const guestLogin = await request(null, '/qr/public/' + qrToken + '/session', { name: 'Reset guest', mobile: '9876501234' });
+  const guestCookie = guestLogin.headers.getSetCookie().find(v => v.startsWith('pos_qr_guest=')).split(';')[0];
+  const rejected = await ok(null, '/qr/public/requests', { type:'ORDER', items:[{menuItemId:item.id,quantity:1}] }, 'POST', { Cookie:guestCookie });
+  await ok(resetOwner, '/qr/requests/' + rejected.id, {action:'REJECT',reason:'Reset fixture'});
   const orphanAuditDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
   await orphanAuditDb.connect();
   try {
@@ -1736,13 +1751,19 @@ test('Platform administrator controls access and audits subscriptions without te
     await orphanAuditDb.query("select set_config('app.tenant_id',$1,true)", [id]);
     await orphanAuditDb.query("insert into audit_log(id,tenant_id,outlet_id,user_id,action,entity_type,entity_id,reason,details,created_at) values($1,$2,$3,$4,'BILL_MODIFY','BILL',$5,'Legacy reset audit fixture',$6::jsonb,'2020-01-02T12:00:00Z')",
       [crypto.randomUUID(), id, resetOutletId, resetOwner.data.user.id, resetBill.id, JSON.stringify({ number: resetBill.bill_number })]);
+    await orphanAuditDb.query("update qr_service_requests set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id,rejected.id]);
     await orphanAuditDb.query('commit');
   } catch (error) { await orphanAuditDb.query('rollback'); throw error; }
   finally { await orphanAuditDb.end(); }
   const orphanPreview = await ok(null, `${path}/transactions/reset-preview?from=${resetDates.from}&to=${resetDates.to}`, undefined, 'GET', authorization);
   assert.ok(orphanPreview.transactionAuditEntries > 0, 'reset preview must include orphaned bill audit entries from an earlier reset');
+  assert.equal(orphanPreview.qrRequests, 1);
+  assert.equal(orphanPreview.qrRequestLines, 1);
   const orphanReset = await ok(null, resetPath, { ...resetDates, confirmSlug: tenant.slug, reason: 'Integration test legacy audit cleanup' }, 'POST', authorization);
   assert.equal(orphanReset.orders, 0, 'legacy audit cleanup must work even when the prior reset already removed all orders');
+  const repeated = await ok(null, resetPath + '-preview?from=' + resetDates.from + '&to=' + resetDates.to, undefined, 'GET', authorization);
+  assert.equal(repeated.qrRequests, 0);
+  assert.equal(repeated.qrRequestLines, 0);
   const billChangesAfterOrphanReset = await ok(resetOwner, `/reports/bill-modifications?outletId=${resetOutletId}&from=2020-01-02&to=2020-01-03`);
   assert.ok(!billChangesAfterOrphanReset.rows.some(row => row.entity_id === resetBill.id), 'a repeated reset must clear orphaned bill changes left by the older reset implementation');
   assert.equal(resetResult.inventory_purchase_orders, 1);
@@ -1765,7 +1786,8 @@ test('Platform administrator controls access and audits subscriptions without te
     'reset audit must include inventory transaction totals');
   assert.equal((await request(resetOwner, path, { confirmSlug: tenant.slug }, 'DELETE')).status, 401);
   assert.equal((await request(null, path, { confirmSlug: 'coastal' }, 'DELETE', authorization)).status, 422);
-  assert.equal((await request(resetOwner, '/orders/' + order.id)).status, 200);
+  assert.equal((await request(resetOwner, '/orders/' + order.id)).status, 404, 'the selected order was removed by reset');
+  assert.equal((await request(resetOwner, '/auth/me')).status, 200, 'invalid deletion attempts preserve the restaurant');
   assert.deepEqual(await ok(null, path, { confirmSlug: tenant.slug }, 'DELETE', authorization), { deleted: true });
   assert.equal((await request(null, path, { confirmSlug: tenant.slug }, 'DELETE', authorization)).status, 404);
   assert.equal((await request(resetOwner, '/auth/me')).status, 401);
