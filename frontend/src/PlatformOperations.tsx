@@ -1,3 +1,4 @@
+import { matchesReport, reportPages } from './reportSearch';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiErrorDetails, Button, Field, Modal, PaginatedRows, ValidationIssues } from './ui';
 import { platformRequest } from './Platform';
@@ -107,10 +108,10 @@ export function Accounts({ properties, token }: { properties: Property[]; token:
 }
 
 function AuditTable({ entries }: { entries: Entry[] }) {
-  return <><div className="table-scroll"><table className="data-table">
+  return <><div className="table-scroll"><table className="data-table compact-records searchable-records">
     <thead><tr><th>Time</th><th>Property</th><th>Operator</th><th>Action</th><th>Reason</th></tr></thead>
-    <tbody><PaginatedRows rows={entries} columns={5} renderRow={entry => <tr key={entry.id}><td>{new Date(entry.changed_at).toLocaleString()}</td>
-      <td>{entry.restaurant || 'Platform'}</td><td>{entry.operator_email}</td><td>{entry.action.replaceAll('_', ' ')}</td><td>{entry.reason}</td>
+    <tbody><PaginatedRows rows={entries} columns={5} renderRow={entry => <tr key={entry.id}><td data-label="Time">{new Date(entry.changed_at).toLocaleString()}</td>
+      <td data-label="Property">{entry.restaurant || 'Platform'}</td><td data-label="Operator">{entry.operator_email}</td><td data-label="Action">{entry.action.replaceAll('_', ' ')}</td><td data-label="Reason">{entry.reason}</td>
     </tr>} /></tbody></table></div>{!entries.length && <p className="platform-empty">No matching events.</p>}</>;
 }
 
@@ -119,9 +120,15 @@ export function Audit({ properties, token }: { properties: Property[]; token: st
   const [search, setSearch] = useState('');
   const data = useData<Entry[]>([]);
   useEffect(() => {
-    void data.run(async () => data.setValue(await platformRequest<Entry[]>('/audit' + (property ? '?tenant=' + property : ''), token)));
+    let active = true;
+    data.setValue([]);
+    void data.run(async () => {
+      const rows = await reportPages(offset => platformRequest<Entry[]>('/audit?offset=' + offset + (property ? '&tenant=' + property : ''), token), 200, () => !active);
+      if (active) data.setValue(rows);
+    });
+    return () => { active = false; };
   }, [token, property]);
-  const entries = data.value.filter(entry => [entry.action, entry.operator_email, entry.reason].join(' ').toLowerCase().includes(search.toLowerCase()));
+  const entries = data.value.filter(entry => matchesReport(search, entry.action, entry.operator_email, entry.reason, entry.restaurant || 'Platform', new Date(entry.changed_at).toLocaleString()));
   function download() {
     const quote = (cell: string) => '"' + (/^[\s]*[=+\-@]/.test(cell) ? "'" : '') + cell.replaceAll('"', '""') + '"';
     const csv = [['Time', 'Property', 'Operator', 'Action', 'Reason'], ...entries.map(entry =>
@@ -137,10 +144,10 @@ export function Audit({ properties, token }: { properties: Property[]; token: st
   return <section className="card">
     <div className="platform-filters">
       <PropertyPicker properties={properties} value={property} onChange={setProperty} all />
-      <Field label="Search action, operator or reason"><input value={search} onChange={event => setSearch(event.target.value)} /></Field>
+      <Field label="Search audit results"><input value={search} onChange={event => setSearch(event.target.value)} /></Field>
       <Button className="secondary" disabled={!entries.length || data.busy} onClick={download}>Export CSV</Button>
     </div>
-    <Feedback {...data} /><AuditTable entries={entries} />
+    <Feedback {...data} /><AuditTable key={search} entries={entries} />
   </section>;
 }
 

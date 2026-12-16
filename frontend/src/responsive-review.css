@@ -192,3 +192,36 @@
   .owner-dashboard-page .page-header { margin-bottom: 12px; }
   .inventory-tabs[role=tablist] { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+
+/* Use a single report selector and keep row actions visible on narrow screens. */
+@media screen and (max-width: 1100px) {
+  .page.report-page .report-page-body .report-type-tabs,
+  .page.report-page .report-type-search { display: none !important; }
+}
+.report-page .report-type-tabs button[hidden] { display: none !important; }
+.page .report-search-filter { min-width: 0; width: 100%; max-width: 100%; flex: 1 1 100%; margin-block: 8px; }
+.report-search-filter input { width: 100%; min-width: 0; }
+.report-expanded { overflow-wrap: anywhere; }
+.report-expanded .report-cell-details { display: grid; gap: 10px; margin: 0; }
+.report-expanded .report-cell-details > div { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.report-expanded dd { margin: 0; min-width: 0; }
+.report-expanded .report-cell-list { margin: 0; padding: 0; list-style: none; }
+.report-expanded .report-cell-list > li { padding-block: 6px; }
+@media screen {
+  .report-table-card .table-scroll, .inventory-reports-page .table-scroll { max-height: 70vh; }
+  :is(.report-page,.inventory-reports-page) .data-table th { position: sticky; top: 0; z-index: 2; background: #f8efe4; white-space: normal; }
+  .report-page .compact-records :is(td,th).align-right { text-align: right; font-variant-numeric: tabular-nums; }
+  .report-page .compact-records td.align-right::before { text-align: left; }
+  .report-table-card .data-table td { vertical-align: middle; }
+  @container (max-width: 1750px) {
+    .report-page .compact-records:has(th:nth-child(9)) { --record-layout: block; --record-grid: grid; }
+    .report-page .compact-records:has(th:nth-child(9)) thead { display: none; }
+  }
+  @container (max-width: 1100px) {
+    :is(.report-page,.inventory-reports-page) .table-scroll { max-height: none; }
+    :is(.report-page,.inventory-reports-page) .compact-records, .searchable-records { --record-layout: block; --record-grid: grid; }
+    :is(.report-page,.inventory-reports-page) .compact-records thead, .searchable-records thead { display: none; }
+    :is(.report-page,.inventory-reports-page) .compact-records tbody tr { background: white; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; padding: 8px; }
+    :is(.report-page,.inventory-reports-page) .compact-records tbody td[data-label] { background: transparent; white-space: normal; }
+  }
+}

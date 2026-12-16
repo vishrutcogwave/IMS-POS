@@ -30,10 +30,10 @@ public class ReportController {
     @GetMapping("/reports/table-bills/data")
     public Object tableBills(@RequestParam(required=false) String branchId,@RequestParam(required=false) UUID outletId,
             @RequestParam UUID tableId,@RequestParam String from,@RequestParam String to,
-            @RequestParam(defaultValue="00:00") String fromTime,@RequestParam(defaultValue="23:59") String toTime,
+            @RequestParam(defaultValue="00:00") String fromTime,@RequestParam(defaultValue="23:59") String toTime,@RequestParam(required=false) String search,
             @RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="25") int size) {
         Actor a=Actor.current(); a.require("REPORT");
-        return db.tx(a,() -> reports.tableBills(a,branchId==null?"ALL":branchId,outletId,tableId,from,to,fromTime,toTime,page,size));
+        return db.tx(a,() -> reports.tableBills(a,branchId==null?"ALL":branchId,outletId,tableId,from,to,fromTime,toTime,page,size,search));
     }
     @GetMapping("/reports/{type}/export")
     public ResponseEntity<byte[]> export(@PathVariable String type,@RequestParam(required=false) String branchId,@RequestParam(required=false) UUID outletId,@RequestParam(required=false) String from,@RequestParam(required=false) String to) {

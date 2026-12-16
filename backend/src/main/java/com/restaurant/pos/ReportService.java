@@ -135,7 +135,7 @@ public class ReportService {
             }
             case "chance-sheet" -> {
                 sql="""
-                    select b.id,o.name as outlet,b.number as bill_number,
+                    select b.id,o.id as outlet_id,o.name as outlet,b.number as bill_number,
                            to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'DD/MM/YYYY') as date,
                            to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'HH24:MI:SS') as time,
                            b.subtotal-b.discount as sale,b.tax,round(b.tax/2,2) as cgst,
@@ -392,6 +392,7 @@ public class ReportService {
         Query query=filteredQuery(branchQuery(a,branchId,type,from,to),type,search,department); long count=count(query);
         Map<String,Object> result=new LinkedHashMap<>(Map.of("rows",rows(query,size,(long)page*size),"totalElements",count,"page",page,"size",size,"totals",totals(query,count)));
         if ("nc-department-totals".equals(type)) result.put("departments",reportDepartments(branchQuery(a,branchId,type,from,to)));
+        if (search!=null && !search.isBlank()) { filteredSummaries(result,query,type); return result; }
         if ("payment-details".equals(type)) result.put("paymentModes",rows(branchQuery(a,branchId,"payments",from,to),200,0));
         if ("chance-sheet".equals(type)) {
             result.put("outletSummary",rows(branchQuery(a,branchId,"chance-outlet-summary",from,to),10000,0));
@@ -409,7 +410,7 @@ public class ReportService {
                 +"where true"+outletFilter+" order by s.name,t.section,t.sort_order,t.name,t.id",args.toArray());
     }
     public Map<String,Object> tableBills(Actor a,String branchId,UUID outletId,UUID tableId,String from,String to,
-            String fromTime,String toTime,int page,int size) {
+            String fromTime,String toTime,int page,int size,String search) {
         if(page<0 || size<1 || size>200) throw new ApiException(400,"Page must be nonnegative and size must be between 1 and 200");
         LocalDate startDate,endDate; LocalTime startTime,endTime;
         try {
@@ -452,6 +453,7 @@ public class ReportService {
         if(outletId!=null) args.add(outletId);
         args.add(tableId);
         Query query=new Query(sql,args.toArray(),List.of("id","bill_number","status","created_at","bill_created","order_number","table_name","table_section","outlet_name","subtotal","discount","tax","round_off","extra_charges","total","items","payments"),List.of("subtotal","discount","tax","round_off","total"),"created_at desc,bill_number desc,id");
+        query=filteredQuery(query,"table-bills",search,null);
         long count=count(query);
         return new LinkedHashMap<>(Map.of("rows",rows(query,size,(long)page*size),"totalElements",count,"page",page,"size",size,"totals",totals(query,count)));
     }
@@ -499,6 +501,7 @@ public class ReportService {
         Query query=filteredQuery(query(a,outlet,type,from,to),type,search,department); long count=count(query);
         Map<String,Object> result=new LinkedHashMap<>(Map.of("rows",rows(query,size,(long)page*size),"totalElements",count,"page",page,"size",size,"totals",totals(query,count)));
         if ("nc-department-totals".equals(type)) result.put("departments",reportDepartments(query(a,outlet,type,from,to)));
+        if (search!=null && !search.isBlank()) { filteredSummaries(result,query,type); return result; }
         if ("payment-details".equals(type)) result.put("paymentModes",rows(query(a,outlet,"payments",from,to),200,0));
         if ("chance-sheet".equals(type)) {
             result.put("outletSummary",rows(query(a,outlet,"chance-outlet-summary",from,to),10000,0));
@@ -513,15 +516,49 @@ public class ReportService {
     private Query filteredQuery(Query source,String type,String search,String department) {
         String term=search==null?"":search.trim();
         String dept=department==null?"":department.trim();
-        if (Set.of("bill-reprints","open-bills").contains(type) && !term.isEmpty()) {
-            List<Object> args=new ArrayList<>(Arrays.asList(source.args())); args.add("%"+term.toLowerCase(Locale.ROOT)+"%");
-            return new Query("select * from ("+source.sql()+") report_filter where lower(concat_ws(' ',bill_number,cashier)) like ?",args.toArray(),source.columns(),source.sums(),source.order());
-        }
+        List<Object> args=new ArrayList<>(Arrays.asList(source.args()));
+        List<String> predicates=new ArrayList<>();
         if ("nc-department-totals".equals(type) && !dept.isEmpty()) {
-            List<Object> args=new ArrayList<>(Arrays.asList(source.args())); args.add(dept);
-            return new Query("select * from ("+source.sql()+") report_filter where department=?",args.toArray(),source.columns(),source.sums(),source.order());
+            predicates.add("department=?");
+            args.add(dept);
         }
-        return source;
+        if (!term.isEmpty()) {
+            // Search values (including nested line items), without matching JSON field names or internal IDs.
+            predicates.add("""
+                exists (select 1 from jsonb_each(to_jsonb(report_filter)) field
+                  cross join lateral (
+                    select jsonb_path_query(field.value, 'strict $.**')
+                    union all
+                    select to_jsonb(method) from jsonb_object_keys(case when field.key='payment_modes'
+                        then field.value else '{}'::jsonb end) method
+                  ) leaf(val)
+                  where jsonb_typeof(leaf.val) in ('number','string','boolean') and field.key !~* '(^id$|_ids?$|Job$)'
+                    and strpos(lower(replace(leaf.val #>> '{}','_',' ')),lower(?))>0)
+                """);
+            args.add(term.replace('_',' ').replaceAll("^₹ *([0-9])","$1").replaceAll("(?<=\\d),(?=\\d)",""));
+        }
+        if (predicates.isEmpty()) return source;
+        return new Query("select * from ("+source.sql()+") report_filter where "+String.join(" and ",predicates),
+                args.toArray(),source.columns(),source.sums(),source.order());
+    }
+
+    private void filteredSummaries(Map<String,Object> result, Query query, String type) {
+        String matched="with matched as ("+query.sql()+") ";
+        if ("payment-details".equals(type)) {
+            result.put("paymentModes",db.list(matched+"select method,count(*) payment_count,sum(amount) total from matched group by method order by total desc,method",query.args()));
+        } else if ("chance-sheet".equals(type)) {
+            result.put("outletSummary",db.list(matched+"""
+                select outlet_id,outlet as name,count(*) bill_count,sum(sale) sale,sum(tax) tax,sum(cgst) cgst,
+                       sum(sgst) sgst,sum(total) total,sum(rounding) rounding,sum(grand) grand
+                from matched group by outlet_id,outlet order by outlet
+                """,query.args()));
+            result.put("paymentSummary",db.list(matched+"""
+                select method,sum(amount) total from (
+                    select key as method,value::numeric amount from matched cross join lateral jsonb_each_text(payment_modes)
+                    union all select 'Bill Pending',grand from matched where status='Bill Pending'
+                ) payments group by method order by method
+                """,query.args()));
+        }
     }
     public byte[] export(Actor a,UUID outlet,String type,String from,String to) {
         Query query=query(a,outlet,type,from,to); long count=count(query);

@@ -1033,6 +1033,18 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(Number(tableReport.totals.row_count), 2);
     assert.ok(tableReport.rows.every(row => row.table_name === 'T1' && row.table_section === 'Dining' && row.items.length));
     assert.ok(tableReport.rows.some(row => row.payments.some(payment => payment.method === 'CASH')));
+    for (const report of ['daily-sales','item-sales','category-sales','group-sales','branch-sales','outlet-sales','payment-details','chance-sheet','round-off','service-charges','kot-register','nc-kots','nc-department-totals','kot-cancellations','bill-reprints','open-bills','bill-cancellations','bill-modifications','table-activity','tax-settlement']) {
+      const empty = await ok(a, `/reports/${report}?branchId=${branchId}&from=${today}&to=${today}&search=NoMatch%25_999`);
+      assert.equal(empty.totalElements, 0, report);
+      assert.equal(empty.totals.row_count, 0);
+      for (const summary of ['paymentModes','outletSummary','paymentSummary']) assert.equal(empty[summary]?.length ?? 0, 0);
+    }
+    const cashTable = await ok(a, `/reports/table-bills/data?${query}&branchId=${branchId}&tableId=${table.id}&search=cAsH&size=1`);
+    assert.equal(cashTable.totalElements, tableReport.rows.filter(row => row.payments.some(payment => payment.method === 'CASH')).length);
+    const cashSheet = await ok(a, `/reports/chance-sheet?${query}&search=${tableReport.rows[0].bill_number}`);
+    assert.equal(cashSheet.totalElements, 1);
+    assert.equal(Number(cashSheet.outletSummary[0].grand), Number(tableReport.rows[0].total));
+    assert.equal(Math.round(cashSheet.paymentSummary.reduce((sum, row) => sum + Number(row.total), 0) * 100), Math.round(Number(tableReport.rows[0].total) * 100));
     const searchableBills = await ok(a, `/reports/bill-reprints?${query}&search=${encodeURIComponent(tableReport.rows[0].bill_number)}&size=200`);
     assert.equal(searchableBills.totalElements, 1, 'all-bills report search matches a bill number');
     assert.equal(searchableBills.rows[0].bill_number, tableReport.rows[0].bill_number);

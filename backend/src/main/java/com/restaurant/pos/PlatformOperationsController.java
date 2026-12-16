@@ -411,7 +411,7 @@ public class PlatformOperationsController {
     @GetMapping("/audit")
     List<Map<String, Object>> audit(@RequestHeader(value = "Authorization", required = false) String token,
                                     @RequestParam(required = false) UUID tenant,
-                                    @RequestParam(required = false) UUID subject) {
+                                    @RequestParam(required = false) UUID subject, @RequestParam(defaultValue = "0") int offset) {
         platform.session(token);
         return db.list("""
             with entries as (
@@ -423,8 +423,8 @@ public class PlatformOperationsController {
             )
             select e.*, t.name as restaurant from entries e left join tenants t on t.id=e.tenant_id
             where (cast(? as uuid) is null or e.tenant_id=?) and (cast(? as uuid) is null or e.subject_id=?)
-            order by e.changed_at desc, e.id desc limit 200
-            """, tenant, tenant, subject, subject);
+            order by e.changed_at desc, e.id desc limit 200 offset ?
+            """, tenant, tenant, subject, subject, Math.max(0,offset));
     }
 
     private void audit(UUID tenant, UUID subject, String action, String reason) {

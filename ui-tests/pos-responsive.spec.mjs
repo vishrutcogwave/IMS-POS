@@ -296,6 +296,10 @@ test('every inventory and POS report tab renders without mobile page overflow', 
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
     await checkPanels(page, name);
+    const search = page.getByLabel('Search report results');
+    await search.fill('qa-no-result-999999');
+    await expect(page.locator('.inventory-reports-page .compact-records')).toHaveCount(0);
+    await search.clear();
     await expect.poll(() => documentWidth(page), `Inventory report ${name} overflows`).toBeLessThanOrEqual(321);
   }
 
@@ -310,6 +314,15 @@ test('every inventory and POS report tab renders without mobile page overflow', 
     await picker.selectOption({ index });
     await expect(page.locator('#pos-report-filters h2')).toHaveText(name);
     await expect(page.getByText('Preparing your report…')).toBeHidden();
+    await expect(page.locator('.report-type-tabs')).toBeHidden();
+    const search = page.getByLabel('Search report results');
+    await expect(search).toBeVisible();
+    if (name !== 'Table-wise bills' || await page.getByLabel('Table for bill report').inputValue()) {
+      await search.fill('qa-no-result-999999');
+      await expect(page.getByText('No matching records')).toBeVisible();
+      await search.clear();
+      await expect(page.getByText('No matching records')).toBeHidden();
+    }
     await checkPanels(page, name);
     await expect.poll(() => documentWidth(page), `Report ${name} overflows`).toBeLessThanOrEqual(321);
     if (name === 'All bills' || name === 'Table-wise bills') {
@@ -412,5 +425,40 @@ test('Bill & settle opens the generated manual bill without recording payment', 
       data: { version:bill.version, reason:'Local Open Bill UI test cleanup' }
     });
     expect(cancelled.ok()).toBeTruthy();
+  }
+});
+
+test('Table Activity keeps long payments in a readable detail dialog', async ({ page }) => {
+  await signIn(page);
+  await page.route('**/api/reports/table-activity**', route => route.fulfill({ json: {
+    page: 0, size: 25, totalElements: 1, totals: { row_count: 1 },
+    rows: [{ created_at: new Date().toISOString(), action: 'BILL_SETTLE', entity_type: 'Bill',
+      staff_name: 'Test cashier', reason: 'Test', details: { number: 'BILL-123', payments: [
+        { method: 'UPI', amount: 756.93, reference: 'LongReference'.repeat(10) }] }, branch: 'Main branch' }]
+  } }));
+  await openPage(page, 'Reports');
+  await page.locator('#pos-report-tab-table-activity').click();
+  const view = page.getByRole('button', { name: 'View details' });
+  await page.getByLabel('Search report results').fill('UPI');
+  for (const format of ['PDF', 'Excel']) {
+    const [download, request] = await Promise.all([
+      page.waitForEvent('download'),
+      page.waitForRequest(req => req.url().includes('/reports/table-activity') && new URL(req.url()).searchParams.get('size') === '200'),
+      page.getByRole('button', { name: 'Download ' + format }).click(),
+    ]);
+    expect(new URL(request.url()).searchParams.get('search')).toBe('UPI');
+    expect(await download.failure()).toBeNull();
+  }
+  for (const width of [1440, 768, 320]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect(view).toBeVisible();
+    await expect(page.getByText('BILL-123')).toBeHidden();
+    await view.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('BILL-123');
+    await expect(dialog).toContainText('UPI');
+    expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
   }
 });
