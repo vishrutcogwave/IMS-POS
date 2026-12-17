@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, Link2, Printer, RefreshCw, Search, X } from 'lucide-react';
 import { api } from './api';
@@ -203,6 +204,7 @@ export function QrRequestsPage() {
     else if (row.order_id && can('ORDER')) navigate({ page: 'pos', orderId: row.order_id });
   };
 
+  const qrImage = useMemo(() => newUrl ? 'data:image/svg+xml,' + encodeURIComponent(qrSvgData(newUrl)) : undefined, [newUrl]);
   if (loading) return <div className="page"><Loading text="Loading QR requests…" /></div>;
   return <div className="page">
     <div className="page-heading">
@@ -278,7 +280,13 @@ export function QrRequestsPage() {
         </Field>
         <div className="field"><span>&nbsp;</span><Button disabled={!selectedTableOption || busy} busy={busy} onClick={() => void makeLink()}><Link2 size={16} />Create / rotate link</Button></div>
       </div>
-      {newUrl && selectedTableOption && <div className="notice info qr-ready qr-print-target">
+      {newUrl && selectedTableOption && createPortal(
+        <div className="table-qr-print" aria-hidden="true">
+          <strong>{selectedTableOption.table.name}</strong>
+          <div><img alt="" src={qrImage} /></div>
+        </div>, document.body
+      )}
+      {newUrl && selectedTableOption && <div className="notice info qr-ready">
         <div><strong>{selectedTableOption.outlet.name} · {selectedTableOption.table.section} · {selectedTableOption.table.name}</strong>
           <div className="qr-link-output"><a href={newUrl} target="_blank" rel="noreferrer">{newUrl}</a>
             <Button className="secondary" onClick={() => void navigator.clipboard.writeText(newUrl)}><Copy size={15} />Copy link</Button>
@@ -287,7 +295,7 @@ export function QrRequestsPage() {
           </div>
           <small>Customer orders stay pending until a staff member accepts them.</small>
         </div>
-        <img className="table-qr-image" alt={`Scannable QR code for ${selectedTableOption.outlet.name}, ${selectedTableOption.table.section}, ${selectedTableOption.table.name}`} src={'data:image/svg+xml,' + encodeURIComponent(qrSvgData(newUrl))} />
+        <img className="table-qr-image" alt={`Scannable QR code for ${selectedTableOption.outlet.name}, ${selectedTableOption.table.section}, ${selectedTableOption.table.name}`} src={qrImage} />
       </div>}
       {codes.length > 0 && <div className="table-scroll mobile-card-table"><table className="data-table"><thead><tr>
         {outletFilter === ALL_OUTLETS && <th>Outlet</th>}<th>Table</th><th>Section</th><th>Link</th><th>Action</th>
