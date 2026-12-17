@@ -35,11 +35,12 @@
 .qr-guest-shell > .qr-cart:not(.minimized) {
   position: fixed !important; z-index: 96; right: max(12px, env(safe-area-inset-right));
   bottom: max(12px, env(safe-area-inset-bottom)); left: auto !important;
-  width: min(420px, calc(100% - 24px)); max-height: 86dvh; margin: 0;
+  width: min(420px, calc(100% - 24px)); margin: 0; align-items: stretch;
+  max-height: min(90dvh, calc(100dvh - 24px - env(safe-area-inset-bottom) - env(safe-area-inset-top)));
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden; background: #fffaf3; border: 1px solid #d8b99c; border-radius: 17px;
 }
-.qr-cart-lines { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.qr-cart > .qr-cart-lines { min-width: 0; min-height: 0; max-height: none; overflow: auto; overscroll-behavior: contain; }
 
 /* The workspace grid must allow its controls to stick to the page viewport. */
 .pos-workspace { overflow: visible; }
@@ -131,4 +132,16 @@
 @media print {
   .return-to-filters { display: none !important; }
   .report-page-body .report-type-tabs, .inventory-report-tabs, .settings-tabs { position: static; }
+}
+
+.qr-meal-icon { display: inline-flex; align-items: center; gap: 1px; }
+.qr-cart-item-copy { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.qr-cart-item-actions { flex-wrap: wrap; }
+@media (max-width: 560px), (max-height: 480px) {
+  .qr-cart-heading > span { display: none; }
+  .qr-cart-heading > div { display: flex; align-items: center; gap: 12px; }
+}
+@media (max-height: 480px) {
+  .qr-guest-shell > .qr-cart:not(.minimized) { padding-block: 6px; gap: 5px; }
+  .qr-cart-heading .eyebrow { display: none; }
 }

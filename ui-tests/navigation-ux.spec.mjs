@@ -76,3 +76,36 @@ test('staff ordering controls remain reachable on a phone', async ({ page }) => 
     await cleanLocalFloorOrder(page);
   }
 });
+
+test('customer cart scrolls between the heading and checkout with 12 dishes', async ({ page }) => {
+  await page.route('**/api/qr/public/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({ json: path.endsWith('/session') ? { authenticated: true, name: 'Test guest' }
+      : path.endsWith('/requests') ? []
+      : { table_name: 'VIP1', outlet_name: 'Dining', restaurant_name: 'Test', currency: 'INR',
+        items: items.slice(0, 12).map(item => ({ ...item, name: item.name + ' Premium '.repeat(5), price: 2399 })) } });
+  });
+  await page.goto('/q/' + 'A'.repeat(43));
+  const add = page.getByRole('button', { name: 'Add', exact: true });
+  await expect(add).toHaveCount(12);
+  await add.evaluateAll(buttons => buttons.forEach(button => button.click()));
+  await page.getByRole('button', { name: /Open cart with 12 items/ }).click();
+  const list = page.locator('.qr-cart-lines');
+  for (const [width, height] of [[390, 844], [320, 568], [844, 390], [768, 1024], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    const heading = await page.locator('.qr-cart-heading').boundingBox();
+    const footer = await page.locator('.qr-cart-footer').boundingBox();
+    const box = await list.boundingBox();
+    expect(box.y).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
+    expect(box.y + box.height).toBeLessThanOrEqual(footer.y + 1);
+    expect(footer.y + footer.height).toBeLessThanOrEqual(height);
+    expect(await list.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 5000);
+    await expect(list.locator('article').last()).toBeInViewport();
+    expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    await list.evaluate(el => { el.scrollTop = 0; });
+  }
+  await page.getByRole('dialog').getByLabel('Close cart').click();
+  await expect(page.getByRole('button', { name: /Open cart with 12 items/ })).toBeVisible();
+});

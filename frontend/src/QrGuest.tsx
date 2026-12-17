@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, LogOut, Minus, Plus, ReceiptText, Search, ShoppingBag, ShoppingCart, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, LogOut, Minus, Plus, ReceiptText, Search, CupSoda, Pizza, Trash2, X } from 'lucide-react';
 import { Button, Field, Modal, money } from './ui';
 import { MenuItemImage } from './MenuItemImage';
 import { ScrollTabs, returnToMenu } from './ScrollTabs';
@@ -351,9 +351,9 @@ export default function QrGuestPage({ token }: { token: string }) {
         </section>) : search ? <p className="qr-menu-no-results">No menu items match “{search}”. Try another name or category.</p> : menuGroups.length ? <p className="qr-menu-no-results">No dishes are available in this section.</p> : <p>No menu items are available at this table yet.</p>}
       </section>
       {quantity > 0 && !cartMinimized && <button type="button" className="qr-cart-scrim" aria-label="Close cart" onClick={() => setCartMinimized(true)} />}
-      {quantity > 0 && cartMinimized && <button ref={cartButton} type="button" className="qr-cart-floating-toggle" aria-label={`Open cart with ${quantity} ${quantity === 1 ? 'item' : 'items'}`} onClick={() => setCartMinimized(false)}><ShoppingCart size={22} /><span>Cart</span><b>{quantity}</b><strong>{money(total, table?.currency || 'INR')}</strong></button>}
+      {quantity > 0 && cartMinimized && <button ref={cartButton} type="button" className="qr-cart-floating-toggle" aria-label={`Open cart with ${quantity} ${quantity === 1 ? 'item' : 'items'}`} onClick={() => setCartMinimized(false)}><MealIcon /><span>Cart</span><b>{quantity}</b><strong>{money(total, table?.currency || 'INR')}</strong></button>}
       {quantity > 0 && <section ref={cartPanel} tabIndex={-1} role={cartMinimized ? undefined : 'dialog'} aria-modal={cartMinimized ? undefined : true} className={`card qr-cart${cartMinimized ? ' minimized' : ''}`} aria-label="Your cart" aria-expanded={!cartMinimized}>
-        <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><ShoppingBag size={17} />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>{cartMinimized ? money(total, table?.currency || 'INR') : 'Review before sending'}</span><button type="button" className="qr-cart-toggle" aria-label={cartMinimized ? 'Expand cart' : 'Close cart'} onClick={() => setCartMinimized(value => !value)}>{cartMinimized ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button></div>
+        <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><MealIcon />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>{cartMinimized ? money(total, table?.currency || 'INR') : 'Review before sending'}</span><button type="button" className="qr-cart-toggle" aria-label={cartMinimized ? 'Expand cart' : 'Close cart'} onClick={() => setCartMinimized(value => !value)}>{cartMinimized ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button></div>
         {!cartMinimized && <><div className="qr-cart-lines">{cartItems.map(({ item, line }) => <article className="qr-cart-item" key={line.key}>
           <div className="qr-cart-item-copy"><strong>{item.name}</strong><span>{item.group_name} · {item.category_name}</span>{line.variant && <span>{line.variant}</span>}{line.modifiers.length > 0 && <span>+ {line.modifiers.join(', ')}</span>}<span>{money(priceFor(item, line.variant, line.modifiers), table?.currency || 'INR')} each</span></div>
           <div className="qr-cart-item-actions"><div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(line.key, -1)}><Minus size={15} /></button><span>{line.quantity}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(line.key, 1)}><Plus size={15} /></button></div>
@@ -373,4 +373,8 @@ export default function QrGuestPage({ token }: { token: string }) {
     </>}
     <footer>Ordering requests go to restaurant staff. Payment is handled by staff at your table.</footer>
   </main>;
+}
+
+function MealIcon() {
+  return <span className="qr-meal-icon" aria-hidden="true"><Pizza size={19} /><CupSoda size={19} /></span>;
 }
