@@ -17,13 +17,13 @@ export interface MenuTax extends MenuUnit { rate: Amount }
 export interface MenuImportRow {
   row: number; name: string; category: string; group?: string; additionalCategories?: string[]; additionalGroups?: string[]; department: string; description: string;
   price: number | null; unit: string; tax: string; taxRate: number | null;
-  available: boolean | null; vegetarian: boolean | null; variants: PriceOption[]; modifiers: PriceOption[];
+  available: boolean | null; variants: PriceOption[]; modifiers: PriceOption[];
 }
 export interface MenuImportPreview {
   items: number; groups: string[]; categories: string[]; units: string[]; taxes: string[];
   issues: { row: number; field: string; message: string }[];
 }
-export interface MenuItem { id: ID; outlet_id: ID; category_id: ID; category_ids?: ID[]; order_group_id?: ID; name: string; description: string; price: Amount; tax_rate: Amount; unit_id?: ID | null; tax_id?: ID | null; available: boolean; vegetarian: boolean; variants: PriceOption[]; modifiers: PriceOption[]; image_id?: ID | null }
+export interface MenuItem { id: ID; outlet_id: ID; category_id: ID; category_ids?: ID[]; order_group_id?: ID; name: string; description: string; price: Amount; tax_rate: Amount; unit_id?: ID | null; tax_id?: ID | null; available: boolean; variants: PriceOption[]; modifiers: PriceOption[]; image_id?: ID | null }
 export const itemCategoryIds = (item: MenuItem): ID[] => item.category_ids?.length ? item.category_ids : [item.category_id];
 export interface PendingTableBill { id: ID; bill_number: string; status: string; total: Amount; balance_due: Amount }
 export interface RestaurantTable { id: ID; outlet_id: ID; name: string; section: string; seats: number; section_order?: number; sort_order?: number; active_order_id?: ID | null; active_order_count?: number; order_status?: string; pending_bills?: PendingTableBill[] }
@@ -63,7 +63,7 @@ export interface BranchInput { name: string; address: string }
 export interface OutletInput { branchId: ID; name: string; serviceModes: string[]; paymentMethods?: string[]; currency: string; timezone: string }
 export interface UserInput { name: string; email: string; password?: string; role: Role; outletIds: ID[]; active?: boolean; permissions?: Permission[]; discountLimitPercent?: number; discountLimitType?: 'PERCENT' | 'AMOUNT'; discountLimitValue?: number }
 export interface CategoryInput { outletId: ID; groupId?: ID; groupIds?: ID[]; name: string; department: string; sortOrder: number; available?: boolean }
-export interface ItemInput { outletId: ID; categoryId: ID; categoryIds?: ID[]; name: string; description: string; price: number; taxRate: number; unitId?: ID | null; taxId?: ID | null; available: boolean; vegetarian: boolean; variants: PriceOption[]; modifiers: PriceOption[] }
+export interface ItemInput { outletId: ID; categoryId: ID; categoryIds?: ID[]; name: string; description: string; price: number; taxRate: number; unitId?: ID | null; taxId?: ID | null; available: boolean; variants: PriceOption[]; modifiers: PriceOption[] }
 export interface TableInput { outletId: ID; name: string; section: string; seats: number }
 export interface PrinterInput { outletId: ID; name: string; deviceKey: string; documentType: string; paperWidth: number; copies: number; enabled: boolean; isFallback: boolean; isReceipt: boolean; template: string }
 export interface SetupInputs { branches: BranchInput; outlets: OutletInput; users: UserInput; groups: { outletId: ID; name: string }; categories: CategoryInput; items: ItemInput; tables: TableInput; printers: PrinterInput }

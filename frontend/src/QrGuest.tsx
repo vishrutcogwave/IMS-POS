@@ -18,7 +18,6 @@ type Item = {
   description: string;
   price: number | string;
   available: boolean;
-  vegetarian: boolean;
   variants: PriceOption[];
   modifiers: PriceOption[];
 };
@@ -343,7 +342,7 @@ export default function QrGuestPage({ token }: { token: string }) {
           <div className="qr-category-heading"><h4>{category.name}</h4>{category.imageId && <img className="qr-category-image" loading="lazy" src={`/api/qr/public/${encodeURIComponent(token)}/images/CATEGORY/${category.imageId}`} alt={`${category.name} category`} />}</div>
             {category.items.map(item => <article className="qr-menu-item" key={item.id}>
               <MenuItemImage className="qr-menu-item-image" src={item.image_id ? `/api/qr/public/${encodeURIComponent(token)}/images/ITEM/${item.image_id}` : null} alt={item.name} />
-              <div className="qr-menu-item-info"><div className="qr-diet-tag"><span className={`diet-mark ${item.vegetarian ? 'veg' : 'nonveg'}`} aria-hidden="true"><i /></span><span>{item.vegetarian ? 'Vegetarian' : 'Non-vegetarian'}</span></div><strong>{item.name}</strong>{item.description && <p>{item.description}</p>}
+              <div className="qr-menu-item-info"><strong>{item.name}</strong>{item.description && <p>{item.description}</p>}
                 <div className="qr-menu-item-bottom"><b>{money(item.variants?.length ? Math.min(...item.variants.map(option => Number(option.price))) : item.price, table?.currency || 'INR')}{item.variants?.length ? <small className="qr-price-from"> · variants</small> : null}</b>{item.available ? (item.variants?.length || item.modifiers?.length ? <button type="button" className="qr-add-button" onClick={() => chooseItem(item)}><Plus size={16} />Choose options</button> : cart[lineKey(item.id, '', [], item.category_id, item.group_id)]?.quantity ? <div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(lineKey(item.id, '', [], item.category_id, item.group_id), -1)}><Minus size={16} /></button><span aria-live="polite">{cart[lineKey(item.id, '', [], item.category_id, item.group_id)]?.quantity || 0}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(lineKey(item.id, '', [], item.category_id, item.group_id), 1)}><Plus size={16} /></button></div> : <button type="button" className="qr-add-button" onClick={() => addToCart(item)}><Plus size={16} />Add</button>) : <span className="qr-unavailable">Currently unavailable</span>}</div>
               </div>
             </article>)}

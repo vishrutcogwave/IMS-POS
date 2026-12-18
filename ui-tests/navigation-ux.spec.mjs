@@ -9,7 +9,7 @@ const items = groups.flatMap((group, g) => Array.from({ length: 8 }, (_, c) =>
     category_id: `c${g}-${c}`, category_name: `${group} category ${c + 1}`,
     category_sort_order: c, name: `${group} dish ${c + 1}.${i + 1}`,
     description: 'A freshly prepared dish with a longer description.', price: 120,
-    available: true, vegetarian: true, variants: [], modifiers: [],
+    available: true, variants: [], modifiers: [],
   }))).flat());
 
 for (const width of [320, 390, 768, 1440]) {

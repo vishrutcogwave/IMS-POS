@@ -102,7 +102,7 @@ public class QrOrderingController {
         return db.asTenant(tenant,()->{ table.put("items",db.list("""
                 select m.id,c.id as category_id,c.name as category_name,c.sort_order as category_sort_order,
                   (select image.entity_id from menu_images image where image.tenant_id=c.tenant_id and image.outlet_id=c.outlet_id and image.entity_type='CATEGORY' and image.entity_id=c.id) as category_image_id,
-                  g.id as group_id,g.name as group_name,m.name,m.description,m.price,m.tax_rate,m.available,m.vegetarian,m.variants,m.modifiers,
+                  g.id as group_id,g.name as group_name,m.name,m.description,m.price,m.tax_rate,m.available,m.variants,m.modifiers,
                   (select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id
                 from menu_items m join menu_item_categories mc on mc.tenant_id=m.tenant_id and mc.outlet_id=m.outlet_id and mc.menu_item_id=m.id
                 join categories c on c.tenant_id=mc.tenant_id and c.outlet_id=mc.outlet_id and c.id=mc.category_id

@@ -63,17 +63,18 @@ public final class CatalogDtos {
     }
     public record Option(@NotBlank @Size(max=100) String name,
             @NotNull @DecimalMin("0.00") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal price) {}
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties("vegetarian")
     public record Item(@NotNull UUID outletId, @NotNull UUID categoryId,
             @NotBlank @Size(max=140) String name, @NotNull @Size(max=4000) String description,
             @NotNull @DecimalMin("0.00") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal price,
             @NotNull @DecimalMin("0.00") @DecimalMax("100.00") @Digits(integer=3,fraction=2) BigDecimal taxRate,
-            @NotNull Boolean available, @NotNull Boolean vegetarian,
+            @NotNull Boolean available,
             @NotNull @Size(max=30) List<@NotNull @Valid Option> variants,
             @NotNull @Size(max=30) List<@NotNull @Valid Option> modifiers, UUID unitId, UUID taxId,
             @Size(min=1,max=100) List<@NotNull UUID> categoryIds) {
         public Item(UUID outletId,UUID categoryId,String name,String description,BigDecimal price,BigDecimal taxRate,
-                    Boolean available,Boolean vegetarian,List<Option> variants,List<Option> modifiers,UUID unitId,UUID taxId) {
-            this(outletId,categoryId,name,description,price,taxRate,available,vegetarian,variants,modifiers,unitId,taxId,null);
+                    Boolean available,List<Option> variants,List<Option> modifiers,UUID unitId,UUID taxId) {
+            this(outletId,categoryId,name,description,price,taxRate,available,variants,modifiers,unitId,taxId,null);
         }
     }
     public record PriceChange(@NotNull UUID itemId,

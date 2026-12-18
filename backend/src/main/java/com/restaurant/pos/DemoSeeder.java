@@ -48,31 +48,31 @@ public class DemoSeeder implements ApplicationRunner {
             UUID breads = category(tenant, outlet, coastal ? "Rice & sides" : "Breads & sides", "Hot kitchen", 30, kitchen);
             UUID drinks = category(tenant, outlet, "Sips & sweets", "Beverages & desserts", 40, kitchen);
             if (coastal) {
-                item(tenant, outlet, starters, "Crisp banana flower bites", "Banana blossom, curry leaf and a bright coconut dip.", "220", true, List.of(), List.of());
-                item(tenant, outlet, starters, "Pepper prawn roast", "Coastal prawns, cracked pepper and slow-roasted shallots.", "390", false, List.of(), List.of());
-                item(tenant, outlet, starters, "Plantain chips & chutney", "Thin-cut plantain with house tamarind chutney.", "120", true, List.of(), List.of());
-                item(tenant, outlet, mains, "Malabar fish curry", "Day's fish in a gently spiced coconut and tamarind broth.", "420", false, List.of(), List.of(option("Extra fish", "160")));
-                item(tenant, outlet, mains, "Vegetable moilee", "Seasonal vegetables, coconut milk and fragrant whole spices.", "310", true, List.of(), List.of());
-                item(tenant, outlet, mains, "Coastal chicken roast", "Slow-roasted chicken with curry leaves and toasted spice.", "380", false, List.of(), List.of());
-                item(tenant, outlet, breads, "Steamed matta rice", "A bowl of Kerala's nutty red rice.", "110", true, List.of(option("Regular", "110"), option("Large", "160")), List.of());
-                item(tenant, outlet, breads, "Appam basket", "Three soft-centred, lace-edged rice appams.", "130", true, List.of(), List.of());
-                item(tenant, outlet, drinks, "Tender coconut cooler", "Coconut water, lime and a little mint.", "150", true, List.of(), List.of());
-                item(tenant, outlet, drinks, "Filter coffee", "Freshly brewed South Indian coffee.", "100", true, List.of(), List.of());
-                item(tenant, outlet, drinks, "Jaggery payasam", "Warm rice pudding with jaggery and toasted cashews.", "170", true, List.of(), List.of());
-                item(tenant, outlet, drinks, "Lime soda", "Fresh lime, chilled soda and your choice of sweet or salt.", "110", true, List.of(), List.of());
+                item(tenant, outlet, starters, "Crisp banana flower bites", "Banana blossom, curry leaf and a bright coconut dip.", "220", List.of(), List.of());
+                item(tenant, outlet, starters, "Pepper prawn roast", "Coastal prawns, cracked pepper and slow-roasted shallots.", "390", List.of(), List.of());
+                item(tenant, outlet, starters, "Plantain chips & chutney", "Thin-cut plantain with house tamarind chutney.", "120", List.of(), List.of());
+                item(tenant, outlet, mains, "Malabar fish curry", "Day's fish in a gently spiced coconut and tamarind broth.", "420", List.of(), List.of(option("Extra fish", "160")));
+                item(tenant, outlet, mains, "Vegetable moilee", "Seasonal vegetables, coconut milk and fragrant whole spices.", "310", List.of(), List.of());
+                item(tenant, outlet, mains, "Coastal chicken roast", "Slow-roasted chicken with curry leaves and toasted spice.", "380", List.of(), List.of());
+                item(tenant, outlet, breads, "Steamed matta rice", "A bowl of Kerala's nutty red rice.", "110", List.of(option("Regular", "110"), option("Large", "160")), List.of());
+                item(tenant, outlet, breads, "Appam basket", "Three soft-centred, lace-edged rice appams.", "130", List.of(), List.of());
+                item(tenant, outlet, drinks, "Tender coconut cooler", "Coconut water, lime and a little mint.", "150", List.of(), List.of());
+                item(tenant, outlet, drinks, "Filter coffee", "Freshly brewed South Indian coffee.", "100", List.of(), List.of());
+                item(tenant, outlet, drinks, "Jaggery payasam", "Warm rice pudding with jaggery and toasted cashews.", "170", List.of(), List.of());
+                item(tenant, outlet, drinks, "Lime soda", "Fresh lime, chilled soda and your choice of sweet or salt.", "110", List.of(), List.of());
             } else {
-                item(tenant, outlet, starters, "Paneer tikka", "Charred cottage cheese, peppers and a cooling mint chutney.", "280", true, List.of(), List.of(option("Extra paneer", "70")));
-                item(tenant, outlet, starters, "Tandoori chicken", "Yogurt-marinated chicken, finished in the tandoor.", "340", false, List.of(option("Half", "340"), option("Full", "620")), List.of());
-                item(tenant, outlet, starters, "Crispy corn", "Golden corn tossed with lime, chilli and fresh coriander.", "190", true, List.of(), List.of());
-                item(tenant, outlet, mains, "Dal makhani", "Black lentils, slow cooked overnight with tomato and cream.", "260", true, List.of(), List.of(option("Extra butter", "25")));
-                item(tenant, outlet, mains, "Paneer butter masala", "Cottage cheese in our silky tomato and cashew gravy.", "320", true, List.of(), List.of(option("Extra paneer", "70")));
-                item(tenant, outlet, mains, "Hyderabadi biryani", "Dum-cooked basmati rice with whole spices and raita.", "310", true, List.of(option("Vegetable", "310")), List.of(option("Extra raita", "40")));
-                item(tenant, outlet, mains, "Butter chicken", "Tender tandoori chicken in a rich tomato gravy.", "380", false, List.of(), List.of());
-                item(tenant, outlet, breads, "Garlic naan", "Tandoor-baked bread brushed with garlic butter.", "80", true, List.of(), List.of());
-                item(tenant, outlet, breads, "Jeera rice", "Steamed basmati, toasted cumin and ghee.", "160", true, List.of(option("Regular", "160"), option("Large", "240")), List.of());
-                item(tenant, outlet, drinks, "Mango lassi", "Thick yogurt and ripe mango, served chilled.", "150", true, List.of(), List.of());
-                item(tenant, outlet, drinks, "Masala chai", "Fresh ginger, cardamom and a comforting cup of tea.", "90", true, List.of(), List.of());
-                item(tenant, outlet, drinks, "Gulab jamun", "Two warm dumplings in a delicate rose syrup.", "140", true, List.of(), List.of(option("Vanilla ice cream", "60")));
+                item(tenant, outlet, starters, "Paneer tikka", "Charred cottage cheese, peppers and a cooling mint chutney.", "280", List.of(), List.of(option("Extra paneer", "70")));
+                item(tenant, outlet, starters, "Tandoori chicken", "Yogurt-marinated chicken, finished in the tandoor.", "340", List.of(option("Half", "340"), option("Full", "620")), List.of());
+                item(tenant, outlet, starters, "Crispy corn", "Golden corn tossed with lime, chilli and fresh coriander.", "190", List.of(), List.of());
+                item(tenant, outlet, mains, "Dal makhani", "Black lentils, slow cooked overnight with tomato and cream.", "260", List.of(), List.of(option("Extra butter", "25")));
+                item(tenant, outlet, mains, "Paneer butter masala", "Cottage cheese in our silky tomato and cashew gravy.", "320", List.of(), List.of(option("Extra paneer", "70")));
+                item(tenant, outlet, mains, "Hyderabadi biryani", "Dum-cooked basmati rice with whole spices and raita.", "310", List.of(option("Vegetable", "310")), List.of(option("Extra raita", "40")));
+                item(tenant, outlet, mains, "Butter chicken", "Tender tandoori chicken in a rich tomato gravy.", "380", List.of(), List.of());
+                item(tenant, outlet, breads, "Garlic naan", "Tandoor-baked bread brushed with garlic butter.", "80", List.of(), List.of());
+                item(tenant, outlet, breads, "Jeera rice", "Steamed basmati, toasted cumin and ghee.", "160", List.of(option("Regular", "160"), option("Large", "240")), List.of());
+                item(tenant, outlet, drinks, "Mango lassi", "Thick yogurt and ripe mango, served chilled.", "150", List.of(), List.of());
+                item(tenant, outlet, drinks, "Masala chai", "Fresh ginger, cardamom and a comforting cup of tea.", "90", List.of(), List.of());
+                item(tenant, outlet, drinks, "Gulab jamun", "Two warm dumplings in a delicate rose syrup.", "140", List.of(), List.of(option("Vanilla ice cream", "60")));
             }
             for (int number = 1; number <= 12; number++) {
                 String section = number <= 8 ? "Main dining" : (coastal ? "Verandah" : "Garden terrace");
@@ -98,10 +98,10 @@ public class DemoSeeder implements ApplicationRunner {
     }
     private Map<String, Object> option(String name, String price) { return Map.of("name", name, "price", new BigDecimal(price)); }
     private void item(UUID tenant, UUID outlet, UUID category, String name, String description, String price,
-            boolean vegetarian, List<Map<String, Object>> variants, List<Map<String, Object>> modifiers) {
+            List<Map<String, Object>> variants, List<Map<String, Object>> modifiers) {
         UUID item=UUID.randomUUID();
-        db.update("insert into menu_items(id,tenant_id,outlet_id,category_id,name,description,price,tax_rate,vegetarian,variants,modifiers) values (?,?,?,?,?,?,?,5,?,?::jsonb,?::jsonb)",
-                item, tenant, outlet, category, name, description, new BigDecimal(price), vegetarian, db.json(variants), db.json(modifiers));
+        db.update("insert into menu_items(id,tenant_id,outlet_id,category_id,name,description,price,tax_rate,variants,modifiers) values (?,?,?,?,?,?,?,5,?::jsonb,?::jsonb)",
+                item, tenant, outlet, category, name, description, new BigDecimal(price), db.json(variants), db.json(modifiers));
         db.update("insert into menu_item_categories(tenant_id,outlet_id,menu_item_id,category_id) values(?,?,?,?)",tenant,outlet,item,category);
     }
 }

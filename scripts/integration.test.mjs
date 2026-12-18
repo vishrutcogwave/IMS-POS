@@ -162,8 +162,14 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     categoryA = await ok(a, '/settings/categories', { outletId: outlet.id, groupId: group.id, name: 'Main kitchen', department: 'Hot kitchen', sortOrder: 1 });
     assert.equal(categoryA.group_id, group.id);
     categoryB = await ok(a, '/settings/categories', { outletId: outlet.id, groupId: barGroup.id, name: 'Beverages', department: 'Drinks', sortOrder: 2 });
-    const item = { outletId: outlet.id, categoryId: categoryA.id, name: 'Test thali', description: '', price: 100, taxRate: 5, available: true, vegetarian: true, variants: [{ name: 'Large', price: 150 }], modifiers: [{ name: 'Extra rice', price: 20 }] };
+    const item = { outletId: outlet.id, categoryId: categoryA.id, name: 'Test thali', description: '', price: 100, taxRate: 5, available: true, variants: [{ name: 'Large', price: 150 }], modifiers: [{ name: 'Extra rice', price: 20 }] };
     itemA = await ok(a, '/settings/items', item);
+    assert.equal('vegetarian' in itemA, false);
+    const updatedItem = await ok(a, '/settings/items/' + itemA.id, { ...item, vegetarian: true }, 'PUT');
+    assert.equal('vegetarian' in updatedItem, false);
+    assert.equal(updatedItem.available, true);
+    const savedMenu = await ok(a, '/catalog?outletId=' + outlet.id);
+    assert.ok(savedMenu.items.every(row => !('vegetarian' in row)));
     itemB = await ok(a, '/settings/items', { ...item, categoryId: categoryB.id, name: 'Test lassi', price: 80, variants: [], modifiers: [] });
     const billCharge = await ok(a, '/settings/bill-charges', { outletId: outlet.id, name: `Service charge ${suffix}`, rate: 5, active: true });
     const billCharges = await ok(a, `/settings/bill-charges?outletId=${outlet.id}`);
@@ -315,7 +321,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     denied(await request(cashier, '/settings/branches', { name: 'Unauthorized', address: '' }), [403]);
     denied(await request(cashier, '/settings/users', { name: 'Escalation', email: 'nobody@example.test', password, role: 'OWNER', outletIds: [outlet.id] }), [403]);
     denied(await request(b, `/settings/printers/${kitchen.id}`, { outletId: b.data.outlets[0].id, name: 'Tampered', deviceKey: 'x', documentType: 'KOT', paperWidth: 80, copies: 1, enabled: true, isFallback: false, isReceipt: false, template: 'STANDARD' }, 'PUT'));
-    denied(await request(a, '/settings/items', { outletId: outlet.id, categoryId: b.data.outlets[0].id, name: 'Bad parent', price: 100, taxRate: 5, available: true, vegetarian: true, variants: [], modifiers: [] }), [400,403,404,422]);
+    denied(await request(a, '/settings/items', { outletId: outlet.id, categoryId: b.data.outlets[0].id, name: 'Bad parent', price: 100, taxRate: 5, available: true, variants: [], modifiers: [] }), [400,403,404,422]);
   });
   await t.test('owner provisions branch logins and controls each account capability', async () => {
     const branch = await ok(a, '/settings/branches', { name: 'Separate branch ' + suffix, address: '' });
@@ -390,7 +396,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
   });
   await t.test('outlet item imports preview and create only dependent menu masters', async () => {
     const row = { row: 2, name: 'Excel test ' + suffix, category: 'Import category', group: 'Import group', department: 'Pantry', description: '',
-      price: 45.5, unit: 'Test portion', tax: 'Test GST', taxRate: 5, available: true, vegetarian: true, variants: [], modifiers: [] };
+      price: 45.5, unit: 'Test portion', tax: 'Test GST', taxRate: 5, available: true, variants: [], modifiers: [] };
     const data = { outletId: secondOutlet.id, rows: [row] };
     const previewPath = '/settings/items/import/preview';
     const confirmPath = '/settings/items/import/confirm';
@@ -477,7 +483,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     for (let i = 0; i < 5; i++) {
       const category = await ok(a, '/settings/categories', { outletId: secondOutlet.id, name: 'Split category ' + i, department: 'KOT', sortOrder: i });
       const item = await ok(a, '/settings/items', { outletId: secondOutlet.id, categoryId: category.id, name: 'Split item ' + i, description: '',
-        price: 50, taxRate: 5, available: true, vegetarian: true, variants: [], modifiers: [] });
+        price: 50, taxRate: 5, available: true, variants: [], modifiers: [] });
       groups.push({ categoryId: category.id, itemId: item.id, alias: choices[i < 3 ? 0 : 1].alias, name: item.name });
     }
     await ok(a, '/settings/windows-printer-routes', { outletId: secondOutlet.id, pcId, makeDefault: false, printers: choices,
@@ -563,7 +569,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       const loc = await ok(a, '/settings/outlets', { branchId, name, serviceModes: ['DINE_IN'], paymentMethods: ['CASH'], currency: 'INR', timezone: 'Asia/Kolkata' });
       const category = await ok(a, '/settings/categories', { outletId: loc.id, name: 'Meals', department: 'KOT', sortOrder: 0 });
       const item = await ok(a, '/settings/items', { outletId: loc.id, categoryId: category.id, name: 'Staff Meal', description: '', price: 100, taxRate: 5,
-        available: true, vegetarian: true, variants: [], modifiers: [] });
+        available: true, variants: [], modifiers: [] });
       await ok(a, '/settings/printers', { outletId: loc.id, name: 'Both', deviceKey: 'qa-nc', documentType: 'BOTH', paperWidth: 80, copies: 1,
         enabled: true, isFallback: true, isReceipt: true, template: 'STANDARD' });
       const department = await ok(a, '/settings/nc-departments', { outletId: loc.id, name: 'Staff meals', active: true });
@@ -913,7 +919,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const sharedItem = await ok(a, '/settings/items', {
       outletId: outlet.id, categoryId: categoryA.id, categoryIds: [categoryA.id, categoryB.id],
       name: 'Shared category item ' + suffix, description: '', price: 100, taxRate: 5,
-      available: true, vegetarian: true, variants: [], modifiers: [],
+      available: true, variants: [], modifiers: [],
     });
     const catalog = await ok(a, '/catalog?outletId=' + outlet.id);
     assert.deepEqual([...catalog.items.find(row => row.id === sharedItem.id).category_ids].sort(), [categoryA.id, categoryB.id].sort());
@@ -1110,7 +1116,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
   await t.test('owner bill-rounding setting snapshots totals, receipts and round-off reports', async () => {
     const billItem = await ok(a, '/settings/items', { outletId: outlet.id, categoryId: categoryA.id,
       name: 'Rounding verification ' + suffix, description: '', price: 99.99, taxRate: 5,
-      available: true, vegetarian: true, variants: [], modifiers: [] });
+      available: true, variants: [], modifiers: [] });
     const roundingTable = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Rounding ' + suffix, section: 'Dining', seats: 2 });
     const business = await ok(a, '/settings');
     const businessBody = { name: business.tenant.name, receiptAddress: business.tenant.receipt_address || '',
@@ -1148,7 +1154,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     });
     const pricedItem = await ok(a, '/settings/items', { outletId: outlet.id, categoryId: categoryA.id,
       name: 'Charge verification item ' + suffix, description: '', price: 100, taxRate: 5,
-      available: true, vegetarian: true, variants: [], modifiers: [] });
+      available: true, variants: [], modifiers: [] });
     const chargeTable = await ok(a, '/settings/tables', { outletId: outlet.id,
       name: 'Charge verification ' + suffix, section: 'Dining', seats: 2 });
     let order = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN',
@@ -1365,7 +1371,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       serviceModes:['DINE_IN'],paymentMethods:['CASH'],currency:'INR',timezone:'Asia/Kolkata'});
     const category = await ok(a,'/settings/categories',{outletId:loc.id,name:'Mobile mains',department:'Kitchen',sortOrder:1});
     const item = await ok(a,'/settings/items',{outletId:loc.id,categoryId:category.id,name:'Mobile meal',
-      description:'',price:100,taxRate:0,available:true,vegetarian:true,variants:[],modifiers:[]});
+      description:'',price:100,taxRate:0,available:true,variants:[],modifiers:[]});
     const pairing = '/print-device/branches/'+branch.id+'/pairing';
     denied(await request(cashier,pairing,{}),[403]);
     const {code} = await ok(a,pairing,{});
@@ -1675,7 +1681,7 @@ test('Platform administrator controls access and audits subscriptions without te
   const outletId = resetOwner.data.outlets[0].id;
   const category = await ok(resetOwner, '/settings/categories', { outletId, name: 'Test food', department: 'KOT', sortOrder: 0 });
   const item = await ok(resetOwner, '/settings/items', { outletId, categoryId: category.id, name: 'Test snack', description: '',
-    price: 50, taxRate: 0, available: true, vegetarian: true, variants: [], modifiers: [] });
+    price: 50, taxRate: 0, available: true, variants: [], modifiers: [] });
   const table = await ok(resetOwner, '/settings/tables', { outletId, name: 'T1', seats: 4 });
   const { code } = await ok(resetOwner, '/print-device/branches/' + resetOwner.data.outlets[0].branch_id + '/pairing', {});
   await ok(null, '/print-device/pair', { code }, 'POST', { Authorization: 'Bearer ' + code });
@@ -1793,6 +1799,11 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.ok((await ok(resetOwner, `/inventory/recipes?outletId=${resetOutletId}`)).recipes.some(row => row.menu_item_id === item.id), 'recipe master must remain');
   assert.ok((await ok(resetOwner, `/inventory/suppliers?branchId=${resetBranchId}`)).suppliers.some(row => row.id === resetSupplier.id), 'supplier master must remain');
   assert.ok((await ok(resetOwner, `/inventory?branchId=${resetBranchId}`)).items.some(row => row.id === resetItem.id), 'inventory item master must remain');
+  const catalogAfterReset = await ok(resetOwner, '/catalog?outletId=' + outletId);
+  const retainedItem = catalogAfterReset.items.find(row => row.id === item.id);
+  assert.ok(retainedItem, 'transaction reset must preserve the menu item');
+  assert.equal(retainedItem.available, true);
+  assert.equal('vegetarian' in retainedItem, false);
   const auditAfterReset = await ok(null, '/platform/audit?tenant=' + id, undefined, 'GET', authorization);
   assert.ok(auditAfterReset.some(event => event.action === 'TRANSACTION_RESET' && event.reason.includes('inventory POs=1')),
     'reset audit must include inventory transaction totals');

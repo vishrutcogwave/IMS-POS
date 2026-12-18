@@ -52,7 +52,8 @@ public class CatalogService {
                 from categories c where c.tenant_id=? and c.outlet_id=? order by c.sort_order,c.name
                 """, actor.tenantId(), outletId));
         result.put("items", db.list("""
-                select m.*,(select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id,
+                select m.id,m.tenant_id,m.outlet_id,m.category_id,m.name,m.description,m.price,m.tax_rate,m.available,
+                m.variants,m.modifiers,m.unit_id,m.tax_id,(select image.entity_id from menu_images image where image.tenant_id=m.tenant_id and image.outlet_id=m.outlet_id and image.entity_type='ITEM' and image.entity_id=m.id) as image_id,
                 (select array_agg(mc.category_id order by (mc.category_id=m.category_id) desc,mc.category_id) from menu_item_categories mc where mc.tenant_id=m.tenant_id and mc.outlet_id=m.outlet_id and mc.menu_item_id=m.id) as category_ids
                 from menu_items m where m.tenant_id=? and m.outlet_id=? order by m.name
                 """, actor.tenantId(), outletId));
@@ -619,12 +620,12 @@ public class CatalogService {
                     "select rate from menu_taxes where tenant_id=? and outlet_id=? and id=?",
                     actor.tenantId(), input.outletId(), input.taxId()).get("rate");
             UUID saved = id == null ? UUID.randomUUID() : id;
-            if (id == null) db.update("insert into menu_items(id,tenant_id,outlet_id,category_id,name,description,price,tax_rate,available,vegetarian,variants,modifiers,unit_id,tax_id) values (?,?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?)",
-                    saved, actor.tenantId(), input.outletId(), input.categoryId(), input.name().strip(), input.description().strip(), input.price(), taxRate, input.available(), input.vegetarian(), db.json(variants), db.json(modifiers), input.unitId(), input.taxId());
+            if (id == null) db.update("insert into menu_items(id,tenant_id,outlet_id,category_id,name,description,price,tax_rate,available,variants,modifiers,unit_id,tax_id) values (?,?,?,?,?,?,?,?,?,?::jsonb,?::jsonb,?,?)",
+                    saved, actor.tenantId(), input.outletId(), input.categoryId(), input.name().strip(), input.description().strip(), input.price(), taxRate, input.available(), db.json(variants), db.json(modifiers), input.unitId(), input.taxId());
             else {
                 entity(actor, "menu_items", id, input.outletId(), true);
-                db.update("update menu_items set category_id=?,name=?,description=?,price=?,tax_rate=?,available=?,vegetarian=?,variants=?::jsonb,modifiers=?::jsonb,unit_id=?,tax_id=? where tenant_id=? and outlet_id=? and id=?",
-                        input.categoryId(), input.name().strip(), input.description().strip(), input.price(), taxRate, input.available(), input.vegetarian(), db.json(variants), db.json(modifiers), input.unitId(), input.taxId(), actor.tenantId(), input.outletId(), id);
+                db.update("update menu_items set category_id=?,name=?,description=?,price=?,tax_rate=?,available=?,variants=?::jsonb,modifiers=?::jsonb,unit_id=?,tax_id=? where tenant_id=? and outlet_id=? and id=?",
+                        input.categoryId(), input.name().strip(), input.description().strip(), input.price(), taxRate, input.available(), db.json(variants), db.json(modifiers), input.unitId(), input.taxId(), actor.tenantId(), input.outletId(), id);
             }
             db.update("delete from menu_item_categories where tenant_id=? and outlet_id=? and menu_item_id=?",actor.tenantId(),input.outletId(),saved);
             for(UUID categoryId:categoryIds) db.update("insert into menu_item_categories(tenant_id,outlet_id,menu_item_id,category_id) values(?,?,?,?)",actor.tenantId(),input.outletId(),saved,categoryId);
@@ -961,7 +962,10 @@ public class CatalogService {
     private Map<String, Object> entity(Actor actor, String table, UUID id, UUID outlet, boolean lock) {
         // Only internal hard-coded identifiers are accepted; never concatenate user SQL.
         if (!Set.of("categories", "menu_items", "restaurant_tables", "printers").contains(table)) throw new IllegalArgumentException("Unknown catalog entity");
-        return db.one("select * from " + table + " where tenant_id=? and outlet_id=? and id=?" + (lock ? " for update" : ""), actor.tenantId(), outlet, id);
+        String fields = table.equals("menu_items")
+                ? "id,tenant_id,outlet_id,category_id,name,description,price,tax_rate,available,variants,modifiers,unit_id,tax_id"
+                : "*";
+        return db.one("select " + fields + " from " + table + " where tenant_id=? and outlet_id=? and id=?" + (lock ? " for update" : ""), actor.tenantId(), outlet, id);
     }
     private static void owner(Actor actor) {
         if (!"OWNER".equals(actor.role())) throw new ApiException(403, "Only an owner can perform this organization-wide action.");

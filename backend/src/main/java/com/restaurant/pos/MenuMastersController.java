@@ -142,13 +142,14 @@ public class MenuMastersController {
         });
     }
     record Import(@NotNull UUID outletId, @NotNull @Size(min=1,max=200) List<@NotNull ImportRow> rows) {}
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties("vegetarian")
     record ImportRow(@Min(2) @Max(201) int row,
                      @NotBlank @Size(max=140) String name, @NotBlank @Size(max=100) String category,
                      @Size(max=100) String group, @NotBlank @Size(max=100) String department, @NotNull @Size(max=4000) String description,
                      @NotNull @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal price,
                      @Size(max=80) String unit, @Size(max=80) String tax,
                      @NotNull @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal taxRate,
-                     @NotNull Boolean available, @NotNull Boolean vegetarian,
+                     @NotNull Boolean available,
                      @NotNull @Size(max=30) List<@NotNull @Valid Option> variants,
                      @NotNull @Size(max=30) List<@NotNull @Valid Option> modifiers,
                      @Size(max=99) List<@NotBlank @Size(max=100) String> additionalCategories,
@@ -264,7 +265,7 @@ public class MenuMastersController {
                     if(!categoryIds.contains(extra)) categoryIds.add(extra);
                 }
                 catalog.item(actor, null, new CatalogDtos.Item(outlet, category, row.name().strip(), row.description(),
-                        row.price(), row.taxRate(), row.available(), row.vegetarian(), row.variants(), row.modifiers(), unit, tax,categoryIds));
+                        row.price(), row.taxRate(), row.available(), row.variants(), row.modifiers(), unit, tax,categoryIds));
             }
             return Map.of("imported", input.rows().size());
         });

@@ -25,6 +25,7 @@ test('staff menu photos and SVG fallbacks stay aligned at phone, tablet and desk
   await runningTable.click();
   await expect(page.locator('.menu-grid')).toBeVisible();
   await expect(page.locator('.menu-item-image-fallback').first()).toBeVisible();
+  await expect(page.locator('.veg-filter, .diet-mark')).toHaveCount(0);
   const staffPhoto = page.locator('img.pos-menu-item-image').first();
   await expect(staffPhoto).toBeAttached();
   const staffFallbacks = await page.locator('.pos-menu-item-image.menu-item-image-fallback').count();
@@ -66,6 +67,7 @@ test('customer QR menu shows item photos and SVG defaults without narrow-screen 
   await page.getByLabel('Mobile number').fill('0000000000');
   await page.getByRole('button', { name: 'Continue to menu' }).click();
   await expect(page.locator('.qr-menu-item').first()).toBeVisible();
+  await expect(page.locator('.qr-diet-tag, .diet-mark')).toHaveCount(0);
   await expect(page.locator('.qr-menu-item-image').first()).toBeVisible();
   expect(await page.locator('.qr-menu-item').count()).toBe(13);
   expect(await page.locator('.qr-menu-item-image.menu-item-image-fallback').count()).toBeGreaterThan(0);
