@@ -127,3 +127,13 @@
     justify-content: flex-start;
   }
 }
+
+.inventory-page .bar-areas {display:flex;flex-wrap:wrap;gap:.5rem}
+.inventory-page .bar-areas button {flex:1 1 8rem;justify-content:center}
+.bar-line {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.8rem;padding:1rem 0;border-bottom:1px solid #ddcbb7;overflow-wrap:anywhere}
+.bar-line p {font-size:.85rem; margin:.3rem 0}
+.bar-fields {display:flex;gap:.65rem;flex-wrap:wrap;align-items:center;max-width:100%}
+.bar-fields .field {flex:1 1 7rem;min-width:0;max-width:10rem}
+.bar-fields .field input {width:100%;min-width:0}
+.bar-fields [role=alert] {color:#9e301b}
+.bar-fields button {background:none;border:0;text-decoration:underline;cursor:pointer;color:inherit}

@@ -462,3 +462,32 @@ test('Table Activity keeps long payments in a readable detail dialog', async ({ 
     await expect(dialog).toBeHidden();
   }
 });
+
+test('bar counter mobile closing calculation and Excel reports', async ({page}) => {
+  await page.setViewportSize({width:320,height:760});
+  await signIn(page);
+  const bottle = {id:randomUUID(), name:'Sample whisky 750', active:true, bottle_ml:750, minimum_bottles:2, store_open:5, store_close:2, adjustments:0, purchased:0, supplier_returns:0, opening_ml:0, issued:3, returned:0, consumed_ml:0, waste_ml:0};
+  await page.route('**/api/inventory/bar?*', route=>route.fulfill({json:{items:[bottle],entries:[]}}));
+  await openPage(page,'Inventory & Purchases');
+  const button=name=>page.getByRole('button',{name,exact:true});
+  await button('Main Bar').click();
+  await expect(page.getByLabel('Capacity (ml)')).toBeVisible();
+  await expect(page.getByRole('tab',{name:'Recipes'})).toHaveCount(0);
+  await button('Bar Counter').click();
+  await button('Day-end').click();
+  await page.getByLabel('Entry method').selectOption('count');
+  await page.getByLabel('Full bottles').fill('1');
+  await page.getByRole('spinbutton',{name:'Loose ml'}).fill('270');
+  await page.getByLabel('Waste ml').fill('30');
+  await expect(page.getByText('1200 ml consumed · 1020 ml left')).toBeVisible();
+  await expect(button('Confirm day-end')).toBeEnabled();
+  await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(321);
+  await openPage(page,'Inventory Reports');
+  await button('Bar reports').click();
+  await page.getByRole('combobox',{name:'Bar report',exact:true}).selectOption('Reconciliation');
+  await expect(page.getByText('Sample whisky 750')).toBeVisible();
+  await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(321);
+  const download = page.waitForEvent('download');
+  await button('Export Excel').click();
+  expect((await download).suggestedFilename()).toMatch(/xlsx$/);
+});

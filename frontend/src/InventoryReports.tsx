@@ -5,6 +5,7 @@ import { ArrowDownToLine, ArrowLeftRight, ClipboardList, Eye, Pencil, RotateCcw,
 import { api } from './api';
 import { Badge, Button, Empty, Field, LoadError, Loading, Modal, PageHeader, PaginatedRows, Refresh, today, useAction, useLoad, useWorkspace } from './ui';
 import './inventory.css';
+import { BarReports } from './Bar';
 
 type ReportTab = 'stock' | 'movement' | 'consumption' | 'purchases';
 type ConsumptionRecord = { id:string; outlet_id:string; outlet_name:string; menu_item_id:string; menu_item_name:string; menu_quantity:number; note:string; business_at:string; status:string; reversal_reason:string; ingredients:{item:string;quantity:number;unit:string}[] };
@@ -17,6 +18,8 @@ export function InventoryReportsPage() {
   const [selectedBranch, setSelectedBranch] = useState(branchId === 'ALL' ? (branches[0]?.id || '') : branchId);
   const [from, setFrom] = useState(() => today(outlet?.timezone));
   const [to, setTo] = useState(() => today(outlet?.timezone));
+  const [area,setArea]=useState('Kitchen');
+  const [revision,refreshBar]=useState(0);
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<ReportTab>('stock');
   const [selectedItem, setSelectedItem] = useState('ALL');
@@ -35,13 +38,13 @@ export function InventoryReportsPage() {
   const consumptions = useLoad(() => selectedBranch ? reportPages(async offset => (await api.inventoryConsumptions(selectedBranch, from, to, offset)).rows, 1000).then(rows => ({ rows })) : Promise.resolve({ rows: [] }), [selectedBranch, from, to]);
   const purchases = useLoad(() => selectedBranch && can('PURCHASE') ? reportPages(async offset => (await api.inventoryPurchases(selectedBranch, offset)).orders, 200, last => purchaseDate(last.created_at) < from).then(orders => ({ orders })) : Promise.resolve({ orders: [] }), [selectedBranch, from, outlet?.timezone]);
   const suppliers = useLoad(() => selectedBranch && can('PURCHASE') ? api.inventorySuppliers(selectedBranch) : Promise.resolve({ suppliers: [] }), [selectedBranch, can]);
-  const reload = () => { stock.reload(); movements.reload(); consumptions.reload(); purchases.reload(); suppliers.reload(); };
+  const reload = () => { refreshBar(n=>n+1);stock.reload(); movements.reload(); consumptions.reload(); purchases.reload(); suppliers.reload(); };
   const currentError = tab === 'stock' ? (stock.error || movements.error) : tab === 'movement' ? movements.error : tab === 'consumption' ? consumptions.error : (purchases.error || suppliers.error);
   const currentLoading = tab === 'stock' ? (stock.loading || movements.loading) : tab === 'movement' ? movements.loading : tab === 'consumption' ? consumptions.loading : (purchases.loading || suppliers.loading);
   const branch = branches.find(value => value.id === selectedBranch);
-  const reportItems = stock.data?.items || [];
+  const reportItems = (stock.data?.items || []).filter(i=>Boolean(i.bottle_ml)===(area!=='Kitchen'));
   const scopedItems = selectedItem === 'ALL' ? reportItems : reportItems.filter(item => item.id === selectedItem);
-  const scopedMovements = (movements.data?.rows || []).filter(row => selectedItem === 'ALL' || row.inventory_item_id === selectedItem);
+  const scopedMovements = (movements.data?.rows || []).filter(m=>Boolean(m.bottle_ml)===(area!=='Kitchen')).filter(row => selectedItem === 'ALL' || row.inventory_item_id === selectedItem);
   const scopedConsumptions = (consumptions.data?.rows || []).filter(row => selectedItem === 'ALL' || row.ingredients.some(ingredient => reportItems.some(item => item.id === selectedItem && item.name === ingredient.item)));
   const purchaseDate = (value: string) => {
     const date = new Date(value);
@@ -53,7 +56,7 @@ export function InventoryReportsPage() {
       day: '2-digit',
     }).format(date);
   };
-  const scopedOrders = (purchases.data?.orders || []).filter(order => {
+  const scopedOrders = (purchases.data?.orders || []).filter(o=>Boolean(o.lines[0]?.bottleMl)===(area!=='Kitchen')).filter(order => {
     const createdDate = purchaseDate(order.created_at);
     return createdDate >= from && createdDate <= to
       && (selectedSupplier === 'ALL' || order.supplier_id === selectedSupplier)
@@ -66,11 +69,13 @@ export function InventoryReportsPage() {
     if(result){setEditMessage(`${editingConsumption.menu_item_name} consumption corrected.`);setEditingConsumption(null);setEditQuantity('');setEditReason('');consumptions.reload();movements.reload();stock.reload();}
   };
   const flows = useMemo(() => {
-    const summary = new Map<string, { opening:number; received:number; supplierReturns:number; consumed:number; consumptionReversed:number; damaged:number; expired:number; wastage:number; lost:number; found:number; corrections:number }>();
+    const summary = new Map<string, { issued:number; returned:number; opening:number; received:number; supplierReturns:number; consumed:number; consumptionReversed:number; damaged:number; expired:number; wastage:number; lost:number; found:number; corrections:number }>();
     for (const row of scopedMovements) {
-      const value=summary.get(row.inventory_item_id)||{opening:0,received:0,supplierReturns:0,consumed:0,consumptionReversed:0,damaged:0,expired:0,wastage:0,lost:0,found:0,corrections:0};
+      const value=summary.get(row.inventory_item_id)||{issued:0,returned:0,opening:0,received:0,supplierReturns:0,consumed:0,consumptionReversed:0,damaged:0,expired:0,wastage:0,lost:0,found:0,corrections:0};
       const delta=Number(row.quantity_delta)||0, amount=Math.abs(delta);
       switch(row.movement_type){
+        case 'BAR_ISSUE': value.issued+=amount; break;
+        case 'BAR_RETURN': value.returned+=amount; break;
         case 'OPENING': value.opening+=delta; break;
         case 'RECEIPT': value.received+=delta; break;
         case 'PURCHASE_RETURN': value.supplierReturns+=amount; break;
@@ -97,12 +102,16 @@ export function InventoryReportsPage() {
 
   return <div className="page inventory-page inventory-reports-page">
     <PageHeader eyebrow="BRANCH STOCK REPORTS" title="Inventory reports" description={`${branch?.name || 'Selected branch'} · Reports combine activity from every outlet in the branch.`} actions={<Refresh onClick={reload} busy={currentLoading} />} />
+    {can('BAR_VIEW')&&can('BAR_REPORT')&&<div className="inventory-tabs bar-areas" role="group" aria-label="Inventory report area">
+      {['Kitchen','Main Bar','Bar reports'].map(a=><button key={a} className={area===a?'active':''} aria-pressed={area===a} onClick={()=>{setArea(a);setSelectedItem('ALL');setSelectedSupplier('ALL');setTab('stock');setSearch('');}}>{a}</button>)}
+    </div>}
     <ReturnToFilters target="inventory-report-filters" /><section id="inventory-report-filters" tabIndex={-1} className="card inventory-report-filters">{branchId === 'ALL' ? <Field label="Branch"><select value={selectedBranch} onChange={event => setSelectedBranch(event.target.value)}>{branches.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></Field> : <div><strong>{branch?.name || 'Current branch'}</strong><small>Includes all outlets in this branch.</small></div>}<div className="inventory-date-filter"><Field label="From"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field><Field label="To"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field></div><Field label="Item"><select value={selectedItem} onChange={event=>setSelectedItem(event.target.value)}><option value="ALL">All items</option>{reportItems.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>{tab==='purchases'&&can('PURCHASE')&&<Field label="Supplier"><select value={selectedSupplier} onChange={event=>setSelectedSupplier(event.target.value)}><option value="ALL">All suppliers</option>{(suppliers.data?.suppliers||[]).map(supplier=><option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></Field>}</section>
 
+    {area==='Bar reports'?(selectedBranch&&from&&to&&<BarReports key={selectedBranch+from+to+revision} branch={selectedBranch} from={from} to={to} scope={branch?.name||''} item={selectedItem}/>):<>
     <div className="inventory-tabs inventory-report-tabs" role="tablist" aria-label="Inventory report type">
       <button type="button" role="tab" aria-selected={tab === 'stock'} className={tab === 'stock' ? 'active' : ''} onClick={() => { setSearch(''); setTab('stock'); }}><ClipboardList size={16} />Stock report</button>
       <button type="button" role="tab" aria-selected={tab === 'movement'} className={tab === 'movement' ? 'active' : ''} onClick={() => { setSearch(''); setTab('movement'); }}><ArrowLeftRight size={16} />Stock movement detail</button>
-      <button type="button" role="tab" aria-selected={tab === 'consumption'} className={tab === 'consumption' ? 'active' : ''} onClick={() => { setSearch(''); setTab('consumption'); }}><ArrowDownToLine size={16} />Consumption</button>
+      {area==='Kitchen'&&<button type="button" role="tab" aria-selected={tab === 'consumption'} className={tab === 'consumption' ? 'active' : ''} onClick={() => { setSearch(''); setTab('consumption'); }}><ArrowDownToLine size={16} />Consumption</button>}
       {can('PURCHASE') && <button type="button" role="tab" aria-selected={tab === 'purchases'} className={tab === 'purchases' ? 'active' : ''} onClick={() => { setSearch(''); setTab('purchases'); }}><ShoppingCart size={16} />Purchases</button>}
     </div>
 
@@ -112,7 +121,7 @@ export function InventoryReportsPage() {
     {currentError && <LoadError error={currentError} retry={reload} />}
     {currentLoading && <Loading text="Loading branch inventory reports…" />}
     {tab === 'stock' && <>
-      <section className="card"><div className="section-heading"><div><h2>Current stock on hand & item flow</h2><p>On-hand balances are current. Movement columns cover the selected dates across all outlets.</p></div></div>{filteredItems.length?<div className="table-scroll"><table className="data-table inventory-stock-report-table compact-records"><thead><tr><th>Item</th><th>Unit</th><th>On hand now</th><th>Opening</th><th>Received</th><th>Supplier return</th><th>Consumed</th><th>Consumption reversed</th><th>Damaged</th><th>Expired</th><th>Wastage</th><th>Lost</th><th>Found</th><th>Count / other correction</th></tr></thead><tbody><PaginatedRows key={search} rows={filteredItems} columns={14} renderRow={item=>{const f=flows.get(item.id);return <tr key={item.id}><td data-label="Item"><strong>{item.name}</strong></td><td data-label="Unit">{item.base_unit}</td><td data-label="On hand now"><strong>{Number(item.stock).toLocaleString(undefined,{maximumFractionDigits:3})}</strong></td><td data-label="Opening">{(f?.opening||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Received">{(f?.received||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Supplier return">{(f?.supplierReturns||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Consumed">{(f?.consumed||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Consumption reversed">{(f?.consumptionReversed||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Damaged">{(f?.damaged||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Expired">{(f?.expired||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Wastage">{(f?.wastage||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Lost">{(f?.lost||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Found">{(f?.found||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Count / other correction">{(f?.corrections||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td></tr>}} /></tbody></table></div>:<Empty title="No inventory items match" text="Choose another item filter or add inventory items to this branch."/>}</section>
+      <section className="card"><div className="section-heading"><div><h2>Current stock on hand & item flow</h2><p>On-hand balances are current. Movement columns cover the selected dates across all outlets.</p></div></div>{filteredItems.length?<div className="table-scroll"><table className="data-table inventory-stock-report-table compact-records"><thead><tr><th>Item</th><th>Unit</th><th>On hand now</th><th>Opening</th><th>Received</th><th>Supplier return</th><th>{area==='Kitchen'?'Consumed':'Issued to counter'}</th><th>{area==='Kitchen'?'Consumption reversed':'Counter returns'}</th><th>Damaged</th><th>Expired</th><th>Wastage</th><th>Lost</th><th>Found</th><th>Count / other correction</th></tr></thead><tbody><PaginatedRows key={search} rows={filteredItems} columns={14} renderRow={item=>{const f=flows.get(item.id);return <tr key={item.id}><td data-label="Item"><strong>{item.name}</strong></td><td data-label="Unit">{item.base_unit}</td><td data-label="On hand now"><strong>{Number(item.stock).toLocaleString(undefined,{maximumFractionDigits:3})}</strong></td><td data-label="Opening">{(f?.opening||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Received">{(f?.received||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Supplier return">{(f?.supplierReturns||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label={area==='Kitchen'?'Consumed':'Issued to counter'}>{((area==='Kitchen'?f?.consumed:f?.issued)||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label={area==='Kitchen'?'Consumption reversed':'Counter returns'}>{((area==='Kitchen'?f?.consumptionReversed:f?.returned)||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Damaged">{(f?.damaged||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Expired">{(f?.expired||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Wastage">{(f?.wastage||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Lost">{(f?.lost||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Found">{(f?.found||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td data-label="Count / other correction">{(f?.corrections||0).toLocaleString(undefined,{maximumFractionDigits:3})}</td></tr>}} /></tbody></table></div>:<Empty title="No inventory items match" text="Choose another item filter or add inventory items to this branch."/>}</section>
     </>}
 
     {tab === 'movement' && <section className="card"><div className="section-heading"><div><h2>Stock movement detail</h2><p>Receipts, purchase returns, consumption corrections, damage, expiry, wastage, and count adjustments for the selected dates.</p></div></div>{filteredMovements.length?<div className="table-scroll"><table className="data-table compact-records searchable-records"><thead><tr><th>Date & time</th><th>Outlet / source</th><th>Item</th><th>Movement</th><th>Quantity change</th><th>Reference / reason</th></tr></thead><tbody><PaginatedRows key={search} rows={filteredMovements} columns={6} renderRow={row=><tr key={row.id}><td data-label="Date & time">{new Date(row.created_at).toLocaleString()}</td><td data-label="Outlet / source">{row.outlet_name||'Branch store'}</td><td data-label="Item">{row.item_name}</td><td data-label="Movement"><Badge status={row.movement_type}>{row.movement_type==='CUSTOMER_RETURN'?'Stock correction':row.movement_type}</Badge></td><td data-label="Quantity change">{Number(row.quantity_delta).toLocaleString(undefined,{maximumFractionDigits:3})} {row.base_unit}</td><td data-label="Reference / reason">{row.movement_type==='PURCHASE_RETURN'?`${row.return_number||'Supplier return'} · ${row.supplier_name||''} · ${row.purchase_order_number||''} · ${row.return_reference||''}`:row.reason||row.reference_type}</td></tr>} /></tbody></table></div>:<Empty title="No stock movements match" text="Choose another item filter or date range."/>}</section>}
@@ -130,5 +139,6 @@ export function InventoryReportsPage() {
       <div className="notice info">Current ingredient record: {editingConsumption.ingredients.map(item=>`${item.item} ${item.quantity} ${item.unit}`).join(' · ')}. The correction restores the previous deduction and writes the corrected movement to the audit ledger.</div>
       <form onSubmit={event=>void submitConsumptionEdit(event)}><Field label="Correct menu quantity"><input type="number" min="1" max="100000" step="1" required value={editQuantity} onChange={event=>setEditQuantity(event.target.value)}/></Field><Field label="Why is this being corrected?"><input required minLength={3} maxLength={500} value={editReason} onChange={event=>setEditReason(event.target.value)} placeholder="Explain the mistake"/></Field>{editAction.feedback}<div className="inventory-actions"><Button type="button" className="subtle" disabled={editAction.busy} onClick={()=>setEditingConsumption(null)}>Cancel</Button><Button type="submit" busy={editAction.busy}><Save size={16}/>Save correction</Button></div></form>
     </Modal>}
+    </>}
   </div>;
 }

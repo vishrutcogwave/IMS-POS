@@ -9,12 +9,12 @@ import java.util.UUID;
 
 public final class InventoryDtos {
     private InventoryDtos() {}
-    public record Item(@NotBlank @Size(max=140) String name, @NotBlank @Size(max=24) String baseUnit, boolean active) {}
+    public record Item(@NotBlank @Size(max=140) String name, @NotBlank @Size(max=24) String baseUnit, boolean active, @Min(1) @Max(100000) Integer bottleMl, @Min(0) Integer minimumBottles) {}
     public record RecipeLine(@NotNull UUID inventoryItemId, @NotNull @DecimalMin(value="0.000001") BigDecimal quantity) {}
     public record Recipe(@NotNull UUID outletId, @NotNull UUID menuItemId, @NotNull List<@Valid RecipeLine> lines, boolean active) {}
     public record Adjustment(@NotNull UUID branchId, @NotNull UUID inventoryItemId, @NotNull @DecimalMin(value="0.000001") BigDecimal quantity,
                              @NotNull @Pattern(regexp="INCREASE|DECREASE") String direction, @NotBlank @Size(max=500) String reason,
-                             @Pattern(regexp="ADJUSTMENT|DAMAGE|EXPIRY|WASTAGE|LOSS|FOUND|COUNT_ADJUSTMENT") String movementType) {}
+                             @Pattern(regexp="OPENING|ADJUSTMENT|DAMAGE|EXPIRY|WASTAGE|LOSS|FOUND|COUNT_ADJUSTMENT") String movementType) {}
     public record OpeningStockLine(@NotBlank @Size(max=140) String name, @NotBlank @Size(max=24) String baseUnit,
                                    @NotNull @DecimalMin(value="0.000001") BigDecimal quantity,
                                    @DecimalMin(value="0.0") BigDecimal unitCost) {}

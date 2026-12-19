@@ -1,0 +1,191 @@
+package com.restaurant.pos;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
+import java.time.*;
+import java.util.*;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/inventory/bar")
+public class BarController {
+    private final TenantJdbc db;
+    private final InventoryService inventory;
+    private final OperationsIdempotency keys;
+    private static final ZoneId ZONE=ZoneId.of("Asia/Kolkata");
+
+    public BarController(TenantJdbc db,InventoryService inventory,OperationsIdempotency keys) {
+        this.db=db;
+        this.inventory=inventory;
+        this.keys=keys;
+    }
+
+    public record Line(@NotNull UUID itemId, @Min(1) @Max(1000000) BigDecimal bottles,
+        @PositiveOrZero @Max(1000000000000L) Long consumedMl, @PositiveOrZero @Max(1000000000000L) Long countedMl,
+        @PositiveOrZero @Max(1000000000000L) Long wasteMl, @PositiveOrZero Integer version, UUID entryId, Long expectedMl) {}
+    public record Batch(@NotNull UUID branchId, @NotNull LocalDate date, @NotNull String kind,
+        @Size(max=500) String reason, @NotEmpty @Size(max=500) List<@NotNull @Valid Line> lines) {}
+
+    private void access(Actor a,UUID branch) {
+        inventory.requireEnabled(a);
+        a.require("INVENTORY");
+        a.require("BAR_VIEW");
+        inventory.requireBranch(a,branch);
+    }
+
+    @GetMapping
+    public Object read(@RequestParam UUID branchId,@RequestParam LocalDate from,@RequestParam LocalDate to,
+                       @RequestParam(defaultValue="false") boolean report) {
+        Actor a=Actor.current();
+        return db.tx(a,()->{
+            access(a,branchId);
+            if(report || !from.equals(to)) a.require("BAR_REPORT");
+            if(to.isBefore(from)) throw new ApiException(422,"Check the report dates.");
+            var items=db.list("""
+                with b as (select ?::uuid tenant, ?::uuid branch, ?::date f, ?::date z),
+                movements as (
+                  select m.inventory_item_id item_id,m.quantity_delta q,m.movement_type typ,
+                    coalesce(e.business_date,(m.created_at at time zone 'Asia/Kolkata')::date) movement_day
+                  from inventory_movements m cross join b left join bar_entries e
+                    on e.tenant_id=m.tenant_id and e.id=m.reference_id and m.reference_type in ('BAR_ISSUE','BAR_RETURN')
+                  where m.tenant_id=b.tenant and m.branch_id=b.branch
+                ), store as (
+                  select item_id,sum(q) filter(where movement_day<f) opening,
+                    sum(q) filter(where movement_day between f and z and typ='RECEIPT') purchased,
+                    sum(-q) filter(where movement_day between f and z and typ='PURCHASE_RETURN') supplier_returns,
+                    sum(q) filter(where movement_day between f and z and typ not in ('RECEIPT','PURCHASE_RETURN','BAR_ISSUE','BAR_RETURN')) adjustments,
+                    sum(q) filter(where movement_day<=z) closing
+                  from movements cross join b group by item_id
+                ), counter as (
+                  select e.item_id,
+                    sum(case when kind='ISSUE' then bottles when kind='RETURN' then -bottles else 0 end)
+                      filter(where business_date<f) opening_bottles,
+                    sum(consumed_ml+waste_ml) filter(where business_date<f) used_before,
+                    sum(bottles) filter(where business_date>=f and kind='ISSUE') issued,
+                    sum(bottles) filter(where business_date>=f and kind='RETURN') returned,
+                    sum(consumed_ml) filter(where business_date>=f) consumed,
+                    sum(waste_ml) filter(where business_date>=f) wasted
+                  from bar_entries e cross join b where e.tenant_id=b.tenant and e.branch_id=b.branch
+                    and not e.draft and business_date<=z group by e.item_id
+                )
+                select i.id,i.name,i.active,i.bottle_ml,i.minimum_bottles,
+                  coalesce(s.opening,0) store_open,coalesce(s.purchased,0) purchased,
+                  coalesce(s.supplier_returns,0) supplier_returns,coalesce(s.adjustments,0) adjustments,
+                  coalesce(s.closing,0) store_close,
+                  coalesce(c.opening_bottles,0)*i.bottle_ml-coalesce(c.used_before,0) opening_ml,
+                  coalesce(c.issued,0) issued,coalesce(c.returned,0) returned,
+                  coalesce(c.consumed,0) consumed_ml,coalesce(c.wasted,0) waste_ml
+                from inventory_items i cross join b left join store s on s.item_id=i.id left join counter c on c.item_id=i.id
+                where i.tenant_id=b.tenant and i.bottle_ml is not null order by i.name
+                """,a.tenantId(),branchId,from,to);
+            var entries=db.list("""
+                select e.*,i.name,i.bottle_ml from bar_entries e join inventory_items i
+                  on i.tenant_id=e.tenant_id and i.id=e.item_id
+                where e.tenant_id=? and e.branch_id=? and e.business_date between ? and ?
+                order by e.business_date desc,e.created_at desc,i.name
+                """,a.tenantId(),branchId,from,to);
+            return Map.of("items",items,"entries",entries);
+        });
+    }
+
+    @PostMapping
+    public Object post(@Valid @RequestBody Batch batch,@RequestHeader(value="Idempotency-Key",required=false) String key) {
+        Actor a=Actor.current();
+        return keys.execute(a,key,"POST /inventory/bar",batch,true,()->{
+            access(a,batch.branchId());
+            a.require(switch(batch.kind()){
+                case "DRAFT" -> "BAR_CONSUME";
+                case "ISSUE","RETURN","CONFIRM","EDIT","RECEIVE" -> "BAR_"+batch.kind();
+                default -> throw new ApiException(422,"Unknown bar operation.");
+            });
+        },()->{
+            LocalDate today=LocalDate.now(ZONE);
+            if(batch.date().isAfter(today)) throw new ApiException(422,"Choose today or an earlier date.");
+            if(Set.of("ISSUE","RETURN").contains(batch.kind()) && !batch.date().equals(today))
+                throw new ApiException(422,"Bottle transfers must be posted today.");
+            UUID loc=inventory.location(a,batch.branchId());
+            String doc=batch.kind()+"-"+UUID.randomUUID().toString().substring(0,8).toUpperCase(Locale.ROOT);
+            Set<UUID> seen=new HashSet<>();
+            for(Line line:batch.lines()){
+                if(!seen.add(line.itemId())) throw new ApiException(422,"Select each bottle once.");
+                save(a,loc,doc,batch,line);
+            }
+            return Map.of("saved",seen.size());
+        });
+    }
+
+    private void save(Actor a,UUID loc,String doc,Batch b,Line l) {
+        UUID tenant=a.tenantId(),branch=b.branchId(),item=l.itemId();
+        String reason=Objects.toString(b.reason(),"").strip();
+        inventory.lockStock(a,loc,item);
+        var bottle=db.one("select bottle_ml,active from inventory_items where tenant_id=? and id=? and bottle_ml is not null for share",tenant,item);
+        int capacity=((Number)bottle.get("bottle_ml")).intValue();
+        if(b.kind().equals("RECEIVE")){
+            int n=db.update("""
+                update bar_entries set received_by=?,received_at=now() where tenant_id=? and branch_id=? and item_id=?
+                and business_date=? and id=? and kind='ISSUE' and received_at is null
+                """,a.name(),tenant,branch,item,b.date(),l.entryId());
+            if(n!=1) throw new ApiException(409,"Issue missing or already acknowledged.");
+            db.audit(a,null,"BAR_RECEIVE","BAR_ENTRY",l.entryId(),reason,l);
+            return;
+        }
+        var balance=db.one("""
+            select coalesce(sum(case kind when 'ISSUE' then bottles::bigint*? when 'RETURN' then -bottles::bigint*?
+                else -consumed_ml-waste_ml end) filter(where not draft and (kind<>'CLOSE' or business_date<>?)),0) ml,
+                bool_or(business_date>?) later,bool_or(draft and business_date<?) pending
+            from bar_entries where tenant_id=? and branch_id=? and item_id=?
+            """,capacity,capacity,b.date(),b.date(),b.date(),tenant,branch,item);
+        if(Boolean.TRUE.equals(balance.get("later")) || Boolean.TRUE.equals(balance.get("pending")))
+            throw new ApiException(409,"Close earlier drafts first. Only the latest business day can be changed.");
+        long available=((Number)balance.get("ml")).longValue();
+        var rows=db.list("select * from bar_entries where tenant_id=? and branch_id=? and item_id=? and business_date=? and kind='CLOSE' for update",tenant,branch,item,b.date());
+        var old=rows.isEmpty()?Map.<String,Object>of():rows.get(0);
+        UUID id=old.isEmpty()?UUID.randomUUID():UUID.fromString(old.get("id").toString());
+        if(b.kind().equals("ISSUE") || b.kind().equals("RETURN")){
+            if(Boolean.FALSE.equals(old.get("draft"))) throw new ApiException(409,"This bottle has already been closed today.");
+            if(!old.isEmpty()){
+                // Invalidate stale draft counts and force the reviewer to see the new transfer.
+                db.update("update bar_entries set version=version+1,counted_ml=null,updated_at=now() where tenant_id=? and id=?",tenant,id);
+                id=UUID.randomUUID();
+            }
+            boolean issue=b.kind().equals("ISSUE");
+            if(issue && !Boolean.TRUE.equals(bottle.get("active"))) throw new ApiException(422,"This bottle is inactive.");
+            if(l.bottles()==null || l.bottles().stripTrailingZeros().scale()>0) throw new ApiException(422,"Enter whole bottles.");
+            if(!issue && available<(long)capacity*l.bottles().intValueExact()) throw new ApiException(409,"Insufficient whole bottles at counter.");
+            BigDecimal delta=issue?l.bottles().negate():l.bottles();
+            inventory.ensureAvailable(a,loc,item,delta);
+            String type="BAR_"+b.kind();
+            inventory.movement(a,null,branch,loc,item,type,delta,type,id,reason,BigDecimal.ZERO);
+            db.update("""
+                insert into bar_entries(tenant_id,id,branch_id,item_id,document_no,business_date,kind,bottles,reason,staff,created_by)
+                values(?,?,?,?,?,?,?,?,?,?,?)
+                """,tenant,id,branch,item,doc,b.date(),b.kind(),l.bottles(),reason,a.name(),a.userId());
+        } else {
+            if(l.expectedMl()!=null && l.expectedMl()!=available)
+                throw new ApiException(409,"Counter stock changed. Refresh before closing.");
+            boolean edit=b.kind().equals("EDIT"), draft=b.kind().equals("DRAFT");
+            boolean confirmed=Boolean.FALSE.equals(old.get("draft"));
+            if(edit!=confirmed || !Objects.equals(old.getOrDefault("version",0),Objects.requireNonNullElse(l.version(),0)))
+                throw new ApiException(409,"Day-end entry changed. Refresh and check the latest values.");
+            long waste=Objects.requireNonNullElse(l.wasteMl(),0L);
+            if(waste!=((Number)old.getOrDefault("waste_ml",0)).longValue()) a.require("BAR_WASTE");
+            if((edit || waste>0) && reason.isEmpty()) throw new ApiException(422,"Give a reason for waste or corrections.");
+            if((l.consumedMl()==null)==(l.countedMl()==null)) throw new ApiException(422,"Enter either consumption or physical closing stock.");
+            long consumed=l.consumedMl()!=null?l.consumedMl():available-waste-l.countedMl();
+            if(consumed<0 || consumed+waste>available) throw new ApiException(409,"Check consumption, waste and closing stock against available ml.");
+            if(old.isEmpty()){
+                db.update("""
+                    insert into bar_entries(tenant_id,id,branch_id,item_id,document_no,business_date,kind,draft,consumed_ml,waste_ml,counted_ml,reason,staff,created_by)
+                    values(?,?,?,?,?,?,'CLOSE',?,?,?,?,?,?,?)
+                    """,tenant,id,branch,item,doc,b.date(),draft,consumed,waste,l.countedMl(),reason,a.name(),a.userId());
+            } else {
+                db.update("""
+                    update bar_entries set draft=?,consumed_ml=?,waste_ml=?,counted_ml=?,reason=?,staff=?,updated_at=now(),version=version+1
+                    where tenant_id=? and id=?
+                    """,draft,consumed,waste,l.countedMl(),reason,a.name(),tenant,id);
+            }
+        }
+        db.audit(a,null,"BAR_"+b.kind(),"BAR_ENTRY",id,reason,Map.of("before",old,"line",l,"branchId",branch,"date",b.date().toString()));
+    }
+}

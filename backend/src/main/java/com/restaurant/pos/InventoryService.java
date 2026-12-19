@@ -26,6 +26,15 @@ public class InventoryService {
     public void requirePurchaseBranch(Actor a, UUID purchaseId) {
         UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from inventory_purchase_orders where tenant_id=? and id=?",a.tenantId(),purchaseId).get("branch_id")));
         requireBranch(a,branch);
+        if(isBarPurchase(a,purchaseId)) a.require("BAR_VIEW");
+    }
+
+    private boolean isBarPurchase(Actor a, UUID id) {
+        return Boolean.TRUE.equals(db.jdbc().queryForObject("""
+            select exists(select 1 from inventory_purchase_order_lines l join inventory_items i
+            on i.tenant_id=l.tenant_id and i.id=l.inventory_item_id
+            where l.tenant_id=? and l.purchase_order_id=? and i.bottle_ml is not null)
+            """,Boolean.class,a.tenantId(),id));
     }
 
     public Map<String,Object> list(Actor a, UUID branchId) {
@@ -33,7 +42,7 @@ public class InventoryService {
         return db.tx(a, () -> {
             requireEnabled(a);
             requireBranch(a,branchId); UUID location = location(a, branchId);
-            return Map.of("items", db.list("select i.id,i.name,i.base_unit,i.active,coalesce(sum(m.quantity_delta),0) stock from inventory_items i left join inventory_movements m on m.tenant_id=i.tenant_id and m.inventory_item_id=i.id and m.location_id=? where i.tenant_id=? group by i.id,i.name,i.base_unit,i.active order by i.name", location,a.tenantId()),
+            return Map.of("items", db.list("select i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles,coalesce(sum(m.quantity_delta),0) stock from inventory_items i left join inventory_movements m on m.tenant_id=i.tenant_id and m.inventory_item_id=i.id and m.location_id=? where i.tenant_id=? and (i.bottle_ml is null or ?) group by i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles order by i.name", location,a.tenantId(),a.can("BAR_VIEW")),
                     "locationId", location.toString(), "branchId", branchId.toString());
         });
     }
@@ -45,19 +54,25 @@ public class InventoryService {
             UUID itemId=id; boolean creating=itemId==null;
             String name = in.name().strip(), unit = in.baseUnit().strip();
             lockInventoryName(a,name);
+            if(in.bottleMl()!=null) {
+                a.require("BAR_VIEW");
+                if(!"bottle".equals(unit)) throw new ApiException(422,"Use bottle as the bar stock unit.");
+            }
+            int minimum=in.minimumBottles()==null?0:in.minimumBottles();
             if (creating) {
                 if(Boolean.TRUE.equals(db.jdbc().queryForObject("select exists(select 1 from inventory_items where tenant_id=? and lower(name)=lower(?))",Boolean.class,a.tenantId(),name)))
                     throw new ApiException(409,"An inventory item with this name already exists. Refresh the stock list and select the existing item.");
-                itemId = UUID.randomUUID(); db.update("insert into inventory_items(tenant_id,id,name,base_unit,active) values(?,?,?,?,?)",a.tenantId(),itemId,name,unit,in.active());
+                itemId = UUID.randomUUID(); db.update("insert into inventory_items(tenant_id,id,name,base_unit,active,bottle_ml,minimum_bottles) values(?,?,?,?,?,?,?)",a.tenantId(),itemId,name,unit,in.active(),in.bottleMl(),minimum);
             } else {
-                var existing=db.one("select id,base_unit from inventory_items where tenant_id=? and id=? for update",a.tenantId(),itemId);
+                var existing=db.one("select id,base_unit,bottle_ml from inventory_items where tenant_id=? and id=? for update",a.tenantId(),itemId);
                 if(Boolean.TRUE.equals(db.jdbc().queryForObject("select exists(select 1 from inventory_items where tenant_id=? and lower(name)=lower(?) and id<>?)",Boolean.class,a.tenantId(),name,itemId)))
                     throw new ApiException(409,"An inventory item with this name already exists. Refresh the stock list and choose another name.");
+                if(!Objects.equals(existing.get("bottle_ml"),in.bottleMl())) throw new ApiException(409,"Store type and bottle size are fixed. Create a separate item for a different capacity.");
                 if(!unit.equalsIgnoreCase(String.valueOf(existing.get("base_unit")))&&db.jdbc().queryForObject("select exists(select 1 from inventory_movements where tenant_id=? and inventory_item_id=? union all select 1 from inventory_recipe_lines where tenant_id=? and inventory_item_id=?)",Boolean.class,a.tenantId(),itemId,a.tenantId(),itemId)) throw new ApiException(409,"This item’s base unit is already used by stock or recipes. Create a new inventory item to use another unit.");
-                db.update("update inventory_items set name=?,base_unit=?,active=?,updated_at=now() where tenant_id=? and id=?",name,unit,in.active(),a.tenantId(),itemId);
+                db.update("update inventory_items set name=?,base_unit=?,active=?,minimum_bottles=?,updated_at=now() where tenant_id=? and id=?",name,unit,in.active(),minimum,a.tenantId(),itemId);
             }
             db.audit(a,null,creating?"INVENTORY_ITEM_CREATE":"INVENTORY_ITEM_UPDATE","INVENTORY_ITEM",itemId,"",in);
-            return db.one("select id,name,base_unit,active from inventory_items where tenant_id=? and id=?",a.tenantId(),itemId);
+            return db.one("select id,name,base_unit,active,bottle_ml,minimum_bottles from inventory_items where tenant_id=? and id=?",a.tenantId(),itemId);
         });
     }
 
@@ -80,6 +95,7 @@ public class InventoryService {
             db.one("select id from menu_items where tenant_id=? and outlet_id=? and id=?",a.tenantId(),in.outletId(),in.menuItemId());
             if (in.active() && (in.lines()==null || in.lines().isEmpty())) throw new ApiException(422,"Add at least one ingredient before activating this recipe.");
             Set<UUID> unique = new HashSet<>(); for(var line: in.lines()) if(!unique.add(line.inventoryItemId())) throw new ApiException(422,"An ingredient can appear only once in a recipe.");
+            for(var line:in.lines()) db.one("select id from inventory_items where tenant_id=? and id=? and bottle_ml is null",a.tenantId(),line.inventoryItemId());
             UUID recipe = db.jdbc().query("select id from inventory_recipes where tenant_id=? and outlet_id=? and menu_item_id=? for update", rs -> rs.next()?UUID.fromString(rs.getString(1)):null,a.tenantId(),in.outletId(),in.menuItemId());
             if(recipe==null){ recipe=UUID.randomUUID(); db.update("insert into inventory_recipes(tenant_id,id,outlet_id,menu_item_id,active) values(?,?,?,?,?)",a.tenantId(),recipe,in.outletId(),in.menuItemId(),in.active()); }
             else { db.update("update inventory_recipes set active=?,version=version+1,updated_at=now() where tenant_id=? and id=?",in.active(),a.tenantId(),recipe); db.update("delete from inventory_recipe_lines where tenant_id=? and recipe_id=?",a.tenantId(),recipe); }
@@ -97,6 +113,12 @@ public class InventoryService {
             var item=db.one("select id,base_unit from inventory_items where tenant_id=? and id=? and active",a.tenantId(),in.inventoryItemId());
             lockStock(a,loc,in.inventoryItemId());
             String type=in.movementType()==null?"ADJUSTMENT":in.movementType();
+            if("OPENING".equals(type)) {
+                if(!"INCREASE".equals(in.direction()) || !validateBottle(a,in.inventoryItemId(),in.quantity()))
+                    throw new ApiException(422,"Use opening bottles for a new bar item.");
+                if(Boolean.TRUE.equals(db.jdbc().queryForObject("select exists(select 1 from inventory_movements where tenant_id=? and location_id=? and inventory_item_id=?)",Boolean.class,a.tenantId(),loc,in.inventoryItemId())))
+                    throw new ApiException(409,"This bottle has stock history. Record a correction instead.");
+            }
             if(Set.of("DAMAGE","EXPIRY","WASTAGE","LOSS").contains(type)&&!"DECREASE".equals(in.direction())) throw new ApiException(422,"Damage, expiry, wastage, and loss must remove stock.");
             if("FOUND".equals(type)&&!"INCREASE".equals(in.direction())) throw new ApiException(422,"Found stock must add stock.");
             BigDecimal delta="INCREASE".equals(in.direction())?in.quantity():in.quantity().negate();
@@ -122,8 +144,10 @@ public class InventoryService {
                 lockInventoryName(a,name);
                 var existing=db.jdbc().query("select id,base_unit from inventory_items where tenant_id=? and lower(name)=lower(?) for update",rs->rs.next()?Map.of("id",rs.getObject(1),"base_unit",rs.getString(2)):null,a.tenantId(),name);
                 UUID item; boolean created=existing==null;
+                if(!created && validateBottle(a,(UUID)existing.get("id"),row.quantity())) throw new ApiException(422,"Use Main Bar to add opening bottles.");
                 if(created){item=UUID.randomUUID();db.update("insert into inventory_items(tenant_id,id,name,base_unit,active) values(?,?,?,?,true)",a.tenantId(),item,name,unit);}
-                else {item=UUID.fromString(String.valueOf(existing.get("id")));if(!unit.equalsIgnoreCase(String.valueOf(existing.get("base_unit"))))throw new ApiException(422,"Base unit mismatch for '"+name+"'. Existing unit: "+existing.get("base_unit")+".");}
+                else {item=UUID.fromString(String.valueOf(existing.get("id")));
+                if(!unit.equalsIgnoreCase(String.valueOf(existing.get("base_unit"))))throw new ApiException(422,"Base unit mismatch for '"+name+"'. Existing unit: "+existing.get("base_unit")+".");}
                 lockStock(a,loc,item); BigDecimal current=stock(a,loc,item);
                 if(current.signum()!=0) throw new ApiException(409,"Opening stock import only accepts items with zero branch stock. '"+name+"' already has "+current+" "+unit+".");
                 movement(a,null,in.branchId(),loc,item,"OPENING",row.quantity(),"OPENING_IMPORT",UUID.randomUUID(),"Opening stock import",row.unitCost()==null?BigDecimal.ZERO:row.unitCost());
@@ -171,7 +195,7 @@ public class InventoryService {
         if(offset<0) throw new ApiException(400,"Invalid report offset");
 
         a.require("INVENTORY"); validateRange(from,to);
-        return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);location(a,branchId);return Map.of("rows",db.list("select m.id,m.inventory_item_id,m.outlet_id,o.name outlet_name,m.movement_type,m.quantity_delta,m.unit_cost,m.reference_type,m.reference_id,m.reason,m.created_at,i.name item_name,i.base_unit,pr.return_number,pr.reference return_reference,s.name supplier_name,p.order_number purchase_order_number from inventory_movements m left join outlets o on o.tenant_id=m.tenant_id and o.id=m.outlet_id join inventory_items i on i.tenant_id=m.tenant_id and i.id=m.inventory_item_id left join inventory_purchase_returns pr on pr.tenant_id=m.tenant_id and pr.id=m.reference_id and m.reference_type='PURCHASE_RETURN' left join inventory_suppliers s on s.tenant_id=pr.tenant_id and s.id=pr.supplier_id left join inventory_purchase_orders p on p.tenant_id=pr.tenant_id and p.id=pr.purchase_order_id where m.tenant_id=? and m.branch_id=? and (?::date is null or m.created_at >= ?::date) and (?::date is null or m.created_at < (?::date + 1)) and (?='OWNER' or m.outlet_id is null or exists(select 1 from user_outlets u where u.tenant_id=m.tenant_id and u.user_id=? and u.outlet_id=m.outlet_id)) order by m.created_at desc,m.id desc limit 2000 offset ?",a.tenantId(),branchId,from,from,to,to,a.role(),a.userId(),offset));});
+        return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);location(a,branchId);return Map.of("rows",db.list("select m.id,m.inventory_item_id,m.outlet_id,o.name outlet_name,m.movement_type,m.quantity_delta,m.unit_cost,m.reference_type,m.reference_id,m.reason,m.created_at,i.name item_name,i.base_unit,i.bottle_ml,pr.return_number,pr.reference return_reference,s.name supplier_name,p.order_number purchase_order_number from inventory_movements m left join outlets o on o.tenant_id=m.tenant_id and o.id=m.outlet_id join inventory_items i on i.tenant_id=m.tenant_id and i.id=m.inventory_item_id left join inventory_purchase_returns pr on pr.tenant_id=m.tenant_id and pr.id=m.reference_id and m.reference_type='PURCHASE_RETURN' left join inventory_suppliers s on s.tenant_id=pr.tenant_id and s.id=pr.supplier_id left join inventory_purchase_orders p on p.tenant_id=pr.tenant_id and p.id=pr.purchase_order_id where (i.bottle_ml is null or ?) and m.tenant_id=? and m.branch_id=? and (?::date is null or m.created_at >= ?::date) and (?::date is null or m.created_at < (?::date + 1)) and (?='OWNER' or m.outlet_id is null or exists(select 1 from user_outlets u where u.tenant_id=m.tenant_id and u.user_id=? and u.outlet_id=m.outlet_id)) order by m.created_at desc,m.id desc limit 2000 offset ?",a.can("BAR_VIEW"),a.tenantId(),branchId,from,from,to,to,a.role(),a.userId(),offset));});
     }
 
     private static void validateRange(LocalDate from,LocalDate to){if(from!=null&&to!=null&&(to.isBefore(from)||ChronoUnit.DAYS.between(from,to)>366))throw new ApiException(422,"Choose an ordered date range of at most 367 days.");}
@@ -248,18 +272,18 @@ public class InventoryService {
 
     public Map<String,Object> purchases(Actor a, UUID branchId, int offset) {
         if(offset<0) throw new ApiException(400,"Invalid report offset");
-        a.require("PURCHASE"); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);return Map.of("orders",db.list("select p.id,p.order_number,p.status,p.notes,p.created_at,s.id supplier_id,s.name supplier_name,l.name location_name,coalesce(jsonb_agg(jsonb_build_object('id',pl.id,'inventoryItemId',i.id,'item',i.name,'unit',i.base_unit,'ordered',pl.ordered_quantity,'received',pl.received_quantity,'returned',coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'returnable',pl.received_quantity-coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'unitCost',pl.unit_cost)) filter(where pl.id is not null),'[]'::jsonb) lines from inventory_purchase_orders p join inventory_locations l on l.tenant_id=p.tenant_id and l.id=p.location_id join inventory_suppliers s on s.tenant_id=p.tenant_id and s.id=p.supplier_id left join inventory_purchase_order_lines pl on pl.tenant_id=p.tenant_id and pl.purchase_order_id=p.id left join inventory_items i on i.tenant_id=pl.tenant_id and i.id=pl.inventory_item_id where p.tenant_id=? and p.branch_id=? group by p.id,p.order_number,p.status,p.notes,p.created_at,s.id,s.name,l.name order by p.created_at desc,p.id desc limit 200 offset ?",a.tenantId(),branchId,offset));}); }
+        a.require("PURCHASE"); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);return Map.of("orders",db.list("select p.id,p.order_number,p.status,p.notes,p.created_at,s.id supplier_id,s.name supplier_name,l.name location_name,coalesce(jsonb_agg(jsonb_build_object('id',pl.id,'inventoryItemId',i.id,'item',i.name,'bottleMl',i.bottle_ml,'unit',i.base_unit,'ordered',pl.ordered_quantity,'received',pl.received_quantity,'returned',coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'returnable',pl.received_quantity-coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'unitCost',pl.unit_cost)) filter(where pl.id is not null),'[]'::jsonb) lines from inventory_purchase_orders p join inventory_locations l on l.tenant_id=p.tenant_id and l.id=p.location_id join inventory_suppliers s on s.tenant_id=p.tenant_id and s.id=p.supplier_id left join inventory_purchase_order_lines pl on pl.tenant_id=p.tenant_id and pl.purchase_order_id=p.id left join inventory_items i on i.tenant_id=pl.tenant_id and i.id=pl.inventory_item_id where p.tenant_id=? and p.branch_id=? and (i.bottle_ml is null or ?) group by p.id,p.order_number,p.status,p.notes,p.created_at,s.id,s.name,l.name order by p.created_at desc,p.id desc limit 200 offset ?",a.tenantId(),branchId,a.can("BAR_VIEW"),offset));}); }
 
     public Map<String,Object> createPurchase(Actor a, InventoryDtos.Purchase in) {
         a.require("PURCHASE_CREATE"); return db.tx(a,()->{requireEnabled(a);UUID branch=in.branchId();requireBranch(a,branch);db.one("select id from branches where tenant_id=? and id=? for update",a.tenantId(),branch);var supplier=db.one("select id from inventory_suppliers where tenant_id=? and id=? and active",a.tenantId(),in.supplierId());UUID supplierId=UUID.fromString(String.valueOf(supplier.get("id")));
             UUID loc=location(a,branch);UUID id=UUID.randomUUID();long sequence=db.jdbc().queryForObject("select coalesce(max(order_sequence),0)+1 from inventory_purchase_orders where tenant_id=? and branch_id=?",Long.class,a.tenantId(),branch);String number=String.format(Locale.ROOT,"PO-%04d",sequence);
             db.update("insert into inventory_purchase_orders(tenant_id,id,branch_id,location_id,supplier_id,order_sequence,order_number,notes,created_by) values(?,?,?,?,?,?,?,?,?)",a.tenantId(),id,branch,loc,supplierId,sequence,number,n(in.notes()),a.userId());
-            Set<UUID> seen=new HashSet<>();for(var line:in.lines()){if(!seen.add(line.inventoryItemId()))throw new ApiException(422,"An inventory item can appear only once in a purchase order.");db.one("select id from inventory_items where tenant_id=? and id=? and active",a.tenantId(),line.inventoryItemId());db.update("insert into inventory_purchase_order_lines(tenant_id,id,purchase_order_id,inventory_item_id,ordered_quantity,unit_cost) values(?,?,?,?,?,?)",a.tenantId(),UUID.randomUUID(),id,line.inventoryItemId(),line.quantity(),line.unitCost());}
+            Boolean barOrder=null;Set<UUID> seen=new HashSet<>();for(var line:in.lines()){boolean bar=validateBottle(a,line.inventoryItemId(),line.quantity());if(barOrder!=null&&barOrder!=bar)throw new ApiException(422,"Create separate kitchen and bar purchases.");barOrder=bar;if(!seen.add(line.inventoryItemId()))throw new ApiException(422,"An inventory item can appear only once in a purchase order.");db.one("select id from inventory_items where tenant_id=? and id=? and active",a.tenantId(),line.inventoryItemId());db.update("insert into inventory_purchase_order_lines(tenant_id,id,purchase_order_id,inventory_item_id,ordered_quantity,unit_cost) values(?,?,?,?,?,?)",a.tenantId(),UUID.randomUUID(),id,line.inventoryItemId(),line.quantity(),line.unitCost());}
             db.audit(a,null,"PURCHASE_ORDER_CREATE","PURCHASE_ORDER",id,"",Map.of("number",number,"branchId",branch));return Map.of("id",id.toString(),"orderNumber",number,"status","DRAFT");});
     }
 
     public Map<String,Object> updatePurchase(Actor a, UUID id, InventoryDtos.PurchaseEdit in) {
-        a.require("PURCHASE_EDIT"); return db.tx(a,()->{requireEnabled(a);var order=db.one("select branch_id,status from inventory_purchase_orders where tenant_id=? and id=? for update",a.tenantId(),id);UUID branch=UUID.fromString(String.valueOf(order.get("branch_id")));requireBranch(a,branch);if(!"DRAFT".equals(order.get("status")))throw new ApiException(409,"Only draft purchase orders can be edited. Approved orders are locked for receiving.");db.one("select id from inventory_suppliers where tenant_id=? and id=? and active",a.tenantId(),in.supplierId());Set<UUID> seen=new HashSet<>();for(var line:in.lines()){if(!seen.add(line.inventoryItemId()))throw new ApiException(422,"An inventory item can appear only once in a purchase order.");db.one("select id from inventory_items where tenant_id=? and id=? and active",a.tenantId(),line.inventoryItemId());}db.update("delete from inventory_purchase_order_lines where tenant_id=? and purchase_order_id=?",a.tenantId(),id);for(var line:in.lines())db.update("insert into inventory_purchase_order_lines(tenant_id,id,purchase_order_id,inventory_item_id,ordered_quantity,unit_cost) values(?,?,?,?,?,?)",a.tenantId(),UUID.randomUUID(),id,line.inventoryItemId(),line.quantity(),line.unitCost());db.update("update inventory_purchase_orders set supplier_id=?,notes=? where tenant_id=? and id=?",in.supplierId(),n(in.notes()),a.tenantId(),id);db.audit(a,null,"PURCHASE_ORDER_EDIT","PURCHASE_ORDER",id,"",Map.of("branchId",branch,"lineCount",in.lines().size()));return Map.of("id",id.toString(),"status","DRAFT");});
+        a.require("PURCHASE_EDIT"); return db.tx(a,()->{requireEnabled(a);var order=db.one("select branch_id,status from inventory_purchase_orders where tenant_id=? and id=? for update",a.tenantId(),id);UUID branch=UUID.fromString(String.valueOf(order.get("branch_id")));requireBranch(a,branch);if(!"DRAFT".equals(order.get("status")))throw new ApiException(409,"Only draft purchase orders can be edited. Approved orders are locked for receiving.");db.one("select id from inventory_suppliers where tenant_id=? and id=? and active",a.tenantId(),in.supplierId());Boolean barOrder=null;Set<UUID> seen=new HashSet<>();for(var line:in.lines()){boolean bar=validateBottle(a,line.inventoryItemId(),line.quantity());if(barOrder!=null&&barOrder!=bar)throw new ApiException(422,"Create separate kitchen and bar purchases.");barOrder=bar;if(!seen.add(line.inventoryItemId()))throw new ApiException(422,"An inventory item can appear only once in a purchase order.");db.one("select id from inventory_items where tenant_id=? and id=? and active",a.tenantId(),line.inventoryItemId());}if(!Objects.equals(barOrder,isBarPurchase(a,id))) throw new ApiException(422,"Cannot change purchase store.");db.update("delete from inventory_purchase_order_lines where tenant_id=? and purchase_order_id=?",a.tenantId(),id);for(var line:in.lines())db.update("insert into inventory_purchase_order_lines(tenant_id,id,purchase_order_id,inventory_item_id,ordered_quantity,unit_cost) values(?,?,?,?,?,?)",a.tenantId(),UUID.randomUUID(),id,line.inventoryItemId(),line.quantity(),line.unitCost());db.update("update inventory_purchase_orders set supplier_id=?,notes=? where tenant_id=? and id=?",in.supplierId(),n(in.notes()),a.tenantId(),id);db.audit(a,null,"PURCHASE_ORDER_EDIT","PURCHASE_ORDER",id,"",Map.of("branchId",branch,"lineCount",in.lines().size()));return Map.of("id",id.toString(),"status","DRAFT");});
     }
 
     public Map<String,Object> approve(Actor a, UUID id) {
@@ -303,7 +327,7 @@ public class InventoryService {
         });
     }
 
-    private UUID location(Actor a, UUID branch) {
+    UUID location(Actor a, UUID branch) {
         db.update("insert into inventory_locations(tenant_id,id,branch_id,outlet_id,name) select tenant_id,gen_random_uuid(),id,null,'Branch Store' from branches where tenant_id=? and id=? on conflict(tenant_id,branch_id,name) where outlet_id is null do nothing",a.tenantId(),branch);
         db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",a.tenantId()+":inventory-branch-migrate:"+branch);
         UUID branchLocation=UUID.fromString(String.valueOf(db.one("select id from inventory_locations where tenant_id=? and branch_id=? and outlet_id is null and name='Branch Store'",a.tenantId(),branch).get("id")));
@@ -313,13 +337,19 @@ public class InventoryService {
         db.update("delete from inventory_locations where tenant_id=? and branch_id=? and outlet_id is not null",a.tenantId(),branch);
         return branchLocation;
     }
-    private void lockStock(Actor a,UUID location,UUID item){db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",a.tenantId()+":inventory:"+location+":"+item);}
+    void lockStock(Actor a,UUID location,UUID item){db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",a.tenantId()+":inventory:"+location+":"+item);}
+    private boolean validateBottle(Actor a,UUID item,BigDecimal qty) {
+        if(db.one("select bottle_ml from inventory_items where tenant_id=? and id=?",a.tenantId(),item).get("bottle_ml")==null) return false;
+        a.require("BAR_VIEW");
+        if(qty.stripTrailingZeros().scale()>0) throw new ApiException(422,"Main Bar stock requires whole bottles.");
+        return true;
+    }
     private void lockInventoryName(Actor a,String name){db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",a.tenantId()+":inventory-name:"+name.strip().toLowerCase(Locale.ROOT));}
     private BigDecimal stock(Actor a,UUID location,UUID item){return db.jdbc().queryForObject("select coalesce(sum(quantity_delta),0) from inventory_movements where tenant_id=? and location_id=? and inventory_item_id=?",BigDecimal.class,a.tenantId(),location,item);}
-    private void ensureAvailable(Actor a,UUID location,UUID item,BigDecimal delta){if(delta.signum()<0&&stock(a,location,item).compareTo(delta.negate())<0)throw new ApiException(409,"Not enough stock. Record a delivery or adjust stock count before posting this consumption.");}
+    void ensureAvailable(Actor a,UUID location,UUID item,BigDecimal delta){if(delta.signum()<0&&stock(a,location,item).compareTo(delta.negate())<0)throw new ApiException(409,"Not enough stock. Record a delivery or adjust stock count before posting this consumption.");}
     private UUID movement(Actor a,UUID outlet,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason){UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),outlet).get("branch_id")));return movement(a,outlet,location,item,type,delta,refType,ref,reason,BigDecimal.ZERO,branch);}
     private UUID movement(Actor a,UUID outlet,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal unitCost){UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),outlet).get("branch_id")));return movement(a,outlet,location,item,type,delta,refType,ref,reason,unitCost,branch);}
     private UUID movement(Actor a,UUID outlet,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal cost,UUID branch){UUID id=UUID.randomUUID();db.update("insert into inventory_movements(tenant_id,id,branch_id,outlet_id,location_id,inventory_item_id,movement_type,quantity_delta,unit_cost,reference_type,reference_id,reason,created_by) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",a.tenantId(),id,branch,outlet,location,item,type,delta,cost,refType,ref,n(reason),a.userId());return id;}
-    private UUID movement(Actor a,UUID outlet,UUID branch,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal cost){UUID id=UUID.randomUUID();db.update("insert into inventory_movements(tenant_id,id,branch_id,outlet_id,location_id,inventory_item_id,movement_type,quantity_delta,unit_cost,reference_type,reference_id,reason,created_by) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",a.tenantId(),id,branch,outlet,location,item,type,delta,cost,refType,ref,n(reason),a.userId());return id;}
+    UUID movement(Actor a,UUID outlet,UUID branch,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal cost){validateBottle(a,item,delta);UUID id=UUID.randomUUID();db.update("insert into inventory_movements(tenant_id,id,branch_id,outlet_id,location_id,inventory_item_id,movement_type,quantity_delta,unit_cost,reference_type,reference_id,reason,created_by) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",a.tenantId(),id,branch,outlet,location,item,type,delta,cost,refType,ref,n(reason),a.userId());return id;}
     private static String n(String value){return value==null?"":value.strip();}
 }

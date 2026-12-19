@@ -50,10 +50,14 @@ public class PlatformOperationsController {
             or exists(select 1 from inventory_movements m where m.tenant_id=r.tenant_id and m.reference_id=r.id
               and m.reference_type='PURCHASE_RETURN' and m.created_at>=b.date_from and m.created_at<b.date_to)
           )
+        ), bar_to_delete as (
+          select e.id from bar_entries e cross join bounds b
+          where e.tenant_id=b.tenant_id and e.business_date>=b.date_from and e.business_date<b.date_to
         ), movements_to_delete as (
           select m.id from inventory_movements m cross join bounds b
           where m.tenant_id=b.tenant_id and (
-            (m.created_at>=b.date_from and m.created_at<b.date_to)
+            (m.reference_type not in ('BAR_ISSUE','BAR_RETURN') and m.created_at>=b.date_from and m.created_at<b.date_to)
+            or (m.reference_type in ('BAR_ISSUE','BAR_RETURN') and m.reference_id in (select id from bar_to_delete))
             or (m.reference_type in ('CONSUMPTION','CONSUMPTION_EDIT','CONSUMPTION_REVERSAL')
                 and m.reference_id in (select id from consumptions_to_delete))
             or (m.reference_type='PURCHASE_RECEIPT' and m.reference_id in (select id from receipts_to_delete))
@@ -176,6 +180,9 @@ public class PlatformOperationsController {
             Map<String,Object> property=db.one("select slug from tenants where id=? for update",tenant);
             if(!property.get("slug").equals(value.confirmSlug())) throw new ApiException(422,"Type the exact Property ID to confirm this transaction reset.");
             lockTenantOutlets(tenant);
+            // Serialize the reset with issue, receive and day-end posting in every branch.
+            for(var branch:db.list("select id from branches where tenant_id=? order by id",tenant))
+                db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",tenant+":inventory-branch-migrate:"+branch.get("id"));
             Map<String,Object> counts=transactionCounts(tenant,value.from(),value.to());
             long orders=((Number)counts.get("orders")).longValue();
             // Run before dependent transaction rows are removed. The same query
@@ -217,7 +224,7 @@ public class PlatformOperationsController {
                 db.update("delete from orders o using outlets x where o.tenant_id=? and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
             }
             if(inventoryResetCount(counts)>0) resetInventoryTransactions(tenant,value.from(),value.to());
-            String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", transaction audit entries="+counts.get("transactionAuditEntries")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements");
+            String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", transaction audit entries="+counts.get("transactionAuditEntries")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements")+", bar entries="+counts.get("bar_entries");
             audit(tenant,tenant,"TRANSACTION_RESET",auditReason.substring(0,Math.min(500,auditReason.length())));
             counts.put("from",value.from().toString()); counts.put("to",value.to().toString()); counts.put("reset",true);
             return counts;
@@ -268,12 +275,12 @@ public class PlatformOperationsController {
               (select count(*) from inventory_purchase_return_lines l where l.tenant_id=? and l.purchase_return_id in (select id from returns_to_delete)) inventory_purchase_return_lines,
               (select count(*) from consumptions_to_delete) inventory_consumptions,
               (select count(*) from inventory_consumption_lines l where l.tenant_id=? and l.consumption_id in (select id from consumptions_to_delete)) inventory_consumption_lines,
-              (select count(*) from movements_to_delete) inventory_movements
+              (select count(*) from bar_to_delete) bar_entries, (select count(*) from movements_to_delete) inventory_movements
             """,tenant,from,to,tenant,tenant,tenant);
     }
 
     private long inventoryResetCount(Map<String,Object> counts) {
-        return List.of("inventory_purchase_orders","inventory_receipts","inventory_purchase_returns","inventory_consumptions","inventory_movements")
+        return List.of("inventory_purchase_orders","inventory_receipts","inventory_purchase_returns","inventory_consumptions","bar_entries","inventory_movements")
             .stream().mapToLong(key -> ((Number)counts.get(key)).longValue()).sum();
     }
 
@@ -307,6 +314,25 @@ public class PlatformOperationsController {
         db.update(INVENTORY_RESET_SELECTION+"""
             delete from inventory_movements m where m.tenant_id=? and m.id in (select id from movements_to_delete)
             """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from audit_log where tenant_id=? and entity_type='BAR_ENTRY' and entity_id in (select id from bar_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from bar_entries where tenant_id=? and id in (select id from bar_to_delete)
+            """,tenant,from,to,tenant);
+        if(Boolean.TRUE.equals(db.jdbc().queryForObject("""
+            select exists(
+              select 1 from (
+                select e.counted_ml, sum(case e.kind when 'ISSUE' then e.bottles::bigint*i.bottle_ml
+                  when 'RETURN' then -e.bottles::bigint*i.bottle_ml else -e.consumed_ml-e.waste_ml end)
+                  over (partition by e.branch_id,e.item_id order by e.business_date,e.created_at,e.id) balance
+                from bar_entries e join inventory_items i on i.tenant_id=e.tenant_id and i.id=e.item_id
+                where e.tenant_id=? and not e.draft
+              ) ledger where balance<0 or counted_ml<>balance
+              union all
+              select 1 from inventory_movements m join inventory_items i on i.tenant_id=m.tenant_id and i.id=m.inventory_item_id
+              where m.tenant_id=? and i.bottle_ml is not null group by m.branch_id,m.inventory_item_id having sum(m.quantity_delta)<0)
+            """,Boolean.class,tenant,tenant))) throw new ApiException(409,"Reset would invalidate later bar balances or physical counts. Include the dependent dates.");
         db.update(INVENTORY_RESET_SELECTION+"""
             delete from inventory_consumption_lines l where l.tenant_id=? and l.consumption_id in (select id from consumptions_to_delete)
             """,tenant,from,to,tenant);

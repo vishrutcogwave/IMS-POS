@@ -1,0 +1,177 @@
+import { useState } from 'react';
+import { api } from './api';
+import { Button, Empty, Field, Loading, LoadError, PaginatedRows, Refresh, today, useAction, useLoad, useWorkspace } from './ui';
+import { downloadReportExcel } from './reportExcel';
+import { matchesReport } from './reportSearch';
+import './inventory.css';
+
+type Item = {
+  id:string; name:string; active:boolean; bottle_ml:number; minimum_bottles:number;
+  store_open:number; store_close:number; adjustments:number; purchased:number; supplier_returns:number;
+  opening_ml:number; issued:number; returned:number; consumed_ml:number; waste_ml:number;
+};
+type Entry = {
+  id:string; item_id:string; business_date:string; document_no:string; kind:'ISSUE'|'RETURN'|'CLOSE';
+  name:string; staff:string; bottles:number; bottle_ml:number; consumed_ml:number; counted_ml:number|null;
+  waste_ml:number; draft:boolean; version:number; received_by:string|null; reason:string; updated_at:string;
+};
+export type Snapshot = {items:Item[]; entries:Entry[]};
+export type Area = 'Kitchen'|'Main Bar'|'Bar Counter';
+const areas:Area[]=['Kitchen','Main Bar','Bar Counter'];
+export function Areas({area,change}:{area:Area;change:(value:Area)=>void}) {
+  return <div className="inventory-tabs bar-areas" role="group" aria-label="Inventory area">
+    {areas.map(value=><button key={value} type="button" className={area===value?'active':''} aria-pressed={area===value} onClick={()=>change(value)}>{value}</button>)}
+  </div>;
+}
+
+const available=(item:Item)=>Number(item.opening_ml)+(item.issued-item.returned)*item.bottle_ml;
+const closing=(item:Item)=>available(item)-item.consumed_ml-item.waste_ml;
+const parts=(ml:number,size:number)=>Math.floor(ml/size)+' full + '+ml%size+' ml';
+type Inputs={ bottles?:string; consumed?:string; full?:string; loose?:string; waste?:string };
+type Mode='Issue bottles'|'Return bottles'|'Day-end'|'Correct day-end';
+
+export function BarCounter({branch}:{branch:string}) {
+  const {can}=useWorkspace();
+  const now=today('Asia/Kolkata');
+  const [date,setDate]=useState(now);
+  const [mode,setMode]=useState<Mode>();
+  const [revision,setRevision]=useState(0);
+  const modes:Mode[]=[];
+  if(can('BAR_ISSUE')) modes.push('Issue bottles');
+  if(can('BAR_RETURN')) modes.push('Return bottles');
+  if(can('BAR_CONSUME')||can('BAR_CONFIRM')) modes.push('Day-end');
+  if(can('BAR_EDIT')) modes.push('Correct day-end');
+  return <>
+    <section className="card inventory-form">
+      <div className="section-heading"><div><h2>Bar Counter</h2><p>Issues move stock immediately. Acknowledging delivery records the receiver. Day-end is independent of KOTs.</p></div>
+        <Refresh busy={false} onClick={()=>setRevision(n=>n+1)}/></div>
+      <div className="inventory-actions">
+        <Field label="Business date"><input type="date" max={now} value={date} onChange={e=>{setDate(e.target.value);setMode(undefined);}}/></Field>
+        {modes.map(m=><Button key={m} className={mode===m?'':'subtle'} disabled={m.endsWith('bottles')&&date!==now} onClick={()=>setMode(m===mode?undefined:m)}>{m}</Button>)}
+      </div>
+    </section>
+    {date&&branch&&<CounterSheet key={branch+date+mode+revision} {...{branch,date,mode}}/>}
+  </>;
+}
+
+function CounterSheet({branch,date,mode}:{branch:string;date:string;mode?:Mode}) {
+  const {can}=useWorkspace();
+  const {data,loading,error,reload}=useLoad(()=>api.barStock(branch,date,date),[branch,date]);
+  const action=useAction();
+  const [fields,setFields]=useState<Record<string,Inputs>>({});
+  const [reason,setReason]=useState('');
+  const [physical,setPhysical]=useState(false);
+  const [search,setSearch]=useState('');
+  const issue=mode==='Issue bottles', returning=mode==='Return bottles', edit=mode==='Correct day-end';
+  const transfer=issue||returning;
+  async function post(kind:string,lines:unknown[]) {
+    const result=await action.run(()=>api.postBar({branchId:branch,date,reason,kind,lines}),'Saved bar entries.');
+    if(result){setFields({});setReason('');reload();}
+  }
+  if(error) return <LoadError error={error} retry={reload}/>;
+  if(!data||loading) return <Loading text="Updating counter balances…"/>;
+  const rows=data.items.map(i=>{
+    const previous=data.entries.find(e=>e.item_id===i.id&&e.kind==='CLOSE');
+    const ml=previous?.counted_ml??(available(i)-(previous?.consumed_ml||0)-(previous?.waste_ml||0));
+    const f=fields[i.id];
+    const waste=f?.waste??String(previous?.waste_ml||0);
+    const consumed=f?.consumed??String(previous?.consumed_ml??'');
+    const full=f?.full??(previous?String(Math.floor(ml/i.bottle_ml)):'');
+    const loose=f?.loose??(previous?String(ml%i.bottle_ml):'');
+    const bottles=f?.bottles??'';
+    const countedMl=Number(full)*i.bottle_ml+Number(loose);
+    const used=physical?available(i)-countedMl-Number(waste):Number(consumed);
+    const left=available(i)-used-Number(waste);
+    const allowed=transfer?(!previous||previous.draft)&&(i.active||returning):edit?previous&&!previous.draft:!previous||previous.draft;
+    const selected=!!f&&!!allowed&&(!transfer||bottles!=='');
+    const invalid=selected&&(transfer?Number(bottles)<1||Number(bottles)>(issue?i.store_close:Math.floor(closing(i)/i.bottle_ml)):
+      (physical?(!full&&!loose)||Number(loose)>=i.bottle_ml:!consumed)||left<0||used<0)
+      ||selected&&Object.values(f).some(v=>!Number.isSafeInteger(Number(v))||Number(v)<0);
+    const line=transfer?{itemId:i.id,bottles:Number(bottles)}:{itemId:i.id,expectedMl:available(i),version:previous?.version||0,wasteMl:Number(waste),...(physical?{countedMl}:{consumedMl:used})};
+    const input=(key:keyof Inputs,label:string,value:string)=><Field label={label}><input type="number" min={0} step={1} inputMode="numeric" value={value}
+      disabled={action.busy} onChange={e=>setFields({...fields,[i.id]:{...f,[key]:e.target.value}})}/></Field>;
+    return {i,selected,invalid,line,content:<article key={i.id} className="bar-line">
+      <div><strong>{i.name} · {i.bottle_ml} ml</strong><p>Store {i.store_close} bottles · Counter {closing(i)} ml ({parts(closing(i),i.bottle_ml)})</p>
+        {previous&&<p>{previous.draft?'Draft':'Confirmed'} · {previous.consumed_ml} ml consumed · {previous.waste_ml} ml waste · {previous.staff} {previous.reason}</p>}</div>
+      {mode&&allowed&&<div className="bar-fields">
+        {!transfer&&<label><input type="checkbox" checked={selected} onChange={e=>{const next={...fields};if(e.target.checked)next[i.id]={};else delete next[i.id];setFields(next);}}/> Include</label>}
+        {transfer?input('bottles',issue?'Issue bottles':'Unopened bottles',bottles):<>
+          {physical?<>{input('full','Full bottles',full)}{input('loose','Loose ml',loose)}</>:input('consumed','Consumed ml',consumed)}
+          {can('BAR_WASTE')&&input('waste','Waste ml',waste)}
+          {selected&&!invalid&&<span>{used} ml consumed · {left} ml left</span>}
+        </>}
+        {selected&&<button type="button" onClick={()=>{const next={...fields};delete next[i.id];setFields(next);}}>Clear</button>}
+        {invalid&&<strong role="alert">Check quantities and available stock</strong>}
+      </div>}
+    </article>};
+  });
+  const picked=rows.filter(r=>r.selected);
+  const disabled=!picked.length||picked.some(r=>r.invalid)||action.busy;
+  const submit=(kind:string)=>void post(kind,picked.map(r=>r.line));
+  return <section className="card inventory-form">
+    <div className="section-heading"><h2>{mode||'Counter stock'}</h2>
+      <Field label="Find bottle"><input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></Field>
+    </div>
+    {mode&&!transfer&&<Field label="Entry method"><select value={physical?'count':'use'} onChange={e=>{setFields({});setPhysical(e.target.value==='count');}}>
+      <option value="use">Enter consumption in ml</option><option value="count">Count closing bottles and loose ml</option></select></Field>}
+    {rows.length?rows.filter(r=>matchesReport(search,r.i.name)).map(r=>r.content):<Empty title="No bottles" text="Add bottles under Main Bar first."/>}
+    {mode&&<><Field label={edit?'Correction reason':'Remarks · required for waste'}><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></Field>
+      <div className="inventory-actions"><strong>{picked.length} selected across all results</strong>
+        {transfer?<Button disabled={disabled} onClick={()=>submit(issue?'ISSUE':'RETURN')}>{issue?'Post issue':'Return unopened bottles'}</Button>:
+        edit?<Button disabled={disabled} onClick={()=>submit('EDIT')}>Save correction</Button>:<>
+          {can('BAR_CONSUME')&&<Button className="subtle" disabled={disabled} onClick={()=>submit('DRAFT')}>Save draft</Button>}
+          {can('BAR_CONFIRM')&&<Button disabled={disabled} onClick={()=>submit('CONFIRM')}>Confirm day-end</Button>}
+        </>}
+      </div></>}
+    {action.feedback}
+    <h3>Transfers</h3>
+    {data.entries.filter(e=>e.kind!=='CLOSE').map(e=><div key={e.id} className="bar-line"><div><strong>{e.document_no} · {e.name}</strong>
+      <p>{e.bottles} bottles · {e.staff} · {e.reason} {e.received_by&&'Received by '+e.received_by}</p></div>
+      {can('BAR_RECEIVE')&&e.kind==='ISSUE'&&!e.received_by&&<Button disabled={action.busy||picked.length>0} onClick={()=>void post('RECEIVE',[{itemId:e.item_id,entryId:e.id}])}>Acknowledge</Button>}</div>)}
+  </section>;
+}
+
+const reports=['Store stock','Counter stock','Issues','Returns','Consumption','Wastage','Reconciliation'] as const;
+export function BarReports({branch,from,to,item,scope}:{branch:string;from:string;to:string;item:string;scope:string}) {
+  const [tab,setTab]=useState<typeof reports[number]>('Store stock');
+  const [search,setSearch]=useState('');
+  const action=useAction();
+  const {data,loading,error,reload}=useLoad(()=>api.barStock(branch,from,to,true),[branch,from,to]);
+  if(error) return <LoadError error={error} retry={reload}/>;
+  if(!data||loading) return <Loading text="Loading bar reports…"/>;
+  const items=data.items.filter(i=>item==='ALL'||i.id===item);
+  const stock=items.map(i=>{
+    const base={item:i.name,bottle_ml:i.bottle_ml};
+    if(tab==='Store stock') return {...base,opening:i.store_open,purchased:i.purchased,supplier_returns:i.supplier_returns,adjustments:i.adjustments,issued:i.issued,returned:i.returned,closing:i.store_close,minimum:i.minimum_bottles};
+    const ml=closing(i);
+    if(tab==='Counter stock') return {...base,full_bottles:Math.floor(ml/i.bottle_ml),loose_ml:ml%i.bottle_ml,closing_ml:ml};
+    return {...base,opening_ml:i.opening_ml,issued_ml:i.issued*i.bottle_ml,returned_ml:i.returned*i.bottle_ml,consumed_ml:i.consumed_ml,waste_ml:i.waste_ml,closing_ml:ml};
+  });
+  const events=data.entries.filter(e=>(item==='ALL'||e.item_id===item)&&
+    (tab==='Issues'?e.kind==='ISSUE':tab==='Returns'?e.kind==='RETURN':e.kind==='CLOSE'&&!e.draft&&(tab!=='Wastage'||e.waste_ml>0)))
+    .map(e=>({date:e.business_date,document:e.document_no,item:e.name,bottle_ml:e.bottle_ml,
+      ...(e.kind==='CLOSE'?{consumed_ml:e.consumed_ml,waste_ml:e.waste_ml,counted_ml:e.counted_ml??'—'}:
+        {bottles:e.bottles,total_ml:e.bottles*e.bottle_ml,...(e.kind==='ISSUE'?{received_by:e.received_by||'Pending'}:{})}),
+      staff:e.staff,remarks:e.reason,updated:new Date(e.updated_at).toLocaleString()}));
+  const rows:Record<string,unknown>[]=(tab.endsWith('stock')||tab==='Reconciliation'?stock:events).filter(row=>matchesReport(search,row));
+  const columns=Object.keys(rows[0]||{});
+  const totals:Record<string,number>={records:rows.length};
+  for(const column of columns) {
+    if(!['bottle_ml','minimum','loose_ml','full_bottles','counted_ml'].includes(column)&&typeof rows[0][column]==='number')
+      totals[column]=rows.reduce((sum,row)=>sum+Number(row[column]),0);
+  }
+  const title=(c:string)=>c.replaceAll('_',' ');
+  return <section className="card inventory-form">
+    <div className="inventory-form-grid">
+      <Field label="Bar report"><select value={tab} onChange={e=>{setTab(e.target.value as typeof tab);setSearch('');}}>{reports.map(r=><option key={r}>{r}</option>)}</select></Field>
+      <Field label="Search bar results"><input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></Field>
+      <Button disabled={!rows.length||action.busy} onClick={()=>void action.run(()=>downloadReportExcel({title:'Bar · '+tab,scope,from,to,rows,columns,totals}))}>Export Excel</Button>
+      <Refresh busy={loading} onClick={reload}/>
+    </div>
+    {action.feedback}
+    <p>{tab==='Store stock'?'Quantities in whole bottles.':'Only posted entries affect balances.'} {rows.length} results</p>
+    {rows.length?<div className="table-scroll"><table className="data-table compact-records"><thead><tr>{columns.map(c=><th key={c}>{title(c)}</th>)}</tr></thead>
+      <tbody><PaginatedRows key={tab+search} rows={rows} columns={columns.length} renderRow={row=><tr key={String(row.document||'')+row.item}>{columns.map(c=><td key={c} data-label={title(c)}>{String(row[c])}</td>)}</tr>}/></tbody>
+    </table></div>:<Empty title="No matching records" text="Check the branch, item and dates."/>}
+  </section>;
+}
