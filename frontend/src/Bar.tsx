@@ -8,11 +8,11 @@ import './inventory.css';
 type Item = {
   id:string; name:string; active:boolean; bottle_ml:number; minimum_bottles:number;
   store_open:number; store_close:number; adjustments:number; purchased:number; supplier_returns:number;
-  opening_ml:number; issued:number; returned:number; consumed_ml:number; waste_ml:number;
+  loose_ml:number|null; opening_ml:number; issued:number; returned:number; consumed_ml:number; waste_ml:number;
 };
 type Entry = {
   id:string; item_id:string; business_date:string; document_no:string; kind:'ISSUE'|'RETURN'|'CLOSE';
-  name:string; staff:string; bottles:number; bottle_ml:number; consumed_ml:number; counted_ml:number|null;
+  name:string; staff:string; bottles:number; bottle_ml:number; consumed_ml:number; counted_ml:number|null; loose_ml:number|null;
   waste_ml:number; draft:boolean; version:number; received_by:string|null; reason:string; updated_at:string;
 };
 export type Snapshot = {items:Item[]; entries:Entry[]};
@@ -31,8 +31,9 @@ export function Areas({area,change}:{area:Area;change:(value:Area)=>void}) {
 
 const available=(item:Item)=>Number(item.opening_ml)+(item.issued-item.returned)*item.bottle_ml;
 const closing=(item:Item)=>available(item)-item.consumed_ml-item.waste_ml;
-const parts=(ml:number,size:number)=>Math.floor(ml/size)+' full + '+ml%size+' ml';
-type Inputs={ bottles?:string; consumed?:string; full?:string; loose?:string; waste?:string };
+const looseStock=(i:Item)=>i.loose_ml??closing(i)%i.bottle_ml;
+const unopened=(i:Item)=>(closing(i)-looseStock(i))/i.bottle_ml;
+type Inputs={ bottles?:string; full?:string; loose?:string; waste?:string };
 type Mode='Issue bottles'|'Return bottles'|'Day-end'|'Correct day-end';
 
 export function BarCounter({branch,issuing=false,onTransfer}:{branch:string;issuing?:boolean;onTransfer?:()=>void}) {
@@ -49,7 +50,7 @@ export function BarCounter({branch,issuing=false,onTransfer}:{branch:string;issu
   }
   return <>
     <section className="card inventory-form">
-      <div className="section-heading"><div><h2>{issuing?'Main Bar transfers':'Bar Counter'}</h2><p>{issuing?'Issues move whole bottles to Bar Counter immediately. Select an earlier date to view transfer history.':'Acknowledge deliveries, return unopened bottles and record day-end consumption in ml.'}</p></div>
+      <div className="section-heading"><div><h2>{issuing?'Main Bar transfers':'Bar Counter'}</h2><p>{issuing?'Issues move whole bottles to Bar Counter immediately. Select an earlier date to view transfer history.':'Acknowledge deliveries, return unopened bottles and count closing bottles and loose ml.'}</p></div>
         <Refresh busy={false} onClick={()=>setRevision(n=>n+1)}/></div>
       <div className="inventory-actions">
         <Field label="Business date"><input type="date" max={now} value={date} onChange={e=>{setDate(e.target.value);setMode(undefined);}}/></Field>
@@ -66,7 +67,7 @@ function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:
   const action=useAction();
   const [fields,setFields]=useState<Record<string,Inputs>>({});
   const [reason,setReason]=useState('');
-  const [physical,setPhysical]=useState(false);
+
   const [search,setSearch]=useState('');
   const issue=mode==='Issue bottles', returning=mode==='Return bottles', edit=mode==='Correct day-end';
   const transfer=issue||returning;
@@ -81,47 +82,53 @@ function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:
     const ml=previous?.counted_ml??(available(i)-(previous?.consumed_ml||0)-(previous?.waste_ml||0));
     const f=fields[i.id];
     const waste=f?.waste??String(previous?.waste_ml||0);
-    const consumed=f?.consumed??String(previous?.consumed_ml??'');
-    const full=f?.full??(previous?String(Math.floor(ml/i.bottle_ml)):'');
-    const loose=f?.loose??(previous?String(ml%i.bottle_ml):'');
+    const saved=previous && (!previous.draft || previous.counted_ml!=null);
+    const savedLoose=previous?.loose_ml??ml%i.bottle_ml;
+    const full=f?.full??(saved?String((ml-savedLoose)/i.bottle_ml):'');
+    const loose=f?.loose??(saved?String(savedLoose):'');
     const bottles=f?.bottles??'';
     const countedMl=Number(full)*i.bottle_ml+Number(loose);
-    const used=physical?available(i)-countedMl-Number(waste):Number(consumed);
+    const used=available(i)-countedMl-Number(waste);
     const left=available(i)-used-Number(waste);
     const allowed=transfer?(!previous||previous.draft)&&(i.active||returning):edit?previous&&!previous.draft:!previous||previous.draft;
     const selected=!!f&&!!allowed&&(!transfer||bottles!=='');
-    const invalid=selected&&(transfer?Number(bottles)<1||Number(bottles)>(issue?i.store_close:Math.floor(closing(i)/i.bottle_ml)):
-      (physical?(!full&&!loose)||Number(loose)>=i.bottle_ml:!consumed)||left<0||used<0)
-      ||selected&&Object.values(f).some(v=>!Number.isSafeInteger(Number(v))||Number(v)<0);
-    const line=transfer?{itemId:i.id,bottles:Number(bottles)}:{itemId:i.id,expectedMl:available(i),version:previous?.version||0,wasteMl:Number(waste),...(physical?{countedMl}:{consumedMl:used})};
+    const invalid=!selected?'':
+      Object.values(f).some(v=>!Number.isSafeInteger(Number(v))||Number(v)<0)?'Use non-negative whole numbers.':
+      transfer?(Number(bottles)<1||Number(bottles)>(issue?i.store_close:unopened(i))?
+        'Enter at least one bottle. Available: '+(issue?i.store_close:unopened(i)):''):
+      !full&&!loose?'Enter a closing count. Enter 0 if empty.':
+      used<0?'Closing stock plus waste exceeds '+available(i)+' ml available.':'';
+    const line=transfer?{itemId:i.id,bottles:Number(bottles)}:{itemId:i.id,expectedMl:available(i),version:previous?.version||0,wasteMl:Number(waste),fullBottles:Number(full),looseMl:Number(loose)};
     const input=(key:keyof Inputs,label:string,value:string)=><Field label={label}><input type="number" min={0} step={1} inputMode="numeric" value={value}
       disabled={action.busy} onChange={e=>setFields({...fields,[i.id]:{...f,[key]:e.target.value}})}/></Field>;
-    return {i,selected,invalid,line,content:<article key={i.id} className="bar-line">
-      <div><strong>{i.name} · {i.bottle_ml} ml</strong><p>{issuing?'Store '+i.store_close+' bottles':'Counter '+closing(i)+' ml ('+parts(closing(i),i.bottle_ml)+')'}</p>
+    return {i,selected,invalid,line,waste,content:<article key={i.id} className="bar-line">
+      <div><strong>{i.name} · {i.bottle_ml} ml</strong><p>{issuing?'Store '+i.store_close+' bottles':'Counter '+closing(i)+' ml ('+unopened(i)+' full + '+looseStock(i)+' loose ml'+')'}</p>
         {!issuing&&previous&&<p>{previous.draft?'Draft':'Confirmed'} · {previous.consumed_ml} ml consumed · {previous.waste_ml} ml waste · {previous.staff} {previous.reason}</p>}</div>
       {mode&&allowed&&<div className="bar-fields">
         {!transfer&&<label><input type="checkbox" checked={selected} onChange={e=>{const next={...fields};if(e.target.checked)next[i.id]={};else delete next[i.id];setFields(next);}}/> Include</label>}
         {transfer?input('bottles',issue?'Issue bottles':'Unopened bottles',bottles):<>
-          {physical?<>{input('full','Full bottles',full)}{input('loose','Loose ml',loose)}</>:input('consumed','Consumed ml',consumed)}
+          {input('full','Full bottles',full)}{input('loose','Loose ml',loose)}
           {can('BAR_WASTE')&&input('waste','Waste ml',waste)}
           {selected&&!invalid&&<span>{used} ml consumed · {left} ml left</span>}
         </>}
         {selected&&<button type="button" onClick={()=>{const next={...fields};delete next[i.id];setFields(next);}}>Clear</button>}
-        {invalid&&<strong role="alert">Check quantities and available stock</strong>}
+        {invalid&&<strong role="alert">{invalid}</strong>}
       </div>}
     </article>};
   });
   const picked=rows.filter(r=>r.selected);
-  const disabled=!picked.length||picked.some(r=>r.invalid)||action.busy;
+  const needsReason=!transfer&&(edit||picked.some(r=>Number(r.waste)>0));
+  const disabled=(needsReason&&!reason.trim())||!picked.length||picked.some(r=>r.invalid)||action.busy;
   const submit=(kind:string)=>void post(kind,picked.map(r=>r.line));
   return <section className="card inventory-form">
     <div className="section-heading"><h2>{mode||'Counter stock'}</h2>
       <Field label="Find bottle"><input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></Field>
     </div>
-    {mode&&!transfer&&<Field label="Entry method"><select value={physical?'count':'use'} onChange={e=>{setFields({});setPhysical(e.target.value==='count');}}>
-      <option value="use">Enter consumption in ml</option><option value="count">Count closing bottles and loose ml</option></select></Field>}
+    {mode&&!transfer&&<p>Count unopened bottles and add together the loose ml in all open bottles. Blank quantities count as zero once a count is entered.</p>}
     {rows.length?rows.filter(r=>matchesReport(search,r.i.name)).map(r=>r.content):<Empty title="No bottles" text="Add bottles under Main Bar first."/>}
-    {mode&&<><Field label={edit?'Correction reason':'Remarks · required for waste'}><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></Field>
+    {mode&&<><Field label={edit?'Correction reason (required)':'Remarks · required for waste'}><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></Field>
+      {needsReason&&!reason.trim()&&<p role="status">Enter a reason for waste or corrections.</p>}
+      {picked.some(r=>r.invalid&&!matchesReport(search,r.i.name))&&<button type="button" onClick={()=>setSearch('')}>Show invalid counts hidden by search</button>}
       <div className="inventory-actions"><strong>{picked.length} selected across all results</strong>
         {transfer?<Button disabled={disabled} onClick={()=>submit(issue?'ISSUE':'RETURN')}>{issue?'Post issue':'Return unopened bottles'}</Button>:
         edit?<Button disabled={disabled} onClick={()=>submit('EDIT')}>Save correction</Button>:<>
@@ -153,13 +160,13 @@ export function BarReports({branch,from,to,scope}:{branch:string;from:string;to:
     const base={item:i.name,bottle_ml:i.bottle_ml};
     if(tab==='Store stock') return {...base,opening:i.store_open,purchased:i.purchased,supplier_returns:i.supplier_returns,adjustments:i.adjustments,issued:i.issued,returned:i.returned,closing:i.store_close,minimum:i.minimum_bottles};
     const ml=closing(i);
-    if(tab==='Counter stock') return {...base,full_bottles:Math.floor(ml/i.bottle_ml),loose_ml:ml%i.bottle_ml,closing_ml:ml};
+    if(tab==='Counter stock') return {...base,full_bottles:unopened(i),loose_ml:looseStock(i),closing_ml:ml};
     return {...base,opening_ml:i.opening_ml,issued_ml:i.issued*i.bottle_ml,returned_ml:i.returned*i.bottle_ml,consumed_ml:i.consumed_ml,waste_ml:i.waste_ml,closing_ml:ml};
   });
   const events=data.entries.filter(e=>(item==='ALL'||e.item_id===item)&&
     (tab==='Issues'?e.kind==='ISSUE':tab==='Returns'?e.kind==='RETURN':e.kind==='CLOSE'&&!e.draft&&(tab!=='Wastage'||e.waste_ml>0)))
     .map(e=>({date:e.business_date,document:e.document_no,item:e.name,bottle_ml:e.bottle_ml,
-      ...(e.kind==='CLOSE'?{consumed_ml:e.consumed_ml,waste_ml:e.waste_ml,counted_ml:e.counted_ml??'—'}:
+      ...(e.kind==='CLOSE'?{full_bottles:e.loose_ml==null||e.counted_ml==null?'--':(e.counted_ml-e.loose_ml)/e.bottle_ml,loose_ml:e.loose_ml??'--',consumed_ml:e.consumed_ml,waste_ml:e.waste_ml,counted_ml:e.counted_ml??'—'}:
         {bottles:e.bottles,total_ml:e.bottles*e.bottle_ml,...(e.kind==='ISSUE'?{received_by:e.received_by||'Pending'}:{})}),
       staff:e.staff,remarks:e.reason,updated:new Date(e.updated_at).toLocaleString()}));
   const rows:Record<string,unknown>[]=(tab.endsWith('stock')||tab==='Reconciliation'?stock:events).filter(row=>matchesReport(search,row));

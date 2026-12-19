@@ -1765,12 +1765,12 @@ test('Platform administrator controls access and audits subscriptions without te
   for(const url of ['/inventory','/inventory/movements','/inventory/purchases','/inventory/suppliers','/inventory/consumptions'])
     assert.equal((await request(receiver,url+'?branchId='+resetBranchId)).status,403);
   await ok(receiver,barPath,barBody('RETURN',{bottles:1}));
-  await barPost('DRAFT',{consumedMl:1200,wasteMl:30},'Spill');
+  await barPost('DRAFT',{fullBottles:1,looseMl:270,wasteMl:30},'Spill');
   assert.equal(Number((await barRead()).items[0].consumed_ml),0);
-  assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{consumedMl:2251,version:1}))).status,409);
-  await barPost('CONFIRM',{consumedMl:1200,wasteMl:30,version:1},'Spill');
-  assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{consumedMl:1,version:1}))).status,409);
-  await barPost('EDIT',{countedMl:1000,wasteMl:30,version:2},'Recount after spill');
+  assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{fullBottles:3,looseMl:1,version:1}))).status,409);
+  await barPost('CONFIRM',{fullBottles:1,looseMl:270,wasteMl:30,version:1},'Spill');
+  assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{fullBottles:1,looseMl:0,version:1}))).status,409);
+  await barPost('EDIT',{fullBottles:1,looseMl:250,wasteMl:30,version:2},'Recount after spill');
   const barFinal = await barRead();
   assert.equal(Number(barFinal.items[0].store_close),2);
   assert.equal(Number(barFinal.items[0].consumed_ml),1220);
@@ -1909,7 +1909,39 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(afterIssue.issued*afterIssue.bottle_ml,2250);
   await barPost('ISSUE',{itemId:newStock.id,bottles:9});
   assert.equal((await request(resetOwner,stockImport,batch)).status,409,'zero balance with history cannot be imported twice');
-  assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{consumedMl:100,expectedMl:0}))).status,409);
+  assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{fullBottles:0,looseMl:100,expectedMl:0}))).status,409);
+  const multi={...importedBottle,name:'Combined loose '+suffix,bottleMl:300,quantity:100};
+  await ok(resetOwner,stockImport,{...batch,rows:[multi]});
+  const multiId=(await barRead()).items.find(i=>i.name===multi.name).id;
+  await barPost('ISSUE',{itemId:multiId,bottles:100});
+  const count={itemId:multiId,fullBottles:5,looseMl:600,wasteMl:0,expectedMl:30000};
+  for(const invalid of [{itemId:multiId,consumedMl:1},{...count,looseMl:-1},{...count,fullBottles:1.2},{...count,wasteMl:0.5}]){
+    assert.ok([400,422].includes((await request(resetOwner,barPath,barBody('DRAFT',invalid))).status));
+  }
+  await barPost('DRAFT',count);
+  const draft=(await barRead()).entries.find(e=>e.item_id===multiId&&e.draft);
+  assert.equal(Number(draft.loose_ml),600);
+  assert.equal(Number(draft.counted_ml),2100);
+  await barPost('CONFIRM',{...count,version:draft.version});
+  const posted=(await barRead()).items.find(i=>i.id===multiId);
+  assert.equal(Number(posted.consumed_ml),27900);
+  assert.equal(Number(posted.loose_ml),600);
+  await barPost('EDIT',{...count,version:2,looseMl:601},'Recount');
+  await barPost('EDIT',{...count,version:3},'Final count');
+  const shiftDb=new pg.Client({host:databaseUrl.hostname,port:Number(databaseUrl.port),database:databaseUrl.pathname.slice(1),user:env.DB_USERNAME,password:env.DB_PASSWORD});
+  await shiftDb.connect();
+  try {
+    await shiftDb.query('begin');
+    await shiftDb.query("select set_config('app.tenant_id',$1,true)",[id]);
+    await shiftDb.query('update bar_entries set business_date=business_date-1 where tenant_id=$1 and item_id=$2',[id,multiId]);
+    await shiftDb.query('commit');
+  } finally { await shiftDb.end(); }
+  assert.equal((await request(resetOwner,barPath,barBody('RETURN',{itemId:multiId,bottles:6}))).status,409);
+  await barPost('RETURN',{itemId:multiId,bottles:5});
+  const carried=(await barRead()).items.find(i=>i.id===multiId);
+  assert.equal(Number(carried.opening_ml),2100);
+  assert.equal(Number(carried.loose_ml),600);
+  assert.equal(Number(carried.returned),5);
   const stockAfterReset = await ok(resetOwner, `/inventory?branchId=${resetBranchId}`);
   assert.equal(Number(stockAfterReset.items.find(row => row.id === resetItem.id)?.stock), 3, 'on-hand stock must equal the surviving out-of-range receipt');
   const purchasesAfterReset = await ok(resetOwner, `/inventory/purchases?branchId=${resetBranchId}`);

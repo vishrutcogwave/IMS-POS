@@ -22,8 +22,8 @@ public class BarController {
     }
 
     public record Line(@NotNull UUID itemId, @Min(1) @Max(1000000) BigDecimal bottles,
-        @PositiveOrZero @Max(1000000000000L) Long consumedMl, @PositiveOrZero @Max(1000000000000L) Long countedMl,
-        @PositiveOrZero @Max(1000000000000L) Long wasteMl, @PositiveOrZero Integer version, UUID entryId, Long expectedMl) {}
+        @PositiveOrZero @Max(1000000000000L) BigDecimal fullBottles, @PositiveOrZero @Max(1000000000000L) BigDecimal looseMl,
+        @PositiveOrZero @Max(1000000000000L) BigDecimal wasteMl, @PositiveOrZero Integer version, UUID entryId, Long expectedMl) {}
     public record Batch(@NotNull UUID branchId, @NotNull LocalDate date, @NotNull String kind,
         @Size(max=500) String reason, @NotEmpty @Size(max=500) List<@NotNull @Valid Line> lines) {}
 
@@ -74,7 +74,10 @@ public class BarController {
                   coalesce(s.closing,0) store_close,
                   coalesce(c.opening_bottles,0)*i.bottle_ml-coalesce(c.used_before,0) opening_ml,
                   coalesce(c.issued,0) issued,coalesce(c.returned,0) returned,
-                  coalesce(c.consumed,0) consumed_ml,coalesce(c.wasted,0) waste_ml
+                  coalesce(c.consumed,0) consumed_ml,coalesce(c.wasted,0) waste_ml,
+                  (select e.loose_ml from bar_entries e where e.tenant_id=b.tenant and e.branch_id=b.branch
+                    and e.item_id=i.id and e.kind='CLOSE' and not e.draft and e.business_date<=b.z
+                    order by e.business_date desc limit 1) loose_ml
                 from inventory_items i cross join b left join store s on s.item_id=i.id left join counter c on c.item_id=i.id
                 where i.tenant_id=b.tenant and i.bottle_ml is not null order by i.name
                 """,a.tenantId(),branchId,from,to);
@@ -86,10 +89,10 @@ public class BarController {
                 """,a.tenantId(),branchId,from,to);
             // Only the movement between the two areas is visible to both.
             if(!a.can("BAR_VIEW")) {
-                for(var item:items) item.keySet().retainAll(Set.of("id","name","active","bottle_ml","opening_ml","issued","returned","consumed_ml","waste_ml"));
+                for(var item:items) item.keySet().retainAll(Set.of("id","name","active","bottle_ml","opening_ml","issued","returned","consumed_ml","waste_ml","loose_ml"));
             }
             if(!a.can("BAR_COUNTER")) {
-                for(var item:items) item.keySet().removeAll(Set.of("opening_ml","consumed_ml","waste_ml"));
+                for(var item:items) item.keySet().removeAll(Set.of("opening_ml","consumed_ml","waste_ml","loose_ml"));
                 entries=entries.stream().filter(e->!"CLOSE".equals(e.get("kind"))).toList();
             }
             return Map.of("items",items,"entries",entries);
@@ -123,6 +126,12 @@ public class BarController {
         });
     }
 
+    private static long whole(BigDecimal value) {
+        if(value==null || value.stripTrailingZeros().scale()>0)
+            throw new ApiException(422,"Enter whole numbers for full bottles, loose ml and waste.");
+        return value.longValueExact();
+    }
+
     private void save(Actor a,UUID loc,String doc,Batch b,Line l) {
         UUID tenant=a.tenantId(),branch=b.branchId(),item=l.itemId();
         String reason=Objects.toString(b.reason(),"").strip();
@@ -154,13 +163,22 @@ public class BarController {
             if(Boolean.FALSE.equals(old.get("draft"))) throw new ApiException(409,"This bottle has already been closed today.");
             if(!old.isEmpty()){
                 // Invalidate stale draft counts and force the reviewer to see the new transfer.
-                db.update("update bar_entries set version=version+1,counted_ml=null,updated_at=now() where tenant_id=? and id=?",tenant,id);
+                db.update("update bar_entries set version=version+1,counted_ml=null,loose_ml=null,consumed_ml=0,updated_at=now() where tenant_id=? and id=?",tenant,id);
                 id=UUID.randomUUID();
             }
             boolean issue=b.kind().equals("ISSUE");
             if(issue && !Boolean.TRUE.equals(bottle.get("active"))) throw new ApiException(422,"This bottle is inactive.");
             if(l.bottles()==null || l.bottles().stripTrailingZeros().scale()>0) throw new ApiException(422,"Enter whole bottles.");
-            if(!issue && available<(long)capacity*l.bottles().intValueExact()) throw new ApiException(409,"Insufficient whole bottles at counter.");
+            if(!issue){
+                var prior=db.list("""
+                    select loose_ml from bar_entries where tenant_id=? and branch_id=? and item_id=?
+                    and kind='CLOSE' and not draft order by business_date desc limit 1
+                    """,tenant,branch,item);
+                long loose=prior.isEmpty() || prior.get(0).get("loose_ml")==null ? available%capacity
+                    : ((Number)prior.get(0).get("loose_ml")).longValue();
+                if(available-loose<(long)capacity*l.bottles().intValueExact())
+                    throw new ApiException(409,"Insufficient unopened bottles at counter.");
+            }
             BigDecimal delta=issue?l.bottles().negate():l.bottles();
             inventory.ensureAvailable(a,loc,item,delta);
             String type="BAR_"+b.kind();
@@ -176,22 +194,23 @@ public class BarController {
             boolean confirmed=Boolean.FALSE.equals(old.get("draft"));
             if(edit!=confirmed || !Objects.equals(old.getOrDefault("version",0),Objects.requireNonNullElse(l.version(),0)))
                 throw new ApiException(409,"Day-end entry changed. Refresh and check the latest values.");
-            long waste=Objects.requireNonNullElse(l.wasteMl(),0L);
+            long waste=whole(Objects.requireNonNullElse(l.wasteMl(),BigDecimal.ZERO));
             if(waste!=((Number)old.getOrDefault("waste_ml",0)).longValue()) a.require("BAR_WASTE");
             if((edit || waste>0) && reason.isEmpty()) throw new ApiException(422,"Give a reason for waste or corrections.");
-            if((l.consumedMl()==null)==(l.countedMl()==null)) throw new ApiException(422,"Enter either consumption or physical closing stock.");
-            long consumed=l.consumedMl()!=null?l.consumedMl():available-waste-l.countedMl();
-            if(consumed<0 || consumed+waste>available) throw new ApiException(409,"Check consumption, waste and closing stock against available ml.");
+            long full=whole(l.fullBottles()), loose=whole(l.looseMl());
+            long counted=full*capacity+loose;
+            long consumed=available-waste-counted;
+            if(consumed<0) throw new ApiException(409,"Closing stock plus waste exceeds available counter stock.");
             if(old.isEmpty()){
                 db.update("""
-                    insert into bar_entries(tenant_id,id,branch_id,item_id,document_no,business_date,kind,draft,consumed_ml,waste_ml,counted_ml,reason,staff,created_by)
-                    values(?,?,?,?,?,?,'CLOSE',?,?,?,?,?,?,?)
-                    """,tenant,id,branch,item,doc,b.date(),draft,consumed,waste,l.countedMl(),reason,a.name(),a.userId());
+                    insert into bar_entries(tenant_id,id,branch_id,item_id,document_no,business_date,kind,draft,consumed_ml,waste_ml,counted_ml,loose_ml,reason,staff,created_by)
+                    values(?,?,?,?,?,?,'CLOSE',?,?,?,?,?,?,?,?)
+                    """,tenant,id,branch,item,doc,b.date(),draft,consumed,waste,counted,loose,reason,a.name(),a.userId());
             } else {
                 db.update("""
-                    update bar_entries set draft=?,consumed_ml=?,waste_ml=?,counted_ml=?,reason=?,staff=?,updated_at=now(),version=version+1
+                    update bar_entries set draft=?,consumed_ml=?,waste_ml=?,counted_ml=?,loose_ml=?,reason=?,staff=?,updated_at=now(),version=version+1
                     where tenant_id=? and id=?
-                    """,draft,consumed,waste,l.countedMl(),reason,a.name(),tenant,id);
+                    """,draft,consumed,waste,counted,loose,reason,a.name(),tenant,id);
             }
         }
         db.audit(a,null,"BAR_"+b.kind(),"BAR_ENTRY",id,reason,Map.of("before",old,"line",l,"branchId",branch,"date",b.date().toString()));
