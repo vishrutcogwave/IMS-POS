@@ -491,3 +491,56 @@ test('bar counter mobile closing calculation and Excel reports', async ({page}) 
   await button('Export Excel').click();
   expect((await download).suggestedFilename()).toMatch(/xlsx$/);
 });
+
+test('opening stock Excel templates separate examples, validate rows and require confirmation',async({page})=>{
+  const {default:ExcelJS}=await import('../frontend/node_modules/exceljs/excel.js');
+  await page.setViewportSize({width:320,height:760});
+  await signIn(page);
+  await openPage(page,'Inventory & Purchases');
+  const posts=[];
+  await page.route('**/api/inventory/opening-stock/import',route=>{
+    posts.push(route.request().postDataJSON());
+    if(process.env.STOCK_LIVE_QA==='yes')return route.continue();
+    return route.fulfill({json:{imported:1}});
+  });
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const upload=page.locator('.inventory-upload input[type=file]');
+  for(const area of ['Kitchen','Main Bar']){
+    const store=area==='Main Bar';
+    await button(area).click();
+    const pending=page.waitForEvent('download');
+    await button('Download '+area+' Excel template').click();
+    const file=await pending;
+    const book=new ExcelJS.Workbook();
+    await book.xlsx.readFile(await file.path());
+    expect(book.getWorksheet('Example').getRow(2).values.slice(1)).toEqual(store?['Royal Stag',750,12,650,3]:['Basmati Rice','kg',25,85]);
+    const sheet=book.getWorksheet(area);
+    expect(sheet.rowCount).toBe(1);
+    const send=async()=>upload.setInputFiles({name:file.suggestedFilename(),mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:await book.xlsx.writeBuffer()});
+    await expect(upload).toBeEnabled();
+    await send();
+    await expect(page.getByText(/example is for reference only/i)).toBeVisible();
+    const item='Excel '+randomUUID();
+    sheet.getRow(4).values=store?[item,750,1.5,650,3]:[item,'kg',-1,85];
+    await send();
+    await expect(page.getByText(/Row 4 ·/)).toBeVisible();
+    sheet.getCell('C4').value=store?12:2.5;
+    await send();
+    await expect(page.locator('.inventory-import-preview')).toContainText(item);
+    await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(321);
+    expect(posts.length).toBe(store?1:0);
+    await button('Add opening stock (1)').click();
+    await expect(page.locator('.inventory-import-preview')).toHaveCount(0);
+    expect(posts.at(-1).area).toBe(store?'MAIN_BAR':'KITCHEN');
+    expect(posts.at(-1).rows).toEqual([{rowNumber:4,name:item,baseUnit:store?'bottle':'kg',quantity:store?12:2.5,unitCost:store?650:85,...(store?{bottleMl:750,minimumBottles:3}:{})}]);
+  }
+  await button('Bar Counter').click();
+  await expect(upload).toHaveCount(0);
+  if(process.env.STOCK_LIVE_QA==='yes'){
+    await expect(page.getByText(/Store 12 bottles · Counter 0 ml/)).toBeVisible();
+    await button('Issue bottles').click();
+    await page.getByRole('spinbutton',{name:'Issue bottles'}).fill('3');
+    await button('Post issue').click();
+    await expect(page.getByText(/Store 9 bottles · Counter 2250 ml/)).toBeVisible();
+  }
+});

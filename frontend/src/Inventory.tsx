@@ -7,7 +7,7 @@ import { Badge, Button, Empty, Field, LoadError, Loading, Modal, PageHeader, Pag
 type Tab = 'stock' | 'recipes' | 'consumption' | 'purchases';
 type PurchaseTab = 'new' | 'orders' | 'receiving' | 'returns' | 'suppliers';
 type DraftLine = { inventoryItemId: string; quantity: string; unitCost: string };
-type OpeningStockRow = { name: string; baseUnit: string; quantity: number; unitCost?: number };
+import { downloadStockTemplate, readStock, type OpeningStockRow } from './stockWorkbook';
 type ImportMessage = { tone: 'info' | 'error'; text: string };
 const localDateTime = () => { const now=new Date(); return new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,16); };
 const numeric = (value: string) => Number(value || 0);
@@ -77,48 +77,28 @@ function InventoryWorkspace({area,setArea,inventoryBranchId,setInventoryBranchId
   useEffect(()=>{if(tab==='purchases'&&purchaseTabs.length&&!purchaseTabs.some(value=>value.id===purchaseTab))setPurchaseTab(purchaseTabs[0].id);},[tab,purchaseTabs.map(value=>value.id).join('|'),purchaseTab]);
 
   const reloadAll=()=>{stock.reload();recipes.reload();consumptions.reload();movements.reload();suppliers.reload();purchases.reload();};
-  const parseOpeningCsv=async(file:File)=>{
+  const [reading,setReading]=useState(false);
+  const parseStockFile=async(file:File)=>{
     setImportMessage(null);
     setImportPreview(null);
     setImportFileName(file.name);
     action.clear();
+    setReading(true);
     try {
-      const text=(await file.text()).replace(/^\uFEFF/,'');
-      const lines=text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
-      if(lines.length<2) throw new Error('The CSV needs a header and at least one stock row.');
-      const split=(line:string)=>{const values:string[]=[];let value='',quoted=false;for(let i=0;i<line.length;i++){const ch=line[i];if(ch==='"'&&line[i+1]==='"'&&quoted){value+='"';i++;}else if(ch==='"')quoted=!quoted;else if(ch===','&&!quoted){values.push(value.trim());value='';}else value+=ch;}values.push(value.trim());return values;};
-      const headers=split(lines[0]).map(value=>value.toLowerCase().replace(/[ _-]/g,''));
-      const column=(...names:string[])=>headers.findIndex(header=>names.includes(header));
-      const nameIndex=column('name','item','itemname'),unitIndex=column('baseunit','unit'),quantityIndex=column('quantity','openingstock','openingquantity'),costIndex=column('unitcost','cost');
-      if(nameIndex<0||unitIndex<0||quantityIndex<0) throw new Error('CSV headers must include name, baseUnit, and quantity.');
-      if(lines.length-1>500) throw new Error('Import up to 500 item rows at a time.');
-      if(!stock.data) throw new Error('Branch stock is still loading. Wait for it to finish, then select the CSV again.');
-      const rows=lines.slice(1).map((line,index)=>{
-        const values=split(line);
-        const rowNumber=index+2;
-        if(values.length!==headers.length) throw new Error(`CSV row ${rowNumber} has ${values.length} columns; the header has ${headers.length}.`);
-        const name=values[nameIndex],baseUnit=values[unitIndex],quantity=Number(values[quantityIndex]);
-        const unitCost=costIndex<0||!values[costIndex]?undefined:Number(values[costIndex]);
-        if(!name||name.length>140||!baseUnit||baseUnit.length>24||!Number.isFinite(quantity)||quantity<=0||unitCost!==undefined&&(!Number.isFinite(unitCost)||unitCost<0)) throw new Error(`Check CSV row ${rowNumber}: item name (max 140 characters), unit (max 24), positive quantity, and optional non-negative cost are required.`);
-        return {name,baseUnit,quantity,...(unitCost===undefined?{}:{unitCost})};
-      });
-      const seen=new Map<string,number>();
-      rows.forEach((row,index)=>{
-        const key=`${row.name.trim().toLocaleLowerCase()}\u0000${row.baseUnit.trim().toLocaleLowerCase()}`;
-        const rowNumber=index+2;
-        if(seen.has(key)) throw new Error(`CSV row ${rowNumber} duplicates the item and unit from row ${seen.get(key)}.`);
-        seen.set(key,rowNumber);
-        const existing=items.find(item=>item.name.trim().toLocaleLowerCase()===row.name.trim().toLocaleLowerCase()&&item.base_unit.trim().toLocaleLowerCase()===row.baseUnit.trim().toLocaleLowerCase());
-        if(existing&&Number(existing.stock)>0) throw new Error(`CSV row ${rowNumber} (“${row.name}”) already has branch stock. Remove it from this import or correct the stock first.`);
-      });
+      if(!stock.data) throw new Error('Wait for branch stock to finish loading.');
+      const {rows,errors}=await readStock(file,store,stock.data.items);
+      if(errors.length) {
+        setImportMessage({tone:'error',text:errors.slice(0,20).join('\n')+(errors.length>20?'\nAnd '+(errors.length-20)+' more errors.':'')});
+        return;
+      }
       setImportPreview(rows);
-      setImportMessage({tone:'info',text:`Validation passed: ${rows.length} rows are ready. Review the preview, then choose Add opening stock to import them.`});
-    } catch(error) { setImportPreview(null); setImportMessage({tone:'error',text:error instanceof Error?error.message:'Could not read this CSV file.'}); }
+    } catch(error) {setImportMessage({tone:'error',text:error instanceof Error?error.message:'Could not read this stock file.'});}
+    finally {setReading(false);}
   };
   const confirmOpeningStock=async()=>{
     if(!importPreview?.length||!inventoryBranchId)return;
     const rows=importPreview;
-    const result=await action.run(()=>api.importOpeningStock(inventoryBranchId,rows),`${rows.length} opening stock rows imported.`);
+    const result=await action.run(()=>api.importOpeningStock(inventoryBranchId,rows,store?'MAIN_BAR':'KITCHEN'),`${rows.length} opening stock rows imported.`);
     if(result){setImportPreview(null);setImportMessage(null);reloadAll();}
   };
   const submitPurchaseReturn=async(event:FormEvent<HTMLFormElement>)=>{
@@ -159,18 +139,33 @@ function InventoryWorkspace({area,setArea,inventoryBranchId,setInventoryBranchId
     {tab==='stock'&&<>
       {can('INVENTORY_MANAGE')&&<section className="card inventory-form"><div className="section-heading"><div><h2>{itemEditId?'Edit inventory item':'Add inventory item'}</h2><p>{store?'Use a separate item for each bottle size. Choose Opening bottles for initial stock. Issue stock under Bar Counter.':'Ingredients and supplies are separate from customer-facing menu items.'}</p></div></div><form className="inventory-form-grid" onSubmit={e=>{e.preventDefault();void run(()=>api.saveInventoryItem({name:itemName,baseUnit:store?'bottle':itemUnit,...(store?{bottleMl:Number(capacity),minimumBottles:Number(minimum)}:{}),active:true},itemEditId||undefined).then(()=>{setItemName('');setItemUnit('');setCapacity('');setMinimum('0');setItemEditId('');}), 'Inventory item saved.')}}><Field label={store?"Bottle name":"Ingredient or supply name"}><input value={itemName} onChange={e=>setItemName(e.target.value)} required maxLength={140} placeholder={store?"Brand and size":"Basmati rice"} /></Field>{store?<><Field label="Capacity (ml)"><input type="number" required min="1" max="100000" readOnly={!!itemEditId} value={capacity} onChange={e=>setCapacity(e.target.value)} /></Field><Field label="Minimum bottles"><input type="number" min="0" required value={minimum} onChange={e=>setMinimum(e.target.value)}/></Field></>:<Field label="Base stock unit" hint="Use one consistent unit, such as g, ml, or piece."><input value={itemUnit} onChange={e=>setItemUnit(e.target.value)} required maxLength={24} placeholder="g" /></Field>}<div className="inventory-actions"><Button type="submit" busy={action.busy}><Save size={16}/>{itemEditId?'Save changes':'Add item'}</Button>{itemEditId&&<Button type="button" className="subtle" onClick={()=>{setItemEditId('');setItemName('');setItemUnit('');setCapacity('');setMinimum('0');}}>Cancel edit</Button>}</div></form></section>}
       {can('INVENTORY_MANAGE')&&<section className="card inventory-form"><div className="section-heading"><div><h2>{store?'Opening bottles, corrections and losses':'Record stock correction or loss'}</h2><p>Record count changes, damage, expiry, wastage, or missing stock. Every entry appears in the stock report.</p></div></div><form className="inventory-form-grid" onSubmit={e=>{e.preventDefault();if(!adjustItem)return;void run(()=>api.adjustInventory({branchId:inventoryBranchId,inventoryItemId:adjustItem,quantity:numeric(adjustQty),direction:adjustDirection,reason:adjustReason,movementType:adjustType}).then(()=>{setAdjustQty('');setAdjustReason('');}), 'Branch stock movement recorded.')}}><Field label="Inventory item"><select required value={adjustItem} onChange={e=>setAdjustItem(e.target.value)}><option value="">Select item</option>{activeItems.map(i=><option key={i.id} value={i.id}>{i.name} · {i.base_unit}</option>)}</select></Field><Field label="Movement reason"><select value={adjustType} onChange={e=>{const type=e.target.value;setAdjustType(type);if(['DAMAGE','EXPIRY','WASTAGE','LOSS'].includes(type))setAdjustDirection('DECREASE');if(type==='FOUND'||type==='OPENING')setAdjustDirection('INCREASE');}}>{store&&<option value="OPENING">Opening bottles</option>}<option value="COUNT_ADJUSTMENT">Stock count correction</option><option value="DAMAGE">Damaged</option><option value="EXPIRY">Expired</option><option value="WASTAGE">Wastage</option><option value="LOSS">Lost / missing</option><option value="FOUND">Found stock</option></select></Field>{['COUNT_ADJUSTMENT'].includes(adjustType)?<Field label="Direction"><select value={adjustDirection} onChange={e=>setAdjustDirection(e.target.value as 'INCREASE'|'DECREASE')}><option value="INCREASE">Add stock</option><option value="DECREASE">Remove stock</option></select></Field>:<Field label="Stock effect"><input readOnly value={['FOUND','OPENING'].includes(adjustType)?'Adds stock':'Removes stock'}/></Field>}<Field label="Quantity"><input type="number" min={store?1:0.000001} step={store?1:"any"} required value={adjustQty} onChange={e=>setAdjustQty(e.target.value)}/></Field><Field label="Reason / reference"><input required minLength={3} maxLength={500} value={adjustReason} onChange={e=>setAdjustReason(e.target.value)} placeholder="Explain the correction"/></Field><Button type="submit" busy={action.busy}><Save size={16}/>Record movement</Button></form></section>}
-      {!store&&can('INVENTORY_MANAGE')&&<section className="card inventory-form">
-        <div className="section-heading"><div><h2>Import opening stock</h2><p>Choose a CSV to validate and preview it before adding stock. Existing items are matched by name and unit.</p></div><div className="inventory-template-actions"><a className="button subtle inventory-template-link" href="/inventory-opening-stock-demo.csv" download><Download size={15}/>CSV template + 12 sample rows</a></div></div>
-        <label className="field inventory-upload"><span>Select opening stock CSV</span><input type="file" accept=".csv,text/csv" disabled={action.busy} onChange={e=>{const file=e.target.files?.[0];if(file)void parseOpeningCsv(file);e.currentTarget.value='';}}/><small>Required columns: name, baseUnit, quantity. Optional: unitCost. Up to 500 rows per import.</small></label>
-        {importMessage&&<div className={`notice ${importMessage.tone}`} role={importMessage.tone==='error'?'alert':'status'}>{importMessage.text}</div>}
+      {can('INVENTORY_MANAGE')&&<section className="card inventory-form">
+        <div className="section-heading"><div><h2>Import opening stock</h2>
+          <p>Fill in the {area} sheet. The Example sheet has one sample and is skipped on upload.</p>
+          <p>{store?'Whole bottles only. Issue bottles to Bar Counter after import.':'Kitchen also accepts the original CSV format.'} Only items without stock history in this branch qualify.</p>
+        </div><Button className="subtle" disabled={action.busy||reading} onClick={()=>void action.run(()=>downloadStockTemplate(store))}><Download size={15}/>Download {area} Excel template</Button></div>
+        <label className="field inventory-upload"><span>Select {area} stock file</span>
+          <input type="file" accept={store?'.xlsx':'.xlsx,.csv'} disabled={action.busy||reading||stock.loading||!stock.data} onChange={e=>{const file=e.target.files?.[0];if(file)void parseStockFile(file);e.currentTarget.value='';}}/>
+          <small>{reading?'Checking stock…':'Up to 500 rows and 5 MB per file.'}</small>
+        </label>
+        {importMessage&&<div className="notice error" style={{whiteSpace:'pre-line',overflowWrap:'anywhere'}} role="alert">{importMessage.text}</div>}
         {importPreview&&<div className="inventory-import-preview">
-          <div className="section-heading"><div><h3>Preview: {importFileName}</h3><p>{importPreview.length} validated item rows. Stock will not change until you confirm.</p></div><Button type="button" className="subtle" disabled={action.busy} onClick={()=>{setImportPreview(null);setImportMessage(null);setImportFileName('');}}>Cancel import</Button></div>
-          <div className="table-scroll inventory-import-preview-table"><table className="data-table"><thead><tr><th>Row</th><th>Item</th><th>Unit</th><th>Opening quantity</th><th>Unit cost</th></tr></thead><tbody><PaginatedRows rows={importPreview} columns={5} renderRow={(row,index)=><tr key={`${row.name}-${row.baseUnit}-${index}`}><td>{index+2}</td><td>{row.name}</td><td>{row.baseUnit}</td><td>{row.quantity.toLocaleString()}</td><td>{row.unitCost===undefined?'—':row.unitCost.toLocaleString()}</td></tr>} /></tbody></table></div>
-          <div className="inventory-actions"><Button type="button" busy={action.busy} disabled={action.busy||!importPreview.length} onClick={()=>void confirmOpeningStock()}><PackagePlus size={16}/>Add opening stock ({importPreview.length} items)</Button></div>
+          <div className="section-heading"><div><h3>{inventoryBranch?.name} · {area} · {importFileName}</h3><p>{importPreview.length} validated item rows. Stock will not change until you confirm.</p></div><Button type="button" className="subtle" disabled={action.busy} onClick={()=>{setImportPreview(null);setImportMessage(null);setImportFileName('');}}>Cancel import</Button></div>
+          <div className="table-scroll inventory-import-preview-table"><table className="data-table compact-records">
+            <thead><tr><th>Row</th><th>Item</th><th>{store?'Bottle size (ml)':'Unit'}</th><th>{store?'Opening bottles':'Opening quantity'}</th><th>{store?'Purchase rate':'Unit cost'}</th>{store&&<th>Minimum bottles</th>}</tr></thead>
+            <tbody><PaginatedRows rows={importPreview} columns={store?6:5} renderRow={row=><tr key={row.rowNumber}>
+              <td data-label="Row">{row.rowNumber}</td><td data-label="Item">{row.name}</td>
+              <td data-label={store?'Bottle size (ml)':'Unit'}>{row.bottleMl??row.baseUnit}</td>
+              <td data-label={store?'Opening bottles':'Opening quantity'}>{row.quantity}</td>
+              <td data-label={store?'Purchase rate':'Unit cost'}>{row.unitCost??'—'}</td>
+              {store&&<td data-label="Minimum bottles">{row.minimumBottles}</td>}
+            </tr>}/></tbody>
+          </table></div>
+          <div className="inventory-actions"><Button type="button" busy={action.busy} disabled={action.busy||!importPreview.length} onClick={()=>void confirmOpeningStock()}><PackagePlus size={16}/>Add opening stock ({importPreview.length})</Button></div>
         </div>}
         
       </section>}
-      <section className="card"><div className="section-heading"><div><h2>Branch stock on hand</h2><p>One shared balance used by all outlets in {inventoryBranch?.name || 'this branch'}.</p></div></div>{items.length?<div className="table-scroll"><table className="data-table"><thead><tr><th>Item</th><th>Unit</th><th>On hand</th><th>Status</th>{can('INVENTORY_MANAGE')&&<th>Manage</th>}</tr></thead><tbody><PaginatedRows rows={items} columns={can('INVENTORY_MANAGE')?5:4} renderRow={item=><tr key={item.id}><td><strong>{item.name}</strong></td><td>{item.base_unit} {store&&item.bottle_ml+" ml"}</td><td>{Number(item.stock).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td><Badge status={item.active?'AVAILABLE':'DISABLED'}>{item.active?'Active':'Inactive'}</Badge>{store&&item.stock<=item.minimum_bottles&&<strong> Low stock</strong>}</td>{can('INVENTORY_MANAGE')&&<td><div className="inventory-row-actions"><Button className="subtle" disabled={action.busy} onClick={()=>{setItemEditId(item.id);setItemName(item.name);setItemUnit(item.base_unit);setCapacity(String(item.bottle_ml||""));setMinimum(String(item.minimum_bottles||0));window.scrollTo({top:0,behavior:'smooth'});}}><Pencil size={14}/>Edit</Button><Button className="subtle" disabled={action.busy} onClick={()=>void run(()=>api.saveInventoryItem({name:item.name,baseUnit:item.base_unit,bottleMl:item.bottle_ml,minimumBottles:item.minimum_bottles,active:!item.active},item.id),item.active?'Item deactivated; its history and stock are preserved.':'Item activated.')}>{item.active?'Deactivate':'Activate'}</Button></div></td>}</tr>} /></tbody></table></div>:<Empty title="No inventory items yet" text={store?"Add a bottle above to begin.":"Add ingredients or use the CSV template to import opening stock for many items at once."}/>}</section>
+      <section className="card"><div className="section-heading"><div><h2>Branch stock on hand</h2><p>One shared balance used by all outlets in {inventoryBranch?.name || 'this branch'}.</p></div></div>{items.length?<div className="table-scroll"><table className="data-table"><thead><tr><th>Item</th><th>Unit</th><th>On hand</th><th>Status</th>{can('INVENTORY_MANAGE')&&<th>Manage</th>}</tr></thead><tbody><PaginatedRows rows={items} columns={can('INVENTORY_MANAGE')?5:4} renderRow={item=><tr key={item.id}><td><strong>{item.name}</strong></td><td>{item.base_unit} {store&&item.bottle_ml+" ml"}</td><td>{Number(item.stock).toLocaleString(undefined,{maximumFractionDigits:3})}</td><td><Badge status={item.active?'AVAILABLE':'DISABLED'}>{item.active?'Active':'Inactive'}</Badge>{store&&item.stock<=item.minimum_bottles&&<strong> Low stock</strong>}</td>{can('INVENTORY_MANAGE')&&<td><div className="inventory-row-actions"><Button className="subtle" disabled={action.busy} onClick={()=>{setItemEditId(item.id);setItemName(item.name);setItemUnit(item.base_unit);setCapacity(String(item.bottle_ml||""));setMinimum(String(item.minimum_bottles||0));window.scrollTo({top:0,behavior:'smooth'});}}><Pencil size={14}/>Edit</Button><Button className="subtle" disabled={action.busy} onClick={()=>void run(()=>api.saveInventoryItem({name:item.name,baseUnit:item.base_unit,bottleMl:item.bottle_ml,minimumBottles:item.minimum_bottles,active:!item.active},item.id),item.active?'Item deactivated; its history and stock are preserved.':'Item activated.')}>{item.active?'Deactivate':'Activate'}</Button></div></td>}</tr>} /></tbody></table></div>:<Empty title="No inventory items yet" text={store?"Add a bottle above to begin.":"Add ingredients or use the Excel template to import opening stock for many items at once."}/>}</section>
     </>}
 
     {tab==='recipes'&&<>

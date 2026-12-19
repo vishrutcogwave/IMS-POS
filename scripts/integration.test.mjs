@@ -1743,6 +1743,27 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(Number(barFinal.items[0].consumed_ml),1220);
   assert.equal(Number(barFinal.items[0].waste_ml),30);
   assert.ok(barFinal.entries.find(e=>e.kind==='ISSUE').received_by);
+  const stockImport='/inventory/opening-stock/import';
+  const importedBottle={name:'Z Reserve '+suffix,baseUnit:'bottle',bottleMl:750,quantity:12,unitCost:650,minimumBottles:3,rowNumber:2};
+  const batch={area:'MAIN_BAR',branchId:resetBranchId,rows:[importedBottle]};
+  assert.equal((await request(receiver,stockImport,batch)).status,403);
+  for(const area of ['BAR_COUNTER','KITCHEN'])
+    assert.equal((await request(resetOwner,stockImport,{...batch,area})).status,area==='KITCHEN'?422:400);
+  for(const invalid of [{quantity:1.5},{minimumBottles:-1},{bottleMl:750.5},{unitCost:-1},{baseUnit:'ml'}])
+    assert.equal((await request(resetOwner,stockImport,{...batch,rows:[{...importedBottle,...invalid}]})).status,invalid.minimumBottles<0||invalid.unitCost<0?400:422);
+  const partial={...batch,rows:[importedBottle,{...importedBottle,name:'ZZ bad',quantity:1.5}]};
+  assert.equal((await request(resetOwner,stockImport,partial)).status,422);
+  assert.ok(!(await barRead()).items.some(i=>i.name===importedBottle.name));
+  const importHeaders={'Idempotency-Key':crypto.randomUUID()};
+  for(let n=0;n<2;n++) assert.equal((await ok(resetOwner,stockImport,batch,'POST',importHeaders)).imported,1);
+  assert.equal((await request(resetOwner,stockImport,batch)).status,409);
+  const newStock=(await barRead()).items.find(i=>i.name===importedBottle.name);
+  assert.equal(Number(newStock.store_close),12);
+  assert.equal(Number(newStock.minimum_bottles),3);
+  assert.equal(Number(newStock.issued),0);
+  assert.equal(Number(newStock.opening_ml),0);
+  const movement=(await ok(resetOwner,'/inventory/movements?branchId='+resetBranchId)).rows.find(m=>m.inventory_item_id===newStock.id);
+  assert.equal(Number(movement.unit_cost),650);
   const survivorPurchase = await ok(resetOwner, '/inventory/purchases', { branchId: resetBranchId, supplierId: resetSupplier.id, notes: 'Surviving partial purchase', lines: [{ inventoryItemId: resetItem.id, quantity: 10, unitCost: 2 }] });
   await ok(resetOwner, `/inventory/purchases/${survivorPurchase.id}/approve`, {});
   let survivorLine = (await ok(resetOwner, `/inventory/purchases?branchId=${resetBranchId}`)).orders.find(row => row.id === survivorPurchase.id).lines[0];
@@ -1830,6 +1851,10 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(resetResult.inventory_consumptions, 1);
   assert.equal(Number((await barRead()).items[0].store_close),5);
   assert.equal(Number((await barRead()).items[0].opening_ml),0);
+  const resetStock=(await barRead()).items.find(i=>i.id===newStock.id);
+  assert.equal(Number(resetStock.store_close),0);
+  assert.equal(resetStock.bottle_ml,750);
+  await ok(resetOwner,stockImport,batch);
   const secondBottle = await ok(resetOwner, '/inventory/items', {name:'Smaller 375 '+suffix,baseUnit:'bottle',bottleMl:375,active:true});
   const opening={branchId:resetBranchId,inventoryItemId:secondBottle.id,quantity:2,direction:'INCREASE',movementType:'OPENING',reason:'Initial stock'};
   await ok(resetOwner,'/inventory/adjustments',opening);
@@ -1845,6 +1870,12 @@ test('Platform administrator controls access and audits subscriptions without te
   const tomorrow=new Date(Date.parse(barDate)+86400000).toISOString().slice(0,10);
   const nextDay=await ok(resetOwner,barPath+'?branchId='+resetBranchId+'&from='+tomorrow+'&to='+tomorrow);
   assert.equal(Number(nextDay.items.find(i=>i.id===secondBottle.id).opening_ml),750);
+  await barPost('ISSUE',{itemId:newStock.id,bottles:3});
+  const afterIssue=(await barRead()).items.find(i=>i.id===newStock.id);
+  assert.equal(Number(afterIssue.store_close),9);
+  assert.equal(afterIssue.issued*afterIssue.bottle_ml,2250);
+  await barPost('ISSUE',{itemId:newStock.id,bottles:9});
+  assert.equal((await request(resetOwner,stockImport,batch)).status,409,'zero balance with history cannot be imported twice');
   assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{consumedMl:100,expectedMl:0}))).status,409);
   const stockAfterReset = await ok(resetOwner, `/inventory?branchId=${resetBranchId}`);
   assert.equal(Number(stockAfterReset.items.find(row => row.id === resetItem.id)?.stock), 3, 'on-hand stock must equal the surviving out-of-range receipt');

@@ -16,9 +16,15 @@ public final class InventoryDtos {
                              @NotNull @Pattern(regexp="INCREASE|DECREASE") String direction, @NotBlank @Size(max=500) String reason,
                              @Pattern(regexp="OPENING|ADJUSTMENT|DAMAGE|EXPIRY|WASTAGE|LOSS|FOUND|COUNT_ADJUSTMENT") String movementType) {}
     public record OpeningStockLine(@NotBlank @Size(max=140) String name, @NotBlank @Size(max=24) String baseUnit,
-                                   @NotNull @DecimalMin(value="0.000001") BigDecimal quantity,
-                                   @DecimalMin(value="0.0") BigDecimal unitCost) {}
-    public record OpeningStockImport(@NotNull UUID branchId, @NotNull @NotEmpty @Size(max=500) List<@Valid OpeningStockLine> rows) {}
+                                   @NotNull @Digits(integer=12,fraction=6) @Positive BigDecimal quantity,
+                                   @Digits(integer=10,fraction=4) @PositiveOrZero BigDecimal unitCost,
+                                   @Min(1) @Max(100000) BigDecimal bottleMl,
+                                   @Min(0) @Max(2147483647) BigDecimal minimumBottles,
+                                   @Positive Integer rowNumber) {}
+    public record OpeningStockImport(@NotNull UUID branchId, @Pattern(regexp="KITCHEN|MAIN_BAR") String area,
+                                     @NotEmpty @Size(max=500) List<@NotNull @Valid OpeningStockLine> rows) {
+        public boolean mainBar() { return "MAIN_BAR".equals(area); }
+    }
     public record Consumption(@NotNull UUID outletId, @NotNull UUID menuItemId, @NotNull @Min(1) @Max(100000) Integer menuQuantity,
                               @Size(max=500) String note, Instant businessAt) {}
     public record ConsumptionEdit(@NotNull @Min(1) @Max(100000) Integer menuQuantity,

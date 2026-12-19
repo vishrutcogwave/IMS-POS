@@ -42,7 +42,7 @@ public class InventoryService {
         return db.tx(a, () -> {
             requireEnabled(a);
             requireBranch(a,branchId); UUID location = location(a, branchId);
-            return Map.of("items", db.list("select i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles,coalesce(sum(m.quantity_delta),0) stock from inventory_items i left join inventory_movements m on m.tenant_id=i.tenant_id and m.inventory_item_id=i.id and m.location_id=? where i.tenant_id=? and (i.bottle_ml is null or ?) group by i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles order by i.name", location,a.tenantId(),a.can("BAR_VIEW")),
+            return Map.of("items", db.list("select i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles,count(m.id)>0 has_history,coalesce(sum(m.quantity_delta),0) stock from inventory_items i left join inventory_movements m on m.tenant_id=i.tenant_id and m.inventory_item_id=i.id and m.location_id=? where i.tenant_id=? and (i.bottle_ml is null or ?) group by i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles order by i.name", location,a.tenantId(),a.can("BAR_VIEW")),
                     "locationId", location.toString(), "branchId", branchId.toString());
         });
     }
@@ -133,27 +133,51 @@ public class InventoryService {
         a.require("INVENTORY_MANAGE");
         return db.tx(a,()->{
             requireEnabled(a); requireBranch(a,in.branchId()); UUID loc=location(a,in.branchId());
-            Set<String> seen=new HashSet<>(); List<Map<String,Object>> imported=new ArrayList<>();
-            // Import batches may overlap across users. Acquire item-row and stock locks
-            // in the same name order so concurrent batches cannot deadlock by locking
-            // the same set of ingredients in opposite CSV row order.
+            boolean bar=in.mainBar();
+            if(bar) a.require("BAR_VIEW");
+            Set<String> seen=new HashSet<>();
+            List<Map<String,Object>> imported=new ArrayList<>();
+            // Use a consistent lock order across overlapping imports in different branches.
             var orderedRows=in.rows().stream().sorted(Comparator.comparing(row -> row.name().strip().toLowerCase(Locale.ROOT))).toList();
             for(var row:orderedRows) {
-                String name=row.name().strip(), unit=row.baseUnit().strip(); String key=name.toLowerCase(Locale.ROOT);
-                if(!seen.add(key)) throw new ApiException(422,"The import contains the item '"+name+"' more than once.");
+                String name=row.name().strip(), unit=row.baseUnit().strip(), key=name.toLowerCase(Locale.ROOT);
+                String label=(row.rowNumber()==null?"":"Row "+row.rowNumber()+" · ")+name+": ";
+                if(!seen.add(key)) throw new ApiException(422,label+"duplicate item name.");
+                if(bar) {
+                    if(!"bottle".equals(unit) || row.bottleMl()==null || row.minimumBottles()==null || row.unitCost()==null
+                       || row.bottleMl().stripTrailingZeros().scale()>0 || row.minimumBottles().stripTrailingZeros().scale()>0
+                       || row.quantity().stripTrailingZeros().scale()>0)
+                        throw new ApiException(422,label+"enter whole bottles, capacity in ml, purchase rate and minimum bottles.");
+                } else if(row.bottleMl()!=null || row.minimumBottles()!=null) {
+                    throw new ApiException(422,label+"use Main Bar for bottle stock.");
+                }
+                Integer capacity=bar?row.bottleMl().intValueExact():null;
+                int minimum=bar?row.minimumBottles().intValueExact():0;
                 lockInventoryName(a,name);
-                var existing=db.jdbc().query("select id,base_unit from inventory_items where tenant_id=? and lower(name)=lower(?) for update",rs->rs.next()?Map.of("id",rs.getObject(1),"base_unit",rs.getString(2)):null,a.tenantId(),name);
-                UUID item; boolean created=existing==null;
-                if(!created && validateBottle(a,(UUID)existing.get("id"),row.quantity())) throw new ApiException(422,"Use Main Bar to add opening bottles.");
-                if(created){item=UUID.randomUUID();db.update("insert into inventory_items(tenant_id,id,name,base_unit,active) values(?,?,?,?,true)",a.tenantId(),item,name,unit);}
-                else {item=UUID.fromString(String.valueOf(existing.get("id")));
-                if(!unit.equalsIgnoreCase(String.valueOf(existing.get("base_unit"))))throw new ApiException(422,"Base unit mismatch for '"+name+"'. Existing unit: "+existing.get("base_unit")+".");}
-                lockStock(a,loc,item); BigDecimal current=stock(a,loc,item);
-                if(current.signum()!=0) throw new ApiException(409,"Opening stock import only accepts items with zero branch stock. '"+name+"' already has "+current+" "+unit+".");
-                movement(a,null,in.branchId(),loc,item,"OPENING",row.quantity(),"OPENING_IMPORT",UUID.randomUUID(),"Opening stock import",row.unitCost()==null?BigDecimal.ZERO:row.unitCost());
-                imported.add(Map.of("item",name,"unit",unit,"quantity",row.quantity(),"created",created));
+                var existing=db.list("select id,active,base_unit,bottle_ml,minimum_bottles from inventory_items where tenant_id=? and lower(name)=lower(?) for update",a.tenantId(),name);
+                UUID item;
+                if(existing.isEmpty()){
+                    item=UUID.randomUUID();
+                    db.update("insert into inventory_items(tenant_id,id,name,base_unit,active,bottle_ml,minimum_bottles) values(?,?,?,?,true,?,?)",
+                        a.tenantId(),item,name,unit,capacity,minimum);
+                } else {
+                    var master=existing.getFirst();
+                    if(!Boolean.TRUE.equals(master.get("active"))) throw new ApiException(409,label+"reactivate this item before importing.");
+                    if(!Objects.equals(master.get("bottle_ml"),capacity)||!unit.equalsIgnoreCase(master.get("base_unit").toString()))
+                        throw new ApiException(422,label+"area, unit or bottle size differs from the existing item.");
+                    if(bar && !Objects.equals(master.get("minimum_bottles"),minimum))
+                        throw new ApiException(422,label+"match the minimum bottles set in Main Bar or edit the item first.");
+                    item=UUID.fromString(master.get("id").toString());
+                }
+                lockStock(a,loc,item);
+                if(Boolean.TRUE.equals(db.jdbc().queryForObject("select exists(select 1 from inventory_movements where tenant_id=? and location_id=? and inventory_item_id=?)",Boolean.class,a.tenantId(),loc,item)))
+                    throw new ApiException(409,label+"stock history exists in this branch. Record a purchase or correction.");
+                movement(a,null,in.branchId(),loc,item,"OPENING",row.quantity(),"OPENING_IMPORT",UUID.randomUUID(),
+                    "Opening stock import",row.unitCost()==null?BigDecimal.ZERO:row.unitCost());
+                imported.add(Map.of("item",name,"unit",unit,"quantity",row.quantity(),"created",existing.isEmpty()));
             }
-            db.audit(a,null,"INVENTORY_OPENING_IMPORT","INVENTORY_MOVEMENT",UUID.randomUUID(),"Bulk opening stock",Map.of("branchId",in.branchId(),"items",imported.size()));
+            db.audit(a,null,"INVENTORY_OPENING_IMPORT","INVENTORY_MOVEMENT",UUID.randomUUID(),"Bulk opening stock",
+                Map.of("branchId",in.branchId(),"area",bar?"MAIN_BAR":"KITCHEN","items",imported.size()));
             return Map.of("imported",imported.size(),"items",imported);
         });
     }
