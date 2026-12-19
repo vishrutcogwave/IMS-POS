@@ -15,7 +15,11 @@ export async function imsWindowsPrint(device, job, copy, request = fetch) {
         platform: 'WINDOWS',
         ...(device.printerName ? { printerName: device.printerName } : {}),
         paperWidth: Number(job.paper_width) === 58 ? 'MM58' : 'MM80',
-        document: { type: 'SALE_RECEIPT', lines },
+        // Older bridges ignore these fields and still receive their text fallback.
+        document: {
+          type: 'SALE_RECEIPT', lines,
+          ...(job.document_type?.startsWith('BILL') ? { billType: job.document_type, bill: job.payload } : {}),
+        },
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(18000),

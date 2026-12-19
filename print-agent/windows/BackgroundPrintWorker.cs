@@ -9,8 +9,11 @@ namespace RestaurantPos.PrintBridge;
 
 internal sealed record LocalPrinter(string Name, string? Ip);
 internal sealed record LocalRoutes(LocalPrinter[] Printers, string[] Bills, Dictionary<string,string> Categories);
-internal sealed record WorkerSetup(string? Code, LocalRoutes Routes);
-internal sealed record WorkerState(string Origin, string PcId, string? BranchId, string Credential, LocalRoutes Routes);
+internal sealed record WorkerSetup(string? Code, LocalRoutes Routes, string? ExpectedRevision = null);
+internal sealed record WorkerState(string Origin, string PcId, string? BranchId, string Credential, LocalRoutes Routes)
+{
+    public string Revision { get; init; } = Guid.NewGuid().ToString("N");
+}
 internal sealed record Delivery(string Id, string Printer, int Copy, int[] Lines, string[] Categories);
 internal sealed record JobJournal(Dictionary<string,string> Results);
 
@@ -39,7 +42,12 @@ internal sealed class BackgroundPrintWorker
         { Log.Write("Unable to read background print configuration."); }
     }
 
-    internal object Status() => new { paired = settings is not null, pcId = settings?.PcId, branchId = settings?.BranchId, routes = settings?.Routes };
+    internal object Status()
+    {
+        var current = Volatile.Read(ref settings);
+        return new { paired = current is not null, pcId = current?.PcId, branchId = current?.BranchId,
+            routes = current?.Routes, revision = current?.Revision };
+    }
     internal void Start() => work = Task.Run(PollAsync);
 
     internal async Task Stop()
@@ -74,7 +82,9 @@ internal sealed class BackgroundPrintWorker
             else
             {
                 if (previous is null || previous.Origin!=origin) throw new InvalidDataException("Pair this PC with the POS first.");
-                next = previous with { Routes=input.Routes };
+                if (input.ExpectedRevision is not null && input.ExpectedRevision != previous.Revision)
+                    throw new InvalidDataException("Printer assignments changed. Refresh before saving.");
+                next = previous with { Routes=input.Routes, Revision=Guid.NewGuid().ToString("N") };
             }
             Directory.CreateDirectory(folder);
             Save(stateFile,next);
@@ -143,7 +153,17 @@ internal sealed class BackgroundPrintWorker
         var payload=Get(job,"payload");
         var lines=Get(payload,"lines").ValueKind==JsonValueKind.Array ? Get(payload,"lines").EnumerateArray().ToArray() : [];
         var stored=Get(job,"delivery_plan");
-        var plan=stored.ValueKind==JsonValueKind.Array ? stored.Deserialize<Delivery[]>(Json)! : BuildPlan(config.Routes,job,lines);
+        // A route update can land while the claim request or an earlier job is in flight.
+        var current = Volatile.Read(ref settings);
+        if (current is null || current.PcId != config.PcId) return;
+        config = current;
+        bool isKot = Text(job,"document_type").StartsWith("KOT",StringComparison.Ordinal);
+        if (isKot && (lines.Length == 0 || lines.Any(line => string.IsNullOrWhiteSpace(Category(line)))))
+        {
+            await Report("FAILED","Missing KOT category. Check the order before printing.",false);
+            return;
+        }
+        var plan=stored.ValueKind==JsonValueKind.Array ? stored.Deserialize<Delivery[]>(Json)! : BuildPlan(config.Routes,job,lines,printer.GetDefaultPrinter());
         if (plan.Length==0)
         {
             await Report("FAILED","Set a Windows default printer or choose an available printer.",true);
@@ -153,12 +173,20 @@ internal sealed class BackgroundPrintWorker
         foreach (var delivery in plan)
         {
             if (results.TryGetValue(delivery.Id,out var previous) && previous is "PRINTED" or "UNCERTAIN") continue;
+            await Post(config.Origin,"start",new { jobId,claimToken,plan },token,ct);
+            // A started job has an immutable delivery plan. Never send a stale retry
+            // to a different queue or duplicate a previously delivered slip.
+            var latest = Volatile.Read(ref settings);
+            if (latest?.PcId != config.PcId || (isKot && !MatchesAssignments(latest.Routes,delivery,lines)))
+            {
+                await Report("FAILED","Printer assignments changed. Check completed slips before reprinting.",false);
+                return;
+            }
             if (!printer.IsPrinterInstalled(delivery.Printer))
             {
                 results[delivery.Id]="FAILED";
                 continue;
             }
-            await Post(config.Origin,"start",new { jobId,claimToken,plan },token,ct);
             var paperWidth=Is58mm(Text(job,"paper_width"))?"MM58":"MM80";
             var receipt=Render(payload,delivery.Lines.Select(index => lines[index]),paperWidth=="MM58"?32:48,Text(job,"document_type"));
             results[delivery.Id]="UNCERTAIN";
@@ -180,23 +208,28 @@ internal sealed class BackgroundPrintWorker
         if (File.Exists(journal)) File.Delete(journal);
     }
 
-    private Delivery[] BuildPlan(LocalRoutes routes,JsonElement job,JsonElement[] lines)
+    private static string Category(JsonElement item) => Text(item,"categoryId") is {Length:>0} id ? id : Text(item,"category_id");
+
+    private static bool MatchesAssignments(LocalRoutes routes,Delivery delivery,JsonElement[] lines) =>
+        delivery.Lines.All(i => !routes.Categories.TryGetValue(Category(lines[i]),out var assigned)
+            || string.Equals(assigned,delivery.Printer,StringComparison.OrdinalIgnoreCase));
+
+    private static Delivery[] BuildPlan(LocalRoutes routes,JsonElement job,JsonElement[] lines,string? fallback)
     {
         var groups=new Dictionary<string,List<int>>(StringComparer.OrdinalIgnoreCase);
-        string? fallback=printer.GetDefaultPrinter();
         string type=Text(job,"document_type");
         bool kot=type.StartsWith("KOT",StringComparison.Ordinal);
         var original=Get(job,"original_plan");
         var previous=original.ValueKind==JsonValueKind.Array ? original.Deserialize<Delivery[]>(Json) ?? [] : [];
         int copies=int.TryParse(Text(job,"copies"),out var count)?Math.Clamp(count,1,5):1;
-        static string Category(JsonElement item) => Text(item,"categoryId") is {Length:>0} id ? id : Text(item,"category_id");
-        if (kot && lines.Length>0)
+        if (kot)
         {
             for (int i=0;i<lines.Length;i++)
             {
                 var category=Category(lines[i]);
-                string? name=previous.FirstOrDefault(d => d.Categories.Contains(category))?.Printer;
-                name ??= routes.Categories.GetValueOrDefault(category);
+                if (string.IsNullOrWhiteSpace(category)) return [];
+                string? name=routes.Categories.GetValueOrDefault(category);
+                name ??= previous.FirstOrDefault(d => d.Categories.Contains(category))?.Printer;
                 if (string.IsNullOrWhiteSpace(name)) name=fallback;
                 if (string.IsNullOrWhiteSpace(name)) return [];
                 if (!groups.TryGetValue(name,out var group)) groups[name]=group=[];
@@ -218,154 +251,115 @@ internal sealed class BackgroundPrintWorker
                 group.Key,copy,group.Value.ToArray(),group.Value.Select(index => Category(lines[index])).Distinct().ToArray()))).ToArray();
     }
 
+    private static class Layout
+    {
+        internal const string Font="Arial", Footer="Thank you for dining with us.", Credit="POS powered by Hiremath Web Studio";
+        internal const float Body=9f, Brand=13f, Title=10f, Grand=10f, Small=7.5f;
+    }
+
+    internal static List<ThermalLine> RenderBill(DocumentPayload document,string paperWidth)
+    {
+        var payload=document.Bill!.Value;
+        return Render(payload,payload.GetProperty("lines").EnumerateArray(),
+            paperWidth=="MM58"?32:48,document.BillType!);
+    }
+
     private static List<ThermalLine> Render(JsonElement payload,IEnumerable<JsonElement> sourceLines,int width,string documentType)
     {
         width = width == 32 ? 32 : 48;
         var items = sourceLines.ToArray();
         var result = new List<ThermalLine>();
         bool kot = documentType.StartsWith("KOT",StringComparison.OrdinalIgnoreCase);
-        bool nc = Text(payload,"title").Contains("NC",StringComparison.OrdinalIgnoreCase);
+        bool nc = Text(payload,"title").Split(' ').Contains("NC",StringComparer.OrdinalIgnoreCase);
         bool preview = documentType.Equals("BILL_PREVIEW",StringComparison.OrdinalIgnoreCase);
         string title = Text(payload,"title");
         string currency = Text(payload,"currency");
-        currency = string.IsNullOrWhiteSpace(currency) || currency.Equals("INR",StringComparison.OrdinalIgnoreCase) ? "Rs" : currency;
+        currency = string.IsNullOrWhiteSpace(currency) || currency.Equals("INR",StringComparison.OrdinalIgnoreCase) ? "₹" : currency+" ";
 
         void Add(string? text,bool bold=false,string? align=null,bool doubleSize=false)
         {
+            if (!kot)
+            {
+                foreach (var part in (text ?? "").Split('\n'))
+                    result.Add(new ThermalLine { Text=Safe(part),Bold=bold,Align=align,
+                        FontFamily=Layout.Font,FontSize=doubleSize?Layout.Brand:Layout.Body });
+                return;
+            }
             string clean=Safe(text ?? string.Empty);
             int wrapWidth=doubleSize?(kot?Math.Max(1,width/2):Math.Max(1,(int)Math.Round(width*.6))):width;
             foreach (string part in Wrap(clean,wrapWidth))
                 result.Add(new ThermalLine { Text=part,Bold=bold,Align=align,DoubleSize=doubleSize,
                     FontFamily="Arial",FontSize=doubleSize?15f:8.5f });
         }
-        void AddRaw(string? text,bool bold=false)
-        {
-            string clean=Safe(text ?? string.Empty);
-            if (clean.Length==0) { result.Add(new ThermalLine { Text=string.Empty,Bold=bold }); return; }
-            for (int offset=0;offset<clean.Length;offset+=width)
-                result.Add(new ThermalLine { Text=clean.Substring(offset,Math.Min(width,clean.Length-offset)),Bold=bold });
-        }
         void Center(string? text,bool bold=false,bool doubleSize=false) => Add(text,bold,"center",doubleSize);
         void Divider(bool strong=false) => result.Add(new ThermalLine { Rule=true,Bold=strong });
+        bool narrow=!kot && width==32;
         void GridRow(string left,string right,bool bold=false) => result.Add(new ThermalLine
         {
-            Cells=[new ThermalCell { Text=Safe(left),WidthPercent=56,Align="left" },
-                new ThermalCell { Text=Safe(right),WidthPercent=44,Align="right" }],
-            Bold=bold,FontFamily="Arial",FontSize=8.5f
+            Cells=[new ThermalCell { Text=Safe(left),WidthPercent=narrow?41:56,Align="left" },
+                new ThermalCell { Text=Safe(right),WidthPercent=narrow?59:44,Align="right" }],
+            Bold=bold,FontFamily=Layout.Font,FontSize=kot?8.5f:narrow?7.5f:Layout.Body
         });
-        void Pair(string label,string value,bool bold=false)
+        void Pair(string label,string value,bool bold=false) => result.Add(new ThermalLine
         {
-            label=Safe(label); value=Safe(value);
-            if(!kot)
-            {
-                result.Add(new ThermalLine { LeftText=label,RightText=value,Bold=bold,FontFamily="Arial",FontSize=bold?11f:8.5f });
-                return;
-            }
-            if (label.Length+value.Length+1>width)
-            {
-                int labelWidth=Math.Max(1,width-value.Length-1);
-                var parts=Wrap(label,labelWidth);
-                foreach (string part in parts.Take(parts.Count-1)) Add(part,bold);
-                string last=parts[^1];
-                if (last.Length+value.Length+1<=width) AddRaw(last+new string(' ',Math.Max(1,width-last.Length-value.Length))+value,bold);
-                else { Add(last,bold); Add(PadLeft(value,width),bold); }
-                return;
-            }
-            int gap=Math.Max(1,width-label.Length-value.Length);
-            AddRaw(label+new string(' ',gap)+value,bold);
-        }
+            LeftText=Safe(label),RightText=Safe(value),Bold=bold,FontFamily=Layout.Font,
+            FontSize=bold?Layout.Grand:Layout.Body
+        });
         void Labeled(string label,string value)
         {
             if (value.Length==0) return;
             string prefix=label+": ";
+            if(!kot) { Add(prefix+value); return; }
             var parts=Wrap(value,Math.Max(1,width-prefix.Length));
             for (int i=0;i<parts.Count;i++) Add((i==0?prefix:new string(' ',prefix.Length))+parts[i]);
         }
         void ChargePair(string name,string rate,string value)
         {
-            string suffix=string.IsNullOrWhiteSpace(rate) ? string.Empty : " ("+Safe(rate)+"%)";
-            string amount=Safe(value);
-            int nameWidth=Math.Max(1,width-suffix.Length-amount.Length-1);
-            string[] words=(string.IsNullOrWhiteSpace(name)?"Service charge":Safe(name)).Split(' ',StringSplitOptions.RemoveEmptyEntries);
-            int tailStart=words.Length;
-            while(tailStart>0 && string.Join(" ",words.Skip(tailStart-1)).Length<=nameWidth) tailStart--;
-            string prefix=string.Join(" ",words.Take(tailStart));
-            var parts=(prefix.Length>0?Wrap(prefix,nameWidth):new List<string>()).Append(string.Join(" ",words.Skip(tailStart))).ToList();
-            foreach(string part in parts.Take(parts.Count-1)) Add(part);
-            string last=parts[^1]+suffix;
-            Pair(last,amount);
+            Pair(name+(string.IsNullOrWhiteSpace(rate)?"":" "+rate+"%"),value);
+            if(narrow) result[^1].FontSize=7.5f;
         }
-        void TaxLines()
-        {
-            var groups=new SortedDictionary<decimal,decimal>();
-            foreach(var item in items)
-            {
-                if(!decimal.TryParse(Text(item,"tax_rate"),NumberStyles.Number,CultureInfo.InvariantCulture,out decimal rate)) continue;
-                decimal amount=ToDecimal(Text(item,"tax"));
-                if(amount!=0) groups[rate]=groups.GetValueOrDefault(rate)+amount;
-            }
-            if(groups.Count==0) { Pair("Tax",currency+" "+FormatAmount(Text(payload,"tax"))); return; }
-            decimal groupedTax=0;
-            foreach(var (rate,amount) in groups)
-            {
-                decimal half=decimal.Round(rate/2m,2,MidpointRounding.AwayFromZero);
-                string halfRate=half.ToString("0.##",CultureInfo.InvariantCulture);
-                decimal cgst=decimal.Round(amount/2m,2,MidpointRounding.AwayFromZero);
-                decimal sgst=amount-cgst;
-                if(cgst!=0) Pair("CGST@"+halfRate+"%",currency+" "+FormatAmount(cgst));
-                if(sgst!=0) Pair("SGST@"+halfRate+"%",currency+" "+FormatAmount(sgst));
-                groupedTax+=amount;
-            }
-            decimal unallocated=ToDecimal(Text(payload,"tax"))-groupedTax;
-            if(unallocated!=0) Pair("Tax",currency+" "+FormatAmount(unallocated));
-        }
-
-        Add(string.Empty);
+        if(kot) Add(string.Empty);
         string business=Text(payload,"businessName").ToUpperInvariant();
         if (business.Length>0)
         {
-            if (Safe(business).Length<=width/2) Add(business,true,"center",true);
+            if (!kot || Safe(business).Length<=width/2) Add(business,true,"center",true);
             else Center(business,true);
         }
-        if (Text(payload,"outlet") is { Length: > 0 } outlet) Center(outlet);
+        if (Text(payload,"outlet") is { Length: > 0 } outlet && (kot || !outlet.Equals(business,StringComparison.OrdinalIgnoreCase))) Center(outlet);
         if (!kot)
         {
             if (Text(payload,"address") is { Length: > 0 } address) Center(address);
-            if (Text(payload,"phone") is { Length: > 0 } phone) Center("Phone: "+phone);
             if (Text(payload,"taxNumber") is { Length: > 0 } taxNumber) Center("GSTIN: "+taxNumber);
+            if (Text(payload,"phone") is { Length: > 0 } phone) Center("Ph: "+phone);
         }
         Divider(true);
         string invoiceTitle = title.Contains("CANCEL",StringComparison.OrdinalIgnoreCase) ? "CANCELLED BILL" :
-            preview ? (nc ? "NC BILL - PAYMENT DUE" : "UNPAID BILL") :
+            preview ? (nc ? "NC BILL" : "UNPAID BILL") :
             nc ? "NC BILL" : title.Contains("REPRINT",StringComparison.OrdinalIgnoreCase) ? "REPRINT BILL" : "RECEIPT";
         string documentHeading=kot ? (title.Contains("VOID",StringComparison.OrdinalIgnoreCase) || title.Contains("REPRINT",StringComparison.OrdinalIgnoreCase) ? title : nc ? "NC KOT" : "KITCHEN KOT") : invoiceTitle;
         Center(documentHeading,true);
-        Divider(true);
-        string created=FormatIndiaTime(Text(payload,"createdAt"));
-        string table=string.Join(" ",new[]{Text(payload,"tableSection"),Text(payload,"table")}.Where(value=>value.Length>0));
+        if(!kot) result[^1].FontSize=Layout.Title;
+        Divider(kot);
+        string created=FormatIndiaTime(Text(payload,"createdAt"),kot);
+        string table=string.Join(kot?" ":" · ",new[]{Text(payload,"tableSection"),Text(payload,"table")}.Where(value=>value.Length>0));
         if(kot && table.Length>0)
         {
             Divider(); Center("TABLE  "+table.ToUpperInvariant(),true,true); Divider();
         }
         bool manualBill=!kot && Text(payload,"serviceMode")=="OPEN_BILL";
-        GridRow((kot?"KOT #":"Bill #")+Text(payload,"reference"),kot ? Text(payload,"serviceMode").Replace('_',' ') : manualBill ? "OPEN BILL" : "Table "+table);
-        if(!manualBill) GridRow("Waiter "+Text(payload,"waiterName"),"Pax "+Text(payload,"covers"));
+        GridRow((kot?"KOT #":"Bill #")+Text(payload,"reference"),kot ? Text(payload,"serviceMode").Replace('_',' ') : manualBill ? "OPEN BILL" : table.Length>0 ? "Dine In: "+table : Text(payload,"serviceMode").Replace('_',' '));
+        if(!manualBill) GridRow((kot?"Waiter ":"Waiter: ")+Text(payload,"waiterName"),(kot?"Pax ":"Pax: ")+Text(payload,"covers"));
         if(Text(payload,"businessDate") is { Length: > 0 } businessDate) Add("Business date: "+businessDate);
         if(created.Length>0) Add(created);
-        if(Text(payload,"order") is { Length: > 0 } order) Labeled("Order",order);
-        if(!kot && !manualBill && Text(payload,"serviceMode") is { Length: > 0 } mode) Labeled("Service",mode.Replace('_',' '));
+        if(Text(payload,"order") is { Length: > 0 } order)
+        {
+            if(kot) Labeled("Order",order); else Add("Order: "+order,false,"right");
+        }
         if (!kot)
         {
             string customer=Text(payload,"customerName");
-            Labeled("Customer",customer.Length>0 ? customer : "Walk-in");
+            Labeled("Name",customer);
             Labeled("Mobile",Text(payload,"customerPhone"));
-            var paymentRows=Get(payload,"payments");
-            if (paymentRows.ValueKind==JsonValueKind.Array)
-            {
-                var methods=paymentRows.EnumerateArray().Select(payment => Text(payment,"methodLabel") is { Length: > 0 } label ? label : Text(payment,"method"))
-                    .Where(method => method.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                Labeled("Type",nc ? "NC Bill" : preview ? "Unpaid Bill" : (methods.Length>1 ? "Split Payment Bill" : (methods.FirstOrDefault() ?? "Unpaid")+" Bill"));
-            }
         }
         if (nc || Text(payload,"ncDepartment").Length>0) Labeled("NC department",Text(payload,"ncDepartment"));
         string originalReference=Text(payload,"originalReference");
@@ -397,71 +391,85 @@ internal sealed class BackgroundPrintWorker
         {
             decimal totalQtyValue=items.Sum(item => ToDecimal(Text(item,"quantity")));
             string totalQty=FormatQuantity(totalQtyValue);
-            var quantities=items.Select(item => Text(item,"quantity")).ToArray();
-            var rates=items.Select(item => FormatAmount(Text(item,"unitPrice"))).ToArray();
-            var amounts=items.Select(item => FormatAmount(ItemAmount(item))).ToArray();
-            void AddBillCells(string item,string quantity,string rate,string amount,bool bold=false) => result.Add(new ThermalLine
+            // Match the narrow production preview: full-width dish, then labels and values.
+            void ItemRow(string qty,string price,string amount) => result.Add(new ThermalLine
             {
-                // Reserve more width for monetary values, especially on 58mm
-                // printers; item names wrap inside their narrower first column.
-                Cells=[new ThermalCell { Text=item,WidthPercent=38,Align="left" },
-                    new ThermalCell { Text=quantity,WidthPercent=12,Align="center" },
-                    new ThermalCell { Text=rate,WidthPercent=23,Align="right" },
-                    new ThermalCell { Text=amount,WidthPercent=27,Align="right" }],
-                Bold=bold,FontFamily="Arial",FontSize=8.5f
+                Cells=[new ThermalCell { Text=qty,WidthPercent=20,Align="left" },
+                    new ThermalCell { Text=price,WidthPercent=40,Align="right" },
+                    new ThermalCell { Text=amount,WidthPercent=40,Align="right" }],
+                FontFamily=Layout.Font,FontSize=Layout.Small
             });
-            AddBillCells("Item",width>=48?"Qty.":"QTY","Price","Amount",true);
-            Divider();
-            for (int index=0;index<items.Length;index++)
+            foreach (var item in items)
             {
-                var item=items[index];
-                AddBillCells(Safe(Text(item,"name")),quantities[index],rates[index],amounts[index]);
-                if (Text(item,"variant") is { Length: > 0 } variant) Add("   Variant: "+variant);
-                if (Get(item,"modifiers").ValueKind==JsonValueKind.Array)
-                    foreach (var mod in Get(item,"modifiers").EnumerateArray()) Add("   + "+(mod.ValueKind==JsonValueKind.String ? mod.GetString() : Text(mod,"name")));
-                if (Text(item,"notes") is { Length: > 0 } note) Add("   Note: "+note);
+                Add(Text(item,"name"),true);
+                if(Text(item,"variant") is { Length: > 0 } variant)
+                {
+                    Add(variant);
+                    result[^1].FontSize=Layout.Small;
+                }
+                if(Get(item,"modifiers").ValueKind==JsonValueKind.Array)
+                {
+                    var modifiers=string.Join(", ",Get(item,"modifiers").EnumerateArray()
+                        .Select(mod=>mod.ValueKind==JsonValueKind.String?mod.GetString():Text(mod,"name")));
+                    if(modifiers.Length>0) { Add(modifiers); result[^1].FontSize=Layout.Small; }
+                }
+                if(Text(item,"notes") is { Length: > 0 } note) Labeled("Note",note);
+                ItemRow("Qty.","Price","Amount");
+                ItemRow(FormatQuantity(ToDecimal(Text(item,"quantity"))),
+                    currency+FormatAmount(Text(item,"unitPrice")),currency+FormatAmount(ItemAmount(item)));
+                Divider();
             }
-            Divider();
             decimal subtotal=ToDecimal(Text(payload,"subtotal"));
             var chargeRows=Get(payload,"extraCharges");
             decimal chargeTotal=0;
             if (chargeRows.ValueKind==JsonValueKind.Array)
                 foreach (var charge in chargeRows.EnumerateArray()) chargeTotal+=ToDecimal(Text(charge,"amount"));
             decimal itemSubtotal=Math.Max(0,subtotal-chargeTotal);
-            Pair("Total Qty: "+totalQty,"Sub Total "+currency+" "+FormatAmount(itemSubtotal));
+            Pair("Total Qty: "+totalQty,"Sub Total "+currency+FormatAmount(itemSubtotal),true);
+            result[^1].FontSize=narrow?7.5f:Layout.Body;
             if (chargeRows.ValueKind==JsonValueKind.Array)
                 foreach (var charge in chargeRows.EnumerateArray())
-                    ChargePair(Text(charge,"name"),Text(charge,"rate"),"+ "+currency+" "+FormatAmount(Text(charge,"amount")));
+                    ChargePair(Text(charge,"name"),Text(charge,"rate"),currency+FormatAmount(Text(charge,"amount")));
             decimal discount=ToDecimal(Text(payload,"discount"));
-            if (discount!=0) Pair("Discount","- "+currency+" "+FormatAmount(discount));
-            TaxLines();
+            if (discount!=0) Pair("Discount","- "+currency+FormatAmount(discount));
+            Pair("Tax",currency+FormatAmount(Text(payload,"tax")));
             decimal rounding=ToDecimal(Text(payload,"rounding"));
-            if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+" "+FormatAmount(Math.Abs(rounding)));
+            if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+FormatAmount(Math.Abs(rounding)));
             Divider(true);
-            Pair("Grand Total",currency+" "+FormatAmount(Text(payload,"total")),true);
+            Pair("Grand Total",currency+FormatAmount(Text(payload,"total")),true);
             Divider(true);
             if (preview && !nc && Text(payload,"paymentQrPayload") is { Length: > 0 } qrPayload)
             {
                 Add(string.Empty);
-                Center("SCAN TO PAY WITH UPI",true);
+
                 result.Add(new ThermalLine { QrPayload=qrPayload,Align="center" });
+                Center("Scan to pay "+currency+FormatAmount(Text(payload,"total"))+" by UPI",true);
             }
             var paymentRows=Get(payload,"payments");
             if (paymentRows.ValueKind==JsonValueKind.Array && paymentRows.GetArrayLength()>0)
             {
-                foreach (var payment in paymentRows.EnumerateArray()) Pair(Text(payment,"methodLabel") is { Length: > 0 } label ? "Paid via "+label : "Paid via "+Text(payment,"method"),currency+" "+FormatAmount(Text(payment,"amount")));
+                foreach (var payment in paymentRows.EnumerateArray())
+                {
+                    string method=Text(payment,"methodLabel") is { Length: > 0 } label ? label : Text(payment,"method");
+                    Pair((paymentRows.GetArrayLength()==1?"Paid via ":"")+method,currency+FormatAmount(Text(payment,"amount")));
+                    Labeled("Ref",Text(payment,"reference"));
+                }
             }
             var adjustmentRows=Get(payload,"adjustments");
             if (adjustmentRows.ValueKind==JsonValueKind.Array)
                 foreach (var adjustment in adjustmentRows.EnumerateArray())
                 {
                     decimal delta=ToDecimal(Text(adjustment,"delta"));
-                    if (delta!=0) Pair(delta>0?"Additional collection":"Refund",currency+" "+FormatAmount(Math.Abs(delta)));
+                    if (delta==0) continue;
+                    string method=Text(adjustment,"methodLabel") is { Length: > 0 } label ? label : Text(adjustment,"method");
+                    Pair((delta>0?"Additional collection":"Refund")+(method.Length>0?" · "+method:""),currency+FormatAmount(Math.Abs(delta)));
+                    Labeled("Ref",Text(adjustment,"reference"));
                 }
-            if (Text(payload,"change") is { Length: > 0 } change && ToDecimal(change)>0) Pair("Change",currency+" "+FormatAmount(change));
+            if (!preview && Text(payload,"change") is { Length: > 0 } change) Pair("Cash change",currency+FormatAmount(change));
             if (Text(payload,"notes") is { Length: > 0 } billNotes) Labeled("Notes",billNotes);
             Divider();
-            Center(Text(payload,"footer") is { Length: > 0 } footer ? footer : "Thank you & visit again!");
+            Center(Text(payload,"footer") is { Length: > 0 } footer ? footer : Layout.Footer);
+            Center(Layout.Credit); result[^1].FontSize=Layout.Small;
 
         }
         Add(string.Empty);
@@ -494,7 +502,7 @@ internal sealed class BackgroundPrintWorker
         foreach (char ch in text)
             output.Append(ch switch
             {
-                '\u20B9' => "Rs", '\u2013' or '\u2014' => "-", '\u2018' or '\u2019' => "'",
+                '\u2013' or '\u2014' => "-", '\u2018' or '\u2019' => "'",
                 '\u201C' or '\u201D' => "\"", '\u2026' => "...", '\t' => " ",
                 _ => !char.IsControl(ch) ? ch.ToString() : " "
             });
@@ -535,18 +543,18 @@ internal sealed class BackgroundPrintWorker
         PadColumnRight(item,itemWidth)+" "+PadColumnCenter(quantity,qtyWidth)+" "+PadColumnLeft(amount,amountWidth);
     private static string FormatQuantity(decimal value) => value.ToString("0.###",CultureInfo.InvariantCulture);
     private static decimal ToDecimal(string value) => decimal.TryParse(value,NumberStyles.Number,CultureInfo.InvariantCulture,out var amount) ? amount : 0m;
-    private static string FormatAmount(string value) => ToDecimal(value).ToString("N2",CultureInfo.InvariantCulture);
+    private static string FormatAmount(string value) => ToDecimal(value).ToString("N2",CultureInfo.GetCultureInfo("en-IN"));
     private static decimal ItemAmount(JsonElement item)
     {
         string total=Text(item,"total");
         return total.Length>0 ? ToDecimal(total) : ToDecimal(Text(item,"quantity"))*ToDecimal(Text(item,"unitPrice"));
     }
-    private static string FormatAmount(decimal value) => value.ToString("N2",CultureInfo.InvariantCulture);
+    private static string FormatAmount(decimal value) => value.ToString("N2",CultureInfo.GetCultureInfo("en-IN"));
     private static bool Is58mm(string value) => value.Trim().Replace(" ","").Replace("-","").ToUpperInvariant() is "58" or "58MM" or "MM58";
-    private static string FormatIndiaTime(string value)
+    private static string FormatIndiaTime(string value,bool kot)
     {
         if (!DateTimeOffset.TryParse(value,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out var date)) return value;
-        return date.ToOffset(TimeSpan.FromMinutes(330)).ToString("dd-MM-yyyy, hh:mm tt",CultureInfo.InvariantCulture);
+        return date.ToOffset(TimeSpan.FromMinutes(330)).ToString(kot?"dd-MM-yyyy, hh:mm tt":"MMM d, hh:mm tt",CultureInfo.InvariantCulture);
     }
     private static JsonElement Get(JsonElement json,string key) => json.ValueKind==JsonValueKind.Object && json.TryGetProperty(key,out var value) ? value : default;
     private static string Text(JsonElement json,string key) => Get(json,key).ToString();

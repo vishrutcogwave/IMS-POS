@@ -40,3 +40,17 @@ test('Windows bridge distinguishes rejected requests from uncertain output', asy
   assert.equal((await imsWindowsPrint(device, job, 1, rejected)).status, 'FAILED');
   assert.equal((await imsWindowsPrint(device, job, 1, uncertain)).status, 'UNCERTAIN');
 });
+
+test('browser sends structured bills to the Windows renderer with legacy fallback', async () => {
+  for (const document_type of ['BILL','BILL_PREVIEW','BILL_REPRINT']) {
+    let sent;
+    const result = await imsWindowsPrint(device, { ...job, document_type }, 1, async (_, options) => {
+      sent = JSON.parse(options.body).document;
+      return Response.json({ success: true });
+    });
+    assert.equal(result.status,'PRINTED');
+    assert.equal(sent.billType,document_type);
+    assert.deepEqual(sent.bill,job.payload);
+    assert.ok(sent.lines.length);
+  }
+});

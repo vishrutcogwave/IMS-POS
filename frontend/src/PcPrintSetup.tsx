@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Category } from './types';
 import { api } from './api';
-import { configureBackgroundPrinting, localBackgroundStatus, posBridgeStatus, pcPrinting, storageKey, type Connection, type NamedPrinter } from './pcPrinting';
+import { pushRoutes, syncRoutes, posBridgeStatus, pcPrinting, storageKey, type Connection, type NamedPrinter } from './pcPrinting';
 import { Button, Field, LoadError, PageHeader, Refresh, useAction, useLoad, useWorkspace } from './ui';
 
 function validIp(ip: string) {
@@ -27,34 +27,64 @@ export function PrintUtilityPage() {
     <PageHeader title="Utility Settings" description="Connect the print bridge on this Windows PC and assign its KOT and bill printers."
       actions={canViewCategories && outletId ? <Refresh onClick={categories.reload} busy={categories.loading} /> : undefined} />
     {categories.error && <LoadError error={categories.error} retry={categories.reload} />}
-    <PcPrintSetup branchId={outlet?.branch_id} canPair={session.user.role === 'OWNER' && can('SETTINGS')} categories={categories.data?.filter(category => category.outlet_id === outletId) ?? []} />
+    {categories.data && !categories.loading && <PcPrintSetup key={outletId} branchId={outlet?.branch_id} canPair={session.user.role === 'OWNER' && can('SETTINGS')} categories={categories.data.filter(category => category.outlet_id === outletId)} />}
   </div>;
 }
 export function PcPrintSetup({ categories, branchId, canPair }: { categories: Category[]; branchId?: string; canPair: boolean }) {
   const [config, setConfig] = useState<Connection>(() => pcPrinting() ?? empty);
   const [installed, setInstalled] = useState<NamedPrinter[]>([]);
   const [defaultPrinter, setDefaultPrinter] = useState<string | null>(null);
-  const [backgroundPaired, setBackgroundPaired] = useState(() => !!pcPrinting()?.backgroundPaired);
+  const [checking, setChecking] = useState(!!config.pcId);
+  const [syncError, setSyncError] = useState('');
+  const saving = useRef(false);
+  const backgroundPaired = !checking && !syncError && config.backgroundPaired;
   const [name, setName] = useState('');
   const [ip, setIp] = useState('');
   const action = useAction();
-  async function save(next: Connection, sync = true) {
-    if (!next.pcId) throw new Error('Check the POS bridge first.');
-    if (sync && backgroundPaired) await configureBackgroundPrinting(next);
+  function remember(next: Connection) {
     localStorage.setItem(storageKey, JSON.stringify(next));
     localStorage.removeItem('hearth-print-pc');
     setConfig(next);
+    setSyncError('');
   }
-  async function connect() {
+  async function save(next: Connection) {
+    if (!next.pcId || checking || saving.current || syncError) throw new Error('Check the POS bridge first.');
+    saving.current = true;
+    try {
+      remember(await syncRoutes(config, branchId, [], next));
+    } catch (error) {
+      setSyncError('Assignments could not be verified. Check the POS bridge before retrying.');
+      throw error;
+    } finally {
+      saving.current = false;
+    }
+  }
+  async function connect(cancelled = () => false) {
     const key = config.key.trim();
-    const status = await posBridgeStatus(key);
-    setInstalled(status.printers.map(name => ({ name, ip: '' })));
-    setDefaultPrinter(status.defaultPrinter);
-    const pcId = pcPrinting()?.pcId || [...crypto.getRandomValues(new Uint8Array(16))]
-      .map(value => value.toString(16).padStart(2, '0')).join('');
-    await save({ ...config, key, pcId }, false);
-    setBackgroundPaired((await localBackgroundStatus(key).catch(() => ({ paired: false }))).paired);
+    if (saving.current) throw new Error('Wait for printer settings to finish saving.');
+    setChecking(true);
+    try {
+      const status = await posBridgeStatus(key);
+      if (cancelled()) return;
+      const pcId = pcPrinting()?.pcId || [...crypto.getRandomValues(new Uint8Array(16))]
+        .map(value => value.toString(16).padStart(2, '0')).join('');
+      const updated = await syncRoutes({ ...config, key, pcId }, branchId, categories.map(c => c.id));
+      if (cancelled()) return;
+      setInstalled(status.printers.map(name => ({ name, ip: '' })));
+      setDefaultPrinter(status.defaultPrinter);
+      remember(updated);
+    } catch (error) {
+      if (!cancelled()) setSyncError(error instanceof Error ? error.message : 'Unable to verify printer assignments.');
+      throw error;
+    } finally {
+      if (!cancelled()) setChecking(false);
+    }
   }
+  useEffect(() => {
+    let cancelled = false;
+    if (config.pcId) void connect(() => cancelled).catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
   async function add() {
     if (!validIp(ip.trim())) throw new Error('Enter a valid IP address or leave the field blank.');
     const enteredName = name.trim();
@@ -69,24 +99,28 @@ export function PcPrintSetup({ categories, branchId, canPair }: { categories: Ca
   async function pairBranch() {
     if (!branchId || !config.pcId) throw new Error('Select an outlet and check the bridge first.');
     const { code } = await api.createPrintPairing(branchId);
-    await configureBackgroundPrinting(config, code);
-    setBackgroundPaired(true);
+    remember(await pushRoutes(config, branchId, code));
   }
 
   return <section className="card utility-agent">
     <h2>Windows printing on this PC</h2><p>Assign installed Windows printers to KOT categories and bills. Blank assignments use the Windows default.</p>
-    <Field label="Bridge key"><input type="password" autoComplete="off" value={config.key}
+    <Field label="Bridge key"><input disabled={checking || action.busy} type="password" autoComplete="off" value={config.key}
       onChange={event => setConfig({ ...config, key: event.target.value, pcId: '' })} /></Field>
-    <Button type="button" className="secondary" disabled={!config.key.trim()} busy={action.busy}
+    <Button type="button" className="secondary" disabled={checking || !config.key.trim()} busy={action.busy}
       onClick={() => void action.run(connect, 'POS bridge connected.')}>Check POS bridge</Button>
     {action.feedback}
+    {checking && <p role="status">Checking printer assignments…</p>}
+    {syncError && <p role="alert">Printer settings unverified. {syncError}</p>}
         {!!config.pcId && <>
-      {canPair && branchId && <Button type="button" className="secondary" busy={action.busy}
+      {canPair && branchId && <Button type="button" className="secondary" disabled={checking} busy={action.busy}
         onClick={() => void action.run(pairBranch, 'This PC will now print branch jobs in the background.')}>
         {backgroundPaired ? 'Pair this PC to the selected branch' : 'Set this PC as branch print PC'}
       </Button>}
       {backgroundPaired && <p>Background printing is configured on this PC.</p>}
       {defaultPrinter && <p>Windows default printer: {defaultPrinter}</p>}
+      {!checking && !syncError && config.printers.filter(p => !installed.some(i => i.name.toLowerCase() === p.name.toLowerCase())).map(p =>
+        <p role="alert" key={p.name}>Windows printer unavailable: {p.name}. Assigned jobs will not switch to the default printer.</p>)}
+      <fieldset disabled={checking || !!syncError || action.busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <form onSubmit={event => { event.preventDefault(); void action.run(async () => add(), 'Printer saved on this PC.'); }}>
         <div className="form-grid">
           <Field label="Windows printer name" hint="Enter the queue name shown in Windows printer settings."><input list="windows-printer-names" value={name} onChange={event => setName(event.target.value)} maxLength={255} required />
@@ -112,6 +146,7 @@ export function PcPrintSetup({ categories, branchId, canPair }: { categories: Ca
             bills: event.target.checked ? [...config.bills, printer.name] : config.bills.filter(entry => entry !== printer.name),
           }))} /> {printer.name}
         </label>)}
+      </fieldset>
       </fieldset>
     </>}
   </section>;

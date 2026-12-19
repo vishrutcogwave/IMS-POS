@@ -60,6 +60,9 @@ public sealed class DocumentPayload
     [JsonPropertyName("type")]
     public string Type { get; set; } = string.Empty;
 
+    public string? BillType { get; set; }
+    public System.Text.Json.JsonElement? Bill { get; set; }
+
     [JsonPropertyName("saleNumber")]
     public string SaleNumber { get; set; } = string.Empty;
 
@@ -123,6 +126,12 @@ internal static class PayloadValidator
         if (payload.PaperWidth is not ("MM58" or "MM80")) return "Paper width must be MM58 or MM80.";
         if (payload.Document is null) return "The document is missing.";
         if (!string.Equals(payload.Document.Type, "SALE_RECEIPT", StringComparison.OrdinalIgnoreCase)) return "Unsupported document type.";
+        if (payload.Document.Bill is { } bill &&
+            (payload.Document.BillType?.StartsWith("BILL",StringComparison.Ordinal) != true ||
+             bill.ValueKind != System.Text.Json.JsonValueKind.Object ||
+             !bill.TryGetProperty("lines",out var items) || items.ValueKind != System.Text.Json.JsonValueKind.Array ||
+             items.GetArrayLength() is < 1 or > MaxLines || bill.GetRawText().Length > 256000))
+            return "Invalid receipt data.";
         if (payload.Document.DriverInvoice is { } invoice)
         {
             if (!double.IsFinite(invoice.WidthMm) || !double.IsFinite(invoice.HeightMm) ||

@@ -9,6 +9,7 @@
     "postgres:local": "node scripts/local-postgres.mjs",
     "test:integration": "node --test scripts/integration.test.mjs",
     "test:print": "node --test print-agent/renderer.test.mjs print-agent/ims-windows.test.mjs",
+    "test:print-routing": "node scripts/print-routing.test.mjs && dotnet run --project print-agent/windows-tests",
     "test:ui": "playwright test"
   },
   "devDependencies": {

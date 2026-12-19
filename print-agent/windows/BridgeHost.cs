@@ -208,7 +208,10 @@ public sealed class BridgeHost
                     ? _printer.PrintDriverInvoice(invoice)
                     : document.Raster is { } raster
                         ? _printer.PrintInvoice(raster)
-                        : _printer.PrintReceipt(document.Lines, payload.PaperWidth, Config.PrintMode, requestedPrinter);
+                        : document.Bill.HasValue
+                            ? _printer.PrintReceipt(BackgroundPrintWorker.RenderBill(document,payload.PaperWidth),
+                                payload.PaperWidth,"gdi",requestedPrinter,Config.ReceiptDarkness)
+                            : _printer.PrintReceipt(document.Lines, payload.PaperWidth, Config.PrintMode, requestedPrinter);
                 SetLastResult(result.Message);
                 if (result.Success)
                 {
