@@ -29,8 +29,7 @@ public class BarController {
 
     private void access(Actor a,UUID branch) {
         inventory.requireEnabled(a);
-        a.require("INVENTORY");
-        a.require("BAR_VIEW");
+        if(!a.can("BAR_VIEW")) a.require("BAR_COUNTER");
         inventory.requireBranch(a,branch);
     }
 
@@ -85,6 +84,14 @@ public class BarController {
                 where e.tenant_id=? and e.branch_id=? and e.business_date between ? and ?
                 order by e.business_date desc,e.created_at desc,i.name
                 """,a.tenantId(),branchId,from,to);
+            // Only the movement between the two areas is visible to both.
+            if(!a.can("BAR_VIEW")) {
+                for(var item:items) item.keySet().retainAll(Set.of("id","name","active","bottle_ml","opening_ml","issued","returned","consumed_ml","waste_ml"));
+            }
+            if(!a.can("BAR_COUNTER")) {
+                for(var item:items) item.keySet().removeAll(Set.of("opening_ml","consumed_ml","waste_ml"));
+                entries=entries.stream().filter(e->!"CLOSE".equals(e.get("kind"))).toList();
+            }
             return Map.of("items",items,"entries",entries);
         });
     }
@@ -94,6 +101,7 @@ public class BarController {
         Actor a=Actor.current();
         return keys.execute(a,key,"POST /inventory/bar",batch,true,()->{
             access(a,batch.branchId());
+            a.require("ISSUE".equals(batch.kind())?"BAR_VIEW":"BAR_COUNTER");
             a.require(switch(batch.kind()){
                 case "DRAFT" -> "BAR_CONSUME";
                 case "ISSUE","RETURN","CONFIRM","EDIT","RECEIVE" -> "BAR_"+batch.kind();

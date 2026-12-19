@@ -26,7 +26,7 @@ public class InventoryService {
     public void requirePurchaseBranch(Actor a, UUID purchaseId) {
         UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from inventory_purchase_orders where tenant_id=? and id=?",a.tenantId(),purchaseId).get("branch_id")));
         requireBranch(a,branch);
-        if(isBarPurchase(a,purchaseId)) a.require("BAR_VIEW");
+        a.require(isBarPurchase(a,purchaseId)?"BAR_VIEW":"INVENTORY");
     }
 
     private boolean isBarPurchase(Actor a, UUID id) {
@@ -37,18 +37,28 @@ public class InventoryService {
             """,Boolean.class,a.tenantId(),id));
     }
 
+    void requireStore(Actor a) {
+        if(!a.can("INVENTORY")) a.require("BAR_VIEW");
+    }
+
+    void requireItemArea(Actor a, UUID item) {
+        var row=db.one("select bottle_ml from inventory_items where tenant_id=? and id=?",a.tenantId(),item);
+        a.require(row.get("bottle_ml")==null?"INVENTORY":"BAR_VIEW");
+    }
+
     public Map<String,Object> list(Actor a, UUID branchId) {
-        a.require("INVENTORY");
+        requireStore(a);
         return db.tx(a, () -> {
             requireEnabled(a);
             requireBranch(a,branchId); UUID location = location(a, branchId);
-            return Map.of("items", db.list("select i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles,count(m.id)>0 has_history,coalesce(sum(m.quantity_delta),0) stock from inventory_items i left join inventory_movements m on m.tenant_id=i.tenant_id and m.inventory_item_id=i.id and m.location_id=? where i.tenant_id=? and (i.bottle_ml is null or ?) group by i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles order by i.name", location,a.tenantId(),a.can("BAR_VIEW")),
+            return Map.of("items", db.list("select i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles,count(m.id)>0 has_history,coalesce(sum(m.quantity_delta),0) stock from inventory_items i left join inventory_movements m on m.tenant_id=i.tenant_id and m.inventory_item_id=i.id and m.location_id=? where i.tenant_id=? and ((i.bottle_ml is null and ?) or (i.bottle_ml is not null and ?)) group by i.id,i.name,i.base_unit,i.active,i.bottle_ml,i.minimum_bottles order by i.name", location,a.tenantId(),a.can("INVENTORY"),a.can("BAR_VIEW")),
                     "locationId", location.toString(), "branchId", branchId.toString());
         });
     }
 
     public Map<String,Object> saveItem(Actor a, UUID id, InventoryDtos.Item in) {
         a.require("INVENTORY_MANAGE");
+        a.require(in.bottleMl()==null?"INVENTORY":"BAR_VIEW");
         return db.tx(a, () -> {
             requireEnabled(a);
             UUID itemId=id; boolean creating=itemId==null;
@@ -89,6 +99,7 @@ public class InventoryService {
 
     public Map<String,Object> saveRecipe(Actor a, InventoryDtos.Recipe in) {
         a.require("INVENTORY_MANAGE");
+        a.require("INVENTORY");
         return db.tx(a, () -> {
             requireEnabled(a);
             db.outlet(a,in.outletId());
@@ -107,6 +118,7 @@ public class InventoryService {
 
     public Map<String,Object> adjust(Actor a, InventoryDtos.Adjustment in) {
         a.require("INVENTORY_MANAGE");
+        requireStore(a);
         return db.tx(a, () -> {
             requireEnabled(a);
             requireBranch(a,in.branchId()); UUID loc=location(a,in.branchId());
@@ -130,11 +142,11 @@ public class InventoryService {
     }
 
     public Map<String,Object> importOpeningStock(Actor a, InventoryDtos.OpeningStockImport in) {
-        a.require("INVENTORY_MANAGE");
+        a.require("INVENTORY_UPLOAD");
+        a.require(in.mainBar()?"BAR_VIEW":"INVENTORY");
         return db.tx(a,()->{
             requireEnabled(a); requireBranch(a,in.branchId()); UUID loc=location(a,in.branchId());
             boolean bar=in.mainBar();
-            if(bar) a.require("BAR_VIEW");
             Set<String> seen=new HashSet<>();
             List<Map<String,Object>> imported=new ArrayList<>();
             // Use a consistent lock order across overlapping imports in different branches.
@@ -184,6 +196,7 @@ public class InventoryService {
 
     public Map<String,Object> consume(Actor a, InventoryDtos.Consumption in) {
         a.require("INVENTORY_MANAGE");
+        a.require("INVENTORY");
         return db.tx(a, () -> {
             requireEnabled(a);
             db.outlet(a,in.outletId()); UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),in.outletId()).get("branch_id"))); UUID loc=location(a,branch);
@@ -218,14 +231,15 @@ public class InventoryService {
     public Map<String,Object> movements(Actor a, UUID branchId, LocalDate from, LocalDate to, int offset) {
         if(offset<0) throw new ApiException(400,"Invalid report offset");
 
-        a.require("INVENTORY"); validateRange(from,to);
-        return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);location(a,branchId);return Map.of("rows",db.list("select m.id,m.inventory_item_id,m.outlet_id,o.name outlet_name,m.movement_type,m.quantity_delta,m.unit_cost,m.reference_type,m.reference_id,m.reason,m.created_at,i.name item_name,i.base_unit,i.bottle_ml,pr.return_number,pr.reference return_reference,s.name supplier_name,p.order_number purchase_order_number from inventory_movements m left join outlets o on o.tenant_id=m.tenant_id and o.id=m.outlet_id join inventory_items i on i.tenant_id=m.tenant_id and i.id=m.inventory_item_id left join inventory_purchase_returns pr on pr.tenant_id=m.tenant_id and pr.id=m.reference_id and m.reference_type='PURCHASE_RETURN' left join inventory_suppliers s on s.tenant_id=pr.tenant_id and s.id=pr.supplier_id left join inventory_purchase_orders p on p.tenant_id=pr.tenant_id and p.id=pr.purchase_order_id where (i.bottle_ml is null or ?) and m.tenant_id=? and m.branch_id=? and (?::date is null or m.created_at >= ?::date) and (?::date is null or m.created_at < (?::date + 1)) and (?='OWNER' or m.outlet_id is null or exists(select 1 from user_outlets u where u.tenant_id=m.tenant_id and u.user_id=? and u.outlet_id=m.outlet_id)) order by m.created_at desc,m.id desc limit 2000 offset ?",a.can("BAR_VIEW"),a.tenantId(),branchId,from,from,to,to,a.role(),a.userId(),offset));});
+        requireStore(a); validateRange(from,to);
+        return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);location(a,branchId);return Map.of("rows",db.list("select m.id,m.inventory_item_id,m.outlet_id,o.name outlet_name,m.movement_type,m.quantity_delta,m.unit_cost,m.reference_type,m.reference_id,m.reason,m.created_at,i.name item_name,i.base_unit,i.bottle_ml,pr.return_number,pr.reference return_reference,s.name supplier_name,p.order_number purchase_order_number from inventory_movements m left join outlets o on o.tenant_id=m.tenant_id and o.id=m.outlet_id join inventory_items i on i.tenant_id=m.tenant_id and i.id=m.inventory_item_id left join inventory_purchase_returns pr on pr.tenant_id=m.tenant_id and pr.id=m.reference_id and m.reference_type='PURCHASE_RETURN' left join inventory_suppliers s on s.tenant_id=pr.tenant_id and s.id=pr.supplier_id left join inventory_purchase_orders p on p.tenant_id=pr.tenant_id and p.id=pr.purchase_order_id where ((i.bottle_ml is null and ?) or (i.bottle_ml is not null and ?)) and m.tenant_id=? and m.branch_id=? and (?::date is null or m.created_at >= ?::date) and (?::date is null or m.created_at < (?::date + 1)) and (?='OWNER' or m.outlet_id is null or exists(select 1 from user_outlets u where u.tenant_id=m.tenant_id and u.user_id=? and u.outlet_id=m.outlet_id)) order by m.created_at desc,m.id desc limit 2000 offset ?",a.can("INVENTORY"),a.can("BAR_VIEW"),a.tenantId(),branchId,from,from,to,to,a.role(),a.userId(),offset));});
     }
 
     private static void validateRange(LocalDate from,LocalDate to){if(from!=null&&to!=null&&(to.isBefore(from)||ChronoUnit.DAYS.between(from,to)>366))throw new ApiException(422,"Choose an ordered date range of at most 367 days.");}
 
     public Map<String,Object> undo(Actor a, UUID id, InventoryDtos.Undo in) {
         a.require("INVENTORY_MANAGE");
+        a.require("INVENTORY");
         return db.tx(a, () -> {
             requireEnabled(a);
             var c=db.one("select id,outlet_id,location_id,status from inventory_consumptions where tenant_id=? and id=? for update",a.tenantId(),id);
@@ -241,6 +255,7 @@ public class InventoryService {
 
     public Map<String,Object> editConsumption(Actor a, UUID id, InventoryDtos.ConsumptionEdit in) {
         a.require("INVENTORY_MANAGE");
+        a.require("INVENTORY");
         return db.tx(a,()->{
             requireEnabled(a);
             var c=db.one("select id,outlet_id,location_id,menu_item_id,menu_quantity,note,status from inventory_consumptions where tenant_id=? and id=? for update",a.tenantId(),id);
@@ -273,12 +288,12 @@ public class InventoryService {
         });
     }
 
-    public Map<String,Object> suppliers(Actor a, UUID branchId) { if(!a.can("PURCHASE")&&!a.can("SUPPLIER_MANAGE"))throw new ApiException(403,"You do not have permission to view suppliers."); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);return Map.of("suppliers",db.list("select id,name,contact_name,phone,email,tax_number,notes,active from inventory_suppliers where tenant_id=? order by name",a.tenantId()));}); }
+    public Map<String,Object> suppliers(Actor a, UUID branchId) { requireStore(a);if(!a.can("PURCHASE")&&!a.can("SUPPLIER_MANAGE"))throw new ApiException(403,"You do not have permission to view suppliers."); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);return Map.of("suppliers",db.list("select id,name,contact_name,phone,email,tax_number,notes,active from inventory_suppliers where tenant_id=? order by name",a.tenantId()));}); }
     public Map<String,Object> saveSupplier(Actor a, UUID branchId, UUID id, InventoryDtos.Supplier in) {
-        a.require("SUPPLIER_MANAGE"); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);UUID supplierId=id;if(supplierId==null){supplierId=UUID.randomUUID();db.update("insert into inventory_suppliers(tenant_id,id,name,contact_name,phone,email,tax_number,notes,active) values(?,?,?,?,?,?,?,?,?)",a.tenantId(),supplierId,in.name().strip(),n(in.contactName()),n(in.phone()),n(in.email()),n(in.taxNumber()),n(in.notes()),in.active());}else{db.one("select id from inventory_suppliers where tenant_id=? and id=?",a.tenantId(),supplierId);db.update("update inventory_suppliers set name=?,contact_name=?,phone=?,email=?,tax_number=?,notes=?,active=? where tenant_id=? and id=?",in.name().strip(),n(in.contactName()),n(in.phone()),n(in.email()),n(in.taxNumber()),n(in.notes()),in.active(),a.tenantId(),supplierId);} db.audit(a,null,"SUPPLIER_SAVE","INVENTORY_SUPPLIER",supplierId,"",Map.of("branchId",branchId,"supplier",in.name()));return Map.of("id",supplierId.toString());});
+        requireStore(a);a.require("SUPPLIER_MANAGE"); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);UUID supplierId=id;if(supplierId==null){supplierId=UUID.randomUUID();db.update("insert into inventory_suppliers(tenant_id,id,name,contact_name,phone,email,tax_number,notes,active) values(?,?,?,?,?,?,?,?,?)",a.tenantId(),supplierId,in.name().strip(),n(in.contactName()),n(in.phone()),n(in.email()),n(in.taxNumber()),n(in.notes()),in.active());}else{db.one("select id from inventory_suppliers where tenant_id=? and id=?",a.tenantId(),supplierId);db.update("update inventory_suppliers set name=?,contact_name=?,phone=?,email=?,tax_number=?,notes=?,active=? where tenant_id=? and id=?",in.name().strip(),n(in.contactName()),n(in.phone()),n(in.email()),n(in.taxNumber()),n(in.notes()),in.active(),a.tenantId(),supplierId);} db.audit(a,null,"SUPPLIER_SAVE","INVENTORY_SUPPLIER",supplierId,"",Map.of("branchId",branchId,"supplier",in.name()));return Map.of("id",supplierId.toString());});
     }
     public Map<String,Object> deleteSupplier(Actor a, UUID branchId, UUID supplierId) {
-        a.require("SUPPLIER_MANAGE");
+        requireStore(a);a.require("SUPPLIER_MANAGE");
         return db.tx(a,()->{
             requireEnabled(a); requireBranch(a,branchId);
             var supplier=db.one("select id,name,active from inventory_suppliers where tenant_id=? and id=? for update",a.tenantId(),supplierId);
@@ -296,7 +311,7 @@ public class InventoryService {
 
     public Map<String,Object> purchases(Actor a, UUID branchId, int offset) {
         if(offset<0) throw new ApiException(400,"Invalid report offset");
-        a.require("PURCHASE"); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);return Map.of("orders",db.list("select p.id,p.order_number,p.status,p.notes,p.created_at,s.id supplier_id,s.name supplier_name,l.name location_name,coalesce(jsonb_agg(jsonb_build_object('id',pl.id,'inventoryItemId',i.id,'item',i.name,'bottleMl',i.bottle_ml,'unit',i.base_unit,'ordered',pl.ordered_quantity,'received',pl.received_quantity,'returned',coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'returnable',pl.received_quantity-coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'unitCost',pl.unit_cost)) filter(where pl.id is not null),'[]'::jsonb) lines from inventory_purchase_orders p join inventory_locations l on l.tenant_id=p.tenant_id and l.id=p.location_id join inventory_suppliers s on s.tenant_id=p.tenant_id and s.id=p.supplier_id left join inventory_purchase_order_lines pl on pl.tenant_id=p.tenant_id and pl.purchase_order_id=p.id left join inventory_items i on i.tenant_id=pl.tenant_id and i.id=pl.inventory_item_id where p.tenant_id=? and p.branch_id=? and (i.bottle_ml is null or ?) group by p.id,p.order_number,p.status,p.notes,p.created_at,s.id,s.name,l.name order by p.created_at desc,p.id desc limit 200 offset ?",a.tenantId(),branchId,a.can("BAR_VIEW"),offset));}); }
+        requireStore(a);a.require("PURCHASE"); return db.tx(a,()->{requireEnabled(a);requireBranch(a,branchId);return Map.of("orders",db.list("select p.id,p.order_number,p.status,p.notes,p.created_at,s.id supplier_id,s.name supplier_name,l.name location_name,coalesce(jsonb_agg(jsonb_build_object('id',pl.id,'inventoryItemId',i.id,'item',i.name,'bottleMl',i.bottle_ml,'unit',i.base_unit,'ordered',pl.ordered_quantity,'received',pl.received_quantity,'returned',coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'returnable',pl.received_quantity-coalesce((select sum(rl.quantity) from inventory_purchase_return_lines rl where rl.tenant_id=pl.tenant_id and rl.purchase_order_line_id=pl.id),0),'unitCost',pl.unit_cost)) filter(where pl.id is not null),'[]'::jsonb) lines from inventory_purchase_orders p join inventory_locations l on l.tenant_id=p.tenant_id and l.id=p.location_id join inventory_suppliers s on s.tenant_id=p.tenant_id and s.id=p.supplier_id left join inventory_purchase_order_lines pl on pl.tenant_id=p.tenant_id and pl.purchase_order_id=p.id left join inventory_items i on i.tenant_id=pl.tenant_id and i.id=pl.inventory_item_id where p.tenant_id=? and p.branch_id=? and ((i.bottle_ml is null and ?) or (i.bottle_ml is not null and ?)) group by p.id,p.order_number,p.status,p.notes,p.created_at,s.id,s.name,l.name order by p.created_at desc,p.id desc limit 200 offset ?",a.tenantId(),branchId,a.can("INVENTORY"),a.can("BAR_VIEW"),offset));}); }
 
     public Map<String,Object> createPurchase(Actor a, InventoryDtos.Purchase in) {
         a.require("PURCHASE_CREATE"); return db.tx(a,()->{requireEnabled(a);UUID branch=in.branchId();requireBranch(a,branch);db.one("select id from branches where tenant_id=? and id=? for update",a.tenantId(),branch);var supplier=db.one("select id from inventory_suppliers where tenant_id=? and id=? and active",a.tenantId(),in.supplierId());UUID supplierId=UUID.fromString(String.valueOf(supplier.get("id")));
@@ -363,7 +378,7 @@ public class InventoryService {
     }
     void lockStock(Actor a,UUID location,UUID item){db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",a.tenantId()+":inventory:"+location+":"+item);}
     private boolean validateBottle(Actor a,UUID item,BigDecimal qty) {
-        if(db.one("select bottle_ml from inventory_items where tenant_id=? and id=?",a.tenantId(),item).get("bottle_ml")==null) return false;
+        if(db.one("select bottle_ml from inventory_items where tenant_id=? and id=?",a.tenantId(),item).get("bottle_ml")==null) {a.require("INVENTORY");return false;}
         a.require("BAR_VIEW");
         if(qty.stripTrailingZeros().scale()>0) throw new ApiException(422,"Main Bar stock requires whole bottles.");
         return true;
@@ -374,6 +389,6 @@ public class InventoryService {
     private UUID movement(Actor a,UUID outlet,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason){UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),outlet).get("branch_id")));return movement(a,outlet,location,item,type,delta,refType,ref,reason,BigDecimal.ZERO,branch);}
     private UUID movement(Actor a,UUID outlet,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal unitCost){UUID branch=UUID.fromString(String.valueOf(db.one("select branch_id from outlets where tenant_id=? and id=?",a.tenantId(),outlet).get("branch_id")));return movement(a,outlet,location,item,type,delta,refType,ref,reason,unitCost,branch);}
     private UUID movement(Actor a,UUID outlet,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal cost,UUID branch){UUID id=UUID.randomUUID();db.update("insert into inventory_movements(tenant_id,id,branch_id,outlet_id,location_id,inventory_item_id,movement_type,quantity_delta,unit_cost,reference_type,reference_id,reason,created_by) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",a.tenantId(),id,branch,outlet,location,item,type,delta,cost,refType,ref,n(reason),a.userId());return id;}
-    UUID movement(Actor a,UUID outlet,UUID branch,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal cost){validateBottle(a,item,delta);UUID id=UUID.randomUUID();db.update("insert into inventory_movements(tenant_id,id,branch_id,outlet_id,location_id,inventory_item_id,movement_type,quantity_delta,unit_cost,reference_type,reference_id,reason,created_by) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",a.tenantId(),id,branch,outlet,location,item,type,delta,cost,refType,ref,n(reason),a.userId());return id;}
+    UUID movement(Actor a,UUID outlet,UUID branch,UUID location,UUID item,String type,BigDecimal delta,String refType,UUID ref,String reason,BigDecimal cost){if(!"BAR_RETURN".equals(type))validateBottle(a,item,delta);UUID id=UUID.randomUUID();db.update("insert into inventory_movements(tenant_id,id,branch_id,outlet_id,location_id,inventory_item_id,movement_type,quantity_delta,unit_cost,reference_type,reference_id,reason,created_by) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",a.tenantId(),id,branch,outlet,location,item,type,delta,cost,refType,ref,n(reason),a.userId());return id;}
     private static String n(String value){return value==null?"":value.strip();}
 }

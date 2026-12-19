@@ -342,6 +342,33 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.ok(crossRole.data.user.permissions.includes('REPRINT_BILL'));
     assert.equal(crossRole.data.user.permissions.includes('ORDER'), false);
     assert.equal((await request(crossRole, '/orders?outletId=' + outlet.id)).status, 403);
+    // Area access is independent of the login's role and individual action grants.
+    const stockBranch=outlet.branch_id;
+    const stockUrl='/inventory?branchId='+stockBranch;
+    const todayBar=new Date(Date.now()+19800000).toISOString().slice(0,10);
+    const barUrl='/inventory/bar?branchId='+stockBranch+'&from='+todayBar+'&to='+todayBar;
+    const barRow={name:'QA 750 '+suffix,baseUnit:'bottle',quantity:2,bottleMl:750,minimumBottles:1,unitCost:300};
+    const upload={area:'MAIN_BAR',branchId:stockBranch,rows:[barRow]};
+    const kitchenStock=await ok(crossRole,stockUrl);
+    assert.ok(kitchenStock.items.length && kitchenStock.items.every(i=>!i.bottle_ml));
+    assert.equal((await request(crossRole,barUrl)).status,403);
+    await ok(a,'/settings/users/'+customWaiter.id,{...profile,email:crossRoleEmail,role:'WAITER',active:true,
+      permissions:['BAR_VIEW','BAR_ISSUE','INVENTORY_UPLOAD','BAR_REPORT','PURCHASE_VIEW','BAR_RETURN']},'PUT');
+    const storeUser=await login(testStore.slug,crossRoleEmail,password);
+    await ok(storeUser,'/inventory/opening-stock/import',upload);
+    assert.equal((await request(storeUser,'/inventory/opening-stock/import',{...upload,area:'KITCHEN'})).status,403);
+    const bottles=(await ok(storeUser,stockUrl)).items;
+    assert.ok(bottles.length && bottles.every(i=>i.bottle_ml));
+    assert.equal((await request(crossRole,stockUrl)).status,401,'changing permissions revokes the old session');
+    assert.equal((await request(storeUser,'/inventory/recipes?outletId='+outlet.id)).status,403);
+    assert.equal((await request(storeUser,'/inventory/consumptions?branchId='+stockBranch)).status,403);
+    assert.ok((await ok(storeUser,'/inventory/purchases?branchId='+stockBranch)).orders.every(o=>o.lines.every(l=>l.bottleMl)));
+    const post={branchId:stockBranch,date:todayBar,lines:[{itemId:bottles[0].id,bottles:1}]};
+    await ok(storeUser,'/inventory/bar',{...post,kind:'ISSUE'});
+    assert.equal((await request(storeUser,'/inventory/bar',{...post,kind:'RETURN'})).status,403);
+    const storeReport=await ok(storeUser,barUrl+'&report=true');
+    assert.ok(storeReport.items.every(i=>!('consumed_ml' in i)&&!('waste_ml' in i)&&!('opening_ml' in i)));
+    assert.equal(storeReport.items.find(i=>i.id===bottles[0].id).store_close,1);
     const created = await ok(a, '/settings/users', create);
     const manager = await login(testStore.slug, email, password);
     assert.deepEqual(manager.data.user.permissions, ['DASHBOARD', 'ORDER', 'PRINT']);
@@ -1673,7 +1700,7 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.ok(reset.temporaryPassword.length > 30);
   assert.equal((await request(renamed, '/auth/me')).status, 401);
   const resetOwner = await login(tenant.slug, newUsername, reset.temporaryPassword);
-  await ok(resetOwner, '/settings/users', {...extraUser,permissions:['INVENTORY','BAR_VIEW','BAR_RECEIVE']});
+  await ok(resetOwner, '/settings/users', {...extraUser,permissions:['BAR_COUNTER','BAR_RECEIVE','BAR_RETURN','BAR_CONSUME','BAR_CONFIRM']});
   assert.equal((await request(resetOwner, '/settings/users', { ...extraUser, email: 'over-' + extraUser.email })).status, 422);
   const accountAudit = await ok(null, '/platform/audit?tenant=' + id + '&subject=' + accounts[0].id, undefined, 'GET', authorization);
   assert.deepEqual(accountAudit.map(event => event.action), ['ACCOUNT_PASSWORD_RESET', 'ACCOUNT_USERNAME']);
@@ -1731,7 +1758,13 @@ test('Platform administrator controls access and audits subscriptions without te
   const issued=await barRead();
   assert.equal(Number(issued.items[0].store_close),1);
   await ok(receiver,barPath,barBody('RECEIVE',{entryId:issued.entries[0].id}));
-  await barPost('RETURN',{bottles:1});
+  const received=await ok(receiver,barPath+'?branchId='+resetBranchId+'&from='+barDate+'&to='+barDate);
+  assert.equal(received.items[0].issued,4);
+  for(const field of ['store_close','store_open','minimum_bottles','purchased','supplier_returns','adjustments'])
+    assert.ok(!(field in received.items[0]));
+  for(const url of ['/inventory','/inventory/movements','/inventory/purchases','/inventory/suppliers','/inventory/consumptions'])
+    assert.equal((await request(receiver,url+'?branchId='+resetBranchId)).status,403);
+  await ok(receiver,barPath,barBody('RETURN',{bottles:1}));
   await barPost('DRAFT',{consumedMl:1200,wasteMl:30},'Spill');
   assert.equal(Number((await barRead()).items[0].consumed_ml),0);
   assert.equal((await request(resetOwner,barPath,barBody('CONFIRM',{consumedMl:2251,version:1}))).status,409);

@@ -17,8 +17,13 @@ type Entry = {
 };
 export type Snapshot = {items:Item[]; entries:Entry[]};
 export type Area = 'Kitchen'|'Main Bar'|'Bar Counter';
-const areas:Area[]=['Kitchen','Main Bar','Bar Counter'];
+
 export function Areas({area,change}:{area:Area;change:(value:Area)=>void}) {
+  const {can}=useWorkspace();
+  const areas:Area[]=[];
+  if(can('INVENTORY')) areas.push('Kitchen');
+  if(can('BAR_VIEW')) areas.push('Main Bar');
+  if(can('BAR_COUNTER')) areas.push('Bar Counter');
   return <div className="inventory-tabs bar-areas" role="group" aria-label="Inventory area">
     {areas.map(value=><button key={value} type="button" className={area===value?'active':''} aria-pressed={area===value} onClick={()=>change(value)}>{value}</button>)}
   </div>;
@@ -30,31 +35,32 @@ const parts=(ml:number,size:number)=>Math.floor(ml/size)+' full + '+ml%size+' ml
 type Inputs={ bottles?:string; consumed?:string; full?:string; loose?:string; waste?:string };
 type Mode='Issue bottles'|'Return bottles'|'Day-end'|'Correct day-end';
 
-export function BarCounter({branch}:{branch:string}) {
+export function BarCounter({branch,issuing=false,onTransfer}:{branch:string;issuing?:boolean;onTransfer?:()=>void}) {
   const {can}=useWorkspace();
   const now=today('Asia/Kolkata');
   const [date,setDate]=useState(now);
   const [mode,setMode]=useState<Mode>();
   const [revision,setRevision]=useState(0);
   const modes:Mode[]=[];
-  if(can('BAR_ISSUE')) modes.push('Issue bottles');
+  if(!issuing){
   if(can('BAR_RETURN')) modes.push('Return bottles');
   if(can('BAR_CONSUME')||can('BAR_CONFIRM')) modes.push('Day-end');
   if(can('BAR_EDIT')) modes.push('Correct day-end');
+  }
   return <>
     <section className="card inventory-form">
-      <div className="section-heading"><div><h2>Bar Counter</h2><p>Issues move stock immediately. Acknowledging delivery records the receiver. Day-end is independent of KOTs.</p></div>
+      <div className="section-heading"><div><h2>{issuing?'Main Bar transfers':'Bar Counter'}</h2><p>{issuing?'Issues move whole bottles to Bar Counter immediately. Select an earlier date to view transfer history.':'Acknowledge deliveries, return unopened bottles and record day-end consumption in ml.'}</p></div>
         <Refresh busy={false} onClick={()=>setRevision(n=>n+1)}/></div>
       <div className="inventory-actions">
         <Field label="Business date"><input type="date" max={now} value={date} onChange={e=>{setDate(e.target.value);setMode(undefined);}}/></Field>
         {modes.map(m=><Button key={m} className={mode===m?'':'subtle'} disabled={m.endsWith('bottles')&&date!==now} onClick={()=>setMode(m===mode?undefined:m)}>{m}</Button>)}
       </div>
     </section>
-    {date&&branch&&<CounterSheet key={branch+date+mode+revision} {...{branch,date,mode}}/>}
+    {date&&branch&&<CounterSheet key={branch+date+mode+revision} branch={branch} date={date} issuing={issuing} onTransfer={onTransfer} mode={issuing?(can('BAR_ISSUE')&&date===now?'Issue bottles':undefined):mode}/>}
   </>;
 }
 
-function CounterSheet({branch,date,mode}:{branch:string;date:string;mode?:Mode}) {
+function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:string;mode?:Mode;issuing:boolean;onTransfer?:()=>void}) {
   const {can}=useWorkspace();
   const {data,loading,error,reload}=useLoad(()=>api.barStock(branch,date,date),[branch,date]);
   const action=useAction();
@@ -66,7 +72,7 @@ function CounterSheet({branch,date,mode}:{branch:string;date:string;mode?:Mode})
   const transfer=issue||returning;
   async function post(kind:string,lines:unknown[]) {
     const result=await action.run(()=>api.postBar({branchId:branch,date,reason,kind,lines}),'Saved bar entries.');
-    if(result){setFields({});setReason('');reload();}
+    if(result){setFields({});setReason('');reload();onTransfer?.();}
   }
   if(error) return <LoadError error={error} retry={reload}/>;
   if(!data||loading) return <Loading text="Updating counter balances…"/>;
@@ -91,8 +97,8 @@ function CounterSheet({branch,date,mode}:{branch:string;date:string;mode?:Mode})
     const input=(key:keyof Inputs,label:string,value:string)=><Field label={label}><input type="number" min={0} step={1} inputMode="numeric" value={value}
       disabled={action.busy} onChange={e=>setFields({...fields,[i.id]:{...f,[key]:e.target.value}})}/></Field>;
     return {i,selected,invalid,line,content:<article key={i.id} className="bar-line">
-      <div><strong>{i.name} · {i.bottle_ml} ml</strong><p>Store {i.store_close} bottles · Counter {closing(i)} ml ({parts(closing(i),i.bottle_ml)})</p>
-        {previous&&<p>{previous.draft?'Draft':'Confirmed'} · {previous.consumed_ml} ml consumed · {previous.waste_ml} ml waste · {previous.staff} {previous.reason}</p>}</div>
+      <div><strong>{i.name} · {i.bottle_ml} ml</strong><p>{issuing?'Store '+i.store_close+' bottles':'Counter '+closing(i)+' ml ('+parts(closing(i),i.bottle_ml)+')'}</p>
+        {!issuing&&previous&&<p>{previous.draft?'Draft':'Confirmed'} · {previous.consumed_ml} ml consumed · {previous.waste_ml} ml waste · {previous.staff} {previous.reason}</p>}</div>
       {mode&&allowed&&<div className="bar-fields">
         {!transfer&&<label><input type="checkbox" checked={selected} onChange={e=>{const next={...fields};if(e.target.checked)next[i.id]={};else delete next[i.id];setFields(next);}}/> Include</label>}
         {transfer?input('bottles',issue?'Issue bottles':'Unopened bottles',bottles):<>
@@ -127,13 +133,16 @@ function CounterSheet({branch,date,mode}:{branch:string;date:string;mode?:Mode})
     <h3>Transfers</h3>
     {data.entries.filter(e=>e.kind!=='CLOSE').map(e=><div key={e.id} className="bar-line"><div><strong>{e.document_no} · {e.name}</strong>
       <p>{e.bottles} bottles · {e.staff} · {e.reason} {e.received_by&&'Received by '+e.received_by}</p></div>
-      {can('BAR_RECEIVE')&&e.kind==='ISSUE'&&!e.received_by&&<Button disabled={action.busy||picked.length>0} onClick={()=>void post('RECEIVE',[{itemId:e.item_id,entryId:e.id}])}>Acknowledge</Button>}</div>)}
+      {!issuing&&can('BAR_RECEIVE')&&e.kind==='ISSUE'&&!e.received_by&&<Button disabled={action.busy||picked.length>0} onClick={()=>void post('RECEIVE',[{itemId:e.item_id,entryId:e.id}])}>Acknowledge</Button>}</div>)}
   </section>;
 }
 
 const reports=['Store stock','Counter stock','Issues','Returns','Consumption','Wastage','Reconciliation'] as const;
-export function BarReports({branch,from,to,item,scope}:{branch:string;from:string;to:string;item:string;scope:string}) {
-  const [tab,setTab]=useState<typeof reports[number]>('Store stock');
+export function BarReports({branch,from,to,scope}:{branch:string;from:string;to:string;scope:string}) {
+  const {can}=useWorkspace();
+  const [item,setItem]=useState('ALL');
+  const visible=reports.filter(r=>r==='Store stock'?can('BAR_VIEW'):r==='Issues'||r==='Returns'||can('BAR_COUNTER'));
+  const [tab,setTab]=useState<typeof reports[number]>(visible[0]);
   const [search,setSearch]=useState('');
   const action=useAction();
   const {data,loading,error,reload}=useLoad(()=>api.barStock(branch,from,to,true),[branch,from,to]);
@@ -163,7 +172,8 @@ export function BarReports({branch,from,to,item,scope}:{branch:string;from:strin
   const title=(c:string)=>c.replaceAll('_',' ');
   return <section className="card inventory-form">
     <div className="inventory-form-grid">
-      <Field label="Bar report"><select value={tab} onChange={e=>{setTab(e.target.value as typeof tab);setSearch('');}}>{reports.map(r=><option key={r}>{r}</option>)}</select></Field>
+      <Field label="Item"><select value={item} onChange={e=>setItem(e.target.value)}><option value="ALL">All items</option>{data.items.map(i=><option key={i.id} value={i.id}>{i.name}</option>)}</select></Field>
+      <Field label="Bar report"><select value={tab} onChange={e=>{setTab(e.target.value as typeof tab);setSearch('');}}>{visible.map(r=><option key={r}>{r}</option>)}</select></Field>
       <Field label="Search bar results"><input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></Field>
       <Button disabled={!rows.length||action.busy} onClick={()=>void action.run(()=>downloadReportExcel({title:'Bar · '+tab,scope,from,to,rows,columns,totals}))}>Export Excel</Button>
       <Refresh busy={loading} onClick={reload}/>

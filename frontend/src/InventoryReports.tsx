@@ -18,7 +18,14 @@ export function InventoryReportsPage() {
   const [selectedBranch, setSelectedBranch] = useState(branchId === 'ALL' ? (branches[0]?.id || '') : branchId);
   const [from, setFrom] = useState(() => today(outlet?.timezone));
   const [to, setTo] = useState(() => today(outlet?.timezone));
-  const [area,setArea]=useState('Kitchen');
+  const areas:string[]=[];
+  const kitchen=can('INVENTORY');
+  const mainBar=can('BAR_VIEW')&&can('BAR_REPORT');
+  if(kitchen) areas.push('Kitchen');
+  if(mainBar) areas.push('Main Bar');
+  if(mainBar||(can('BAR_COUNTER')&&can('BAR_REPORT'))) areas.push('Bar reports');
+  const [area,setArea]=useState(areas[0]);
+  const storeReports=area!=='Bar reports';
   const [revision,refreshBar]=useState(0);
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<ReportTab>('stock');
@@ -33,11 +40,11 @@ export function InventoryReportsPage() {
   const [editMessage,setEditMessage]=useState('');
 
   useEffect(() => setSelectedBranch(branchId === 'ALL' ? (branches[0]?.id || '') : branchId), [branchId, session.outlets]);
-  const stock = useLoad(() => selectedBranch ? api.inventory(selectedBranch) : Promise.resolve({ items: [], locationId: '', branchId: '' }), [selectedBranch]);
-  const movements = useLoad(() => selectedBranch ? reportPages(async offset => (await api.inventoryMovements(selectedBranch, from, to, offset)).rows, 2000).then(rows => ({ rows })) : Promise.resolve({ rows: [] }), [selectedBranch, from, to]);
-  const consumptions = useLoad(() => selectedBranch ? reportPages(async offset => (await api.inventoryConsumptions(selectedBranch, from, to, offset)).rows, 1000).then(rows => ({ rows })) : Promise.resolve({ rows: [] }), [selectedBranch, from, to]);
-  const purchases = useLoad(() => selectedBranch && can('PURCHASE') ? reportPages(async offset => (await api.inventoryPurchases(selectedBranch, offset)).orders, 200, last => purchaseDate(last.created_at) < from).then(orders => ({ orders })) : Promise.resolve({ orders: [] }), [selectedBranch, from, outlet?.timezone]);
-  const suppliers = useLoad(() => selectedBranch && can('PURCHASE') ? api.inventorySuppliers(selectedBranch) : Promise.resolve({ suppliers: [] }), [selectedBranch, can]);
+  const stock = useLoad(() => storeReports && selectedBranch ? api.inventory(selectedBranch) : Promise.resolve({ items: [], locationId: '', branchId: '' }), [selectedBranch,storeReports]);
+  const movements = useLoad(() => storeReports && selectedBranch ? reportPages(async offset => (await api.inventoryMovements(selectedBranch, from, to, offset)).rows, 2000).then(rows => ({ rows })) : Promise.resolve({ rows: [] }), [selectedBranch, from, to,storeReports]);
+  const consumptions = useLoad(() => kitchen && storeReports && selectedBranch ? reportPages(async offset => (await api.inventoryConsumptions(selectedBranch, from, to, offset)).rows, 1000).then(rows => ({ rows })) : Promise.resolve({ rows: [] }), [selectedBranch, from, to,storeReports]);
+  const purchases = useLoad(() => storeReports && selectedBranch && can('PURCHASE') ? reportPages(async offset => (await api.inventoryPurchases(selectedBranch, offset)).orders, 200, last => purchaseDate(last.created_at) < from).then(orders => ({ orders })) : Promise.resolve({ orders: [] }), [selectedBranch, from, outlet?.timezone,storeReports]);
+  const suppliers = useLoad(() => storeReports && selectedBranch && can('PURCHASE') ? api.inventorySuppliers(selectedBranch) : Promise.resolve({ suppliers: [] }), [selectedBranch, can,storeReports]);
   const reload = () => { refreshBar(n=>n+1);stock.reload(); movements.reload(); consumptions.reload(); purchases.reload(); suppliers.reload(); };
   const currentError = tab === 'stock' ? (stock.error || movements.error) : tab === 'movement' ? movements.error : tab === 'consumption' ? consumptions.error : (purchases.error || suppliers.error);
   const currentLoading = tab === 'stock' ? (stock.loading || movements.loading) : tab === 'movement' ? movements.loading : tab === 'consumption' ? consumptions.loading : (purchases.loading || suppliers.loading);
@@ -102,12 +109,12 @@ export function InventoryReportsPage() {
 
   return <div className="page inventory-page inventory-reports-page">
     <PageHeader eyebrow="BRANCH STOCK REPORTS" title="Inventory reports" description={`${branch?.name || 'Selected branch'} · Reports combine activity from every outlet in the branch.`} actions={<Refresh onClick={reload} busy={currentLoading} />} />
-    {can('BAR_VIEW')&&can('BAR_REPORT')&&<div className="inventory-tabs bar-areas" role="group" aria-label="Inventory report area">
-      {['Kitchen','Main Bar','Bar reports'].map(a=><button key={a} className={area===a?'active':''} aria-pressed={area===a} onClick={()=>{setArea(a);setSelectedItem('ALL');setSelectedSupplier('ALL');setTab('stock');setSearch('');}}>{a}</button>)}
+    {areas.length>1&&<div className="inventory-tabs bar-areas" role="group" aria-label="Inventory report area">
+      {areas.map(a=><button key={a} className={area===a?'active':''} aria-pressed={area===a} onClick={()=>{setArea(a);setSelectedItem('ALL');setSelectedSupplier('ALL');setTab('stock');setSearch('');}}>{a}</button>)}
     </div>}
-    <ReturnToFilters target="inventory-report-filters" /><section id="inventory-report-filters" tabIndex={-1} className="card inventory-report-filters">{branchId === 'ALL' ? <Field label="Branch"><select value={selectedBranch} onChange={event => setSelectedBranch(event.target.value)}>{branches.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></Field> : <div><strong>{branch?.name || 'Current branch'}</strong><small>Includes all outlets in this branch.</small></div>}<div className="inventory-date-filter"><Field label="From"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field><Field label="To"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field></div><Field label="Item"><select value={selectedItem} onChange={event=>setSelectedItem(event.target.value)}><option value="ALL">All items</option>{reportItems.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>{tab==='purchases'&&can('PURCHASE')&&<Field label="Supplier"><select value={selectedSupplier} onChange={event=>setSelectedSupplier(event.target.value)}><option value="ALL">All suppliers</option>{(suppliers.data?.suppliers||[]).map(supplier=><option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></Field>}</section>
+    <ReturnToFilters target="inventory-report-filters" /><section id="inventory-report-filters" tabIndex={-1} className="card inventory-report-filters">{branchId === 'ALL' ? <Field label="Branch"><select value={selectedBranch} onChange={event => setSelectedBranch(event.target.value)}>{branches.map(value => <option key={value.id} value={value.id}>{value.name}</option>)}</select></Field> : <div><strong>{branch?.name || 'Current branch'}</strong><small>Includes all outlets in this branch.</small></div>}<div className="inventory-date-filter"><Field label="From"><input type="date" value={from} onChange={event => setFrom(event.target.value)} /></Field><Field label="To"><input type="date" value={to} onChange={event => setTo(event.target.value)} /></Field></div>{storeReports&&<Field label="Item"><select value={selectedItem} onChange={event=>setSelectedItem(event.target.value)}><option value="ALL">All items</option>{reportItems.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>}{tab==='purchases'&&can('PURCHASE')&&<Field label="Supplier"><select value={selectedSupplier} onChange={event=>setSelectedSupplier(event.target.value)}><option value="ALL">All suppliers</option>{(suppliers.data?.suppliers||[]).map(supplier=><option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></Field>}</section>
 
-    {area==='Bar reports'?(selectedBranch&&from&&to&&<BarReports key={selectedBranch+from+to+revision} branch={selectedBranch} from={from} to={to} scope={branch?.name||''} item={selectedItem}/>):<>
+    {area==='Bar reports'?(selectedBranch&&from&&to&&<BarReports key={selectedBranch+from+to+revision} branch={selectedBranch} from={from} to={to} scope={branch?.name||''}/>):<>
     <div className="inventory-tabs inventory-report-tabs" role="tablist" aria-label="Inventory report type">
       <button type="button" role="tab" aria-selected={tab === 'stock'} className={tab === 'stock' ? 'active' : ''} onClick={() => { setSearch(''); setTab('stock'); }}><ClipboardList size={16} />Stock report</button>
       <button type="button" role="tab" aria-selected={tab === 'movement'} className={tab === 'movement' ? 'active' : ''} onClick={() => { setSearch(''); setTab('movement'); }}><ArrowLeftRight size={16} />Stock movement detail</button>

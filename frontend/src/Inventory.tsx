@@ -4,7 +4,7 @@ import { ArrowDownToLine, ClipboardList, Download, PackagePlus, Pencil, Plus, Ro
 import { api } from './api';
 import { Badge, Button, Empty, Field, LoadError, Loading, Modal, PageHeader, PaginatedRows, Refresh, useAction, useLoad, useWorkspace } from './ui';
 
-type Tab = 'stock' | 'recipes' | 'consumption' | 'purchases';
+type Tab = 'issues' | 'stock' | 'recipes' | 'consumption' | 'purchases';
 type PurchaseTab = 'new' | 'orders' | 'receiving' | 'returns' | 'suppliers';
 type DraftLine = { inventoryItemId: string; quantity: string; unitCost: string };
 import { downloadStockTemplate, readStock, type OpeningStockRow } from './stockWorkbook';
@@ -15,8 +15,13 @@ const numeric = (value: string) => Number(value || 0);
 import { BarCounter, Areas, type Area } from './Bar';
 
 export function InventoryPage() {
-  const {session,branchId}=useWorkspace();
-  const [area,setArea]=useState<Area>('Kitchen');
+  const {session,branchId,can}=useWorkspace();
+  const areas:Area[]=[];
+  if(can('INVENTORY')) areas.push('Kitchen');
+  if(can('BAR_VIEW')) areas.push('Main Bar');
+  if(can('BAR_COUNTER')) areas.push('Bar Counter');
+  const [selected,setArea]=useState<Area>(areas[0]);
+  const area=areas.includes(selected)?selected:areas[0];
   const [inventoryBranchId,setInventoryBranchId]=useState(branchId==='ALL'?(session.outlets[0]?.branch_id||''):branchId);
   useEffect(()=>setInventoryBranchId(branchId==='ALL'?(session.outlets[0]?.branch_id||''):branchId),[branchId]);
   return <InventoryWorkspace key={area+inventoryBranchId} {...{area,setArea,inventoryBranchId,setInventoryBranchId}}/>;
@@ -24,6 +29,7 @@ export function InventoryPage() {
 
 function InventoryWorkspace({area,setArea,inventoryBranchId,setInventoryBranchId}:{area:Area;setArea:(area:Area)=>void;inventoryBranchId:string;setInventoryBranchId:(id:string)=>void}) {
   const store=area==='Main Bar';
+  const counter=area==='Bar Counter';
   const [capacity,setCapacity]=useState('');
   const [minimum,setMinimum]=useState('0');
   const { outletId: contextOutletId, session, branchId, can } = useWorkspace();
@@ -50,13 +56,13 @@ function InventoryWorkspace({area,setArea,inventoryBranchId,setInventoryBranchId
   const accessibleBranches=(session.branches||[]).filter(value=>accessibleBranchIds.includes(value.id));
   const branchOutlets=session.outlets.filter(value=>value.branch_id===inventoryBranchId);
   const inventoryBranch=accessibleBranches.find(value=>value.id===inventoryBranchId);
-  const stock=useLoad(()=>inventoryBranchId?api.inventory(inventoryBranchId):Promise.resolve({items:[],locationId:'',branchId:''}),[inventoryBranchId]);
-  const recipes=useLoad(()=>api.inventoryRecipes(outletId),[outletId]);
-  const consumptions=useLoad(()=>api.inventoryConsumptions(inventoryBranchId),[inventoryBranchId]);
-  const movements=useLoad(()=>api.inventoryMovements(inventoryBranchId),[inventoryBranchId]);
-  const suppliers=useLoad(()=>inventoryBranchId&&(can('PURCHASE')||can('SUPPLIER_MANAGE'))?api.inventorySuppliers(inventoryBranchId):Promise.resolve({suppliers:[]}),[inventoryBranchId,can]);
+  const stock=useLoad(()=>!counter&&inventoryBranchId?api.inventory(inventoryBranchId):Promise.resolve({items:[],locationId:'',branchId:''}),[inventoryBranchId]);
+  const recipes=useLoad(()=>area==='Kitchen'?api.inventoryRecipes(outletId):Promise.resolve({menuItems:[],recipes:[]}),[outletId]);
+  const consumptions=useLoad(()=>area==='Kitchen'?api.inventoryConsumptions(inventoryBranchId):Promise.resolve({rows:[]}),[inventoryBranchId]);
+  const movements=useLoad(()=>!counter?api.inventoryMovements(inventoryBranchId):Promise.resolve({rows:[]}),[inventoryBranchId]);
+  const suppliers=useLoad(()=>!counter&&inventoryBranchId&&(can('PURCHASE')||can('SUPPLIER_MANAGE'))?api.inventorySuppliers(inventoryBranchId):Promise.resolve({suppliers:[]}),[inventoryBranchId,can]);
   const supplierBeingEdited=(suppliers.data?.suppliers||[]).find(supplier=>supplier.id===supplierEditId);
-  const purchases=useLoad(()=>inventoryBranchId&&can('PURCHASE')?api.inventoryPurchases(inventoryBranchId):Promise.resolve({orders:[]}),[inventoryBranchId,can]);
+  const purchases=useLoad(()=>!counter&&inventoryBranchId&&can('PURCHASE')?api.inventoryPurchases(inventoryBranchId):Promise.resolve({orders:[]}),[inventoryBranchId,can]);
   const items=(stock.data?.items || []).filter(item=>Boolean(item.bottle_ml)===store);
   const activeItems=useMemo(()=>items.filter(item=>item.active),[items]);
   const activeMenu=recipes.data?.menuItems.filter(item=>item.available) || [];
@@ -130,19 +136,22 @@ function InventoryWorkspace({area,setArea,inventoryBranchId,setInventoryBranchId
   return <div className="page inventory-page">
     <PageHeader eyebrow="SEPARATE OPERATIONS MODULE" title="Inventory & purchasing" description={`${inventoryBranch?.name || 'Selected branch'} · Stock, purchases and reports are shared by every outlet in this branch.`} actions={area!=='Bar Counter'&&<Refresh onClick={reloadAll} busy={loading} />} />
     {branchId==='ALL'&&<section className="card inventory-scope"><Field label="Inventory branch"><select value={inventoryBranchId} onChange={e=>setInventoryBranchId(e.target.value)}>{accessibleBranches.map(value=><option key={value.id} value={value.id}>{value.name}</option>)}</select></Field><small>Each branch has its own stock, purchase orders and reports.</small></section>}
-    {can('BAR_VIEW')&&<Areas area={area} change={setArea}/>}
-    {area==='Bar Counter'?<BarCounter branch={inventoryBranchId}/>:<>
-    <div className="inventory-tabs" role="tablist">{tabs.filter(t=>!store||t.id==='stock'||t.id==='purchases').map(({id,title,Icon})=><button key={id} role="tab" aria-selected={tab===id} className={tab===id?'active':''} onClick={()=>setTab(id)}><Icon size={16}/>{title}</button>)}</div>
+    <Areas area={area} change={setArea}/>
+    {counter?<BarCounter branch={inventoryBranchId}/>:<>
+    <div className="inventory-tabs" role="tablist">
+      {store&&<button type="button" role="tab" aria-selected={tab==='issues'} className={tab==='issues'?'active':''} onClick={()=>setTab('issues')}>{can('BAR_ISSUE')?'Issue bottles':'Transfer history'}</button>}
+      {tabs.filter(t=>!store||t.id==='stock'||t.id==='purchases').map(({id,title,Icon})=><button key={id} role="tab" aria-selected={tab===id} className={tab===id?'active':''} onClick={()=>setTab(id)}><Icon size={16}/>{title}</button>)}</div>
     {action.feedback}
     {showError&&<LoadError error={showError} retry={reloadAll}/>}{loading&&!stock.data?<Loading text="Loading inventory records…"/>:null}
 
+    {tab==='issues'&&store&&<BarCounter branch={inventoryBranchId} issuing onTransfer={reloadAll}/>}
     {tab==='stock'&&<>
-      {can('INVENTORY_MANAGE')&&<section className="card inventory-form"><div className="section-heading"><div><h2>{itemEditId?'Edit inventory item':'Add inventory item'}</h2><p>{store?'Use a separate item for each bottle size. Choose Opening bottles for initial stock. Issue stock under Bar Counter.':'Ingredients and supplies are separate from customer-facing menu items.'}</p></div></div><form className="inventory-form-grid" onSubmit={e=>{e.preventDefault();void run(()=>api.saveInventoryItem({name:itemName,baseUnit:store?'bottle':itemUnit,...(store?{bottleMl:Number(capacity),minimumBottles:Number(minimum)}:{}),active:true},itemEditId||undefined).then(()=>{setItemName('');setItemUnit('');setCapacity('');setMinimum('0');setItemEditId('');}), 'Inventory item saved.')}}><Field label={store?"Bottle name":"Ingredient or supply name"}><input value={itemName} onChange={e=>setItemName(e.target.value)} required maxLength={140} placeholder={store?"Brand and size":"Basmati rice"} /></Field>{store?<><Field label="Capacity (ml)"><input type="number" required min="1" max="100000" readOnly={!!itemEditId} value={capacity} onChange={e=>setCapacity(e.target.value)} /></Field><Field label="Minimum bottles"><input type="number" min="0" required value={minimum} onChange={e=>setMinimum(e.target.value)}/></Field></>:<Field label="Base stock unit" hint="Use one consistent unit, such as g, ml, or piece."><input value={itemUnit} onChange={e=>setItemUnit(e.target.value)} required maxLength={24} placeholder="g" /></Field>}<div className="inventory-actions"><Button type="submit" busy={action.busy}><Save size={16}/>{itemEditId?'Save changes':'Add item'}</Button>{itemEditId&&<Button type="button" className="subtle" onClick={()=>{setItemEditId('');setItemName('');setItemUnit('');setCapacity('');setMinimum('0');}}>Cancel edit</Button>}</div></form></section>}
+      {can('INVENTORY_MANAGE')&&<section className="card inventory-form"><div className="section-heading"><div><h2>{itemEditId?'Edit inventory item':'Add inventory item'}</h2><p>{store?'Use a separate item for each bottle size. Choose Opening bottles for initial stock. Issue stock here using Issue bottles.':'Ingredients and supplies are separate from customer-facing menu items.'}</p></div></div><form className="inventory-form-grid" onSubmit={e=>{e.preventDefault();void run(()=>api.saveInventoryItem({name:itemName,baseUnit:store?'bottle':itemUnit,...(store?{bottleMl:Number(capacity),minimumBottles:Number(minimum)}:{}),active:true},itemEditId||undefined).then(()=>{setItemName('');setItemUnit('');setCapacity('');setMinimum('0');setItemEditId('');}), 'Inventory item saved.')}}><Field label={store?"Bottle name":"Ingredient or supply name"}><input value={itemName} onChange={e=>setItemName(e.target.value)} required maxLength={140} placeholder={store?"Brand and size":"Basmati rice"} /></Field>{store?<><Field label="Capacity (ml)"><input type="number" required min="1" max="100000" readOnly={!!itemEditId} value={capacity} onChange={e=>setCapacity(e.target.value)} /></Field><Field label="Minimum bottles"><input type="number" min="0" required value={minimum} onChange={e=>setMinimum(e.target.value)}/></Field></>:<Field label="Base stock unit" hint="Use one consistent unit, such as g, ml, or piece."><input value={itemUnit} onChange={e=>setItemUnit(e.target.value)} required maxLength={24} placeholder="g" /></Field>}<div className="inventory-actions"><Button type="submit" busy={action.busy}><Save size={16}/>{itemEditId?'Save changes':'Add item'}</Button>{itemEditId&&<Button type="button" className="subtle" onClick={()=>{setItemEditId('');setItemName('');setItemUnit('');setCapacity('');setMinimum('0');}}>Cancel edit</Button>}</div></form></section>}
       {can('INVENTORY_MANAGE')&&<section className="card inventory-form"><div className="section-heading"><div><h2>{store?'Opening bottles, corrections and losses':'Record stock correction or loss'}</h2><p>Record count changes, damage, expiry, wastage, or missing stock. Every entry appears in the stock report.</p></div></div><form className="inventory-form-grid" onSubmit={e=>{e.preventDefault();if(!adjustItem)return;void run(()=>api.adjustInventory({branchId:inventoryBranchId,inventoryItemId:adjustItem,quantity:numeric(adjustQty),direction:adjustDirection,reason:adjustReason,movementType:adjustType}).then(()=>{setAdjustQty('');setAdjustReason('');}), 'Branch stock movement recorded.')}}><Field label="Inventory item"><select required value={adjustItem} onChange={e=>setAdjustItem(e.target.value)}><option value="">Select item</option>{activeItems.map(i=><option key={i.id} value={i.id}>{i.name} · {i.base_unit}</option>)}</select></Field><Field label="Movement reason"><select value={adjustType} onChange={e=>{const type=e.target.value;setAdjustType(type);if(['DAMAGE','EXPIRY','WASTAGE','LOSS'].includes(type))setAdjustDirection('DECREASE');if(type==='FOUND'||type==='OPENING')setAdjustDirection('INCREASE');}}>{store&&<option value="OPENING">Opening bottles</option>}<option value="COUNT_ADJUSTMENT">Stock count correction</option><option value="DAMAGE">Damaged</option><option value="EXPIRY">Expired</option><option value="WASTAGE">Wastage</option><option value="LOSS">Lost / missing</option><option value="FOUND">Found stock</option></select></Field>{['COUNT_ADJUSTMENT'].includes(adjustType)?<Field label="Direction"><select value={adjustDirection} onChange={e=>setAdjustDirection(e.target.value as 'INCREASE'|'DECREASE')}><option value="INCREASE">Add stock</option><option value="DECREASE">Remove stock</option></select></Field>:<Field label="Stock effect"><input readOnly value={['FOUND','OPENING'].includes(adjustType)?'Adds stock':'Removes stock'}/></Field>}<Field label="Quantity"><input type="number" min={store?1:0.000001} step={store?1:"any"} required value={adjustQty} onChange={e=>setAdjustQty(e.target.value)}/></Field><Field label="Reason / reference"><input required minLength={3} maxLength={500} value={adjustReason} onChange={e=>setAdjustReason(e.target.value)} placeholder="Explain the correction"/></Field><Button type="submit" busy={action.busy}><Save size={16}/>Record movement</Button></form></section>}
-      {can('INVENTORY_MANAGE')&&<section className="card inventory-form">
+      {can('INVENTORY_UPLOAD')&&<section className="card inventory-form">
         <div className="section-heading"><div><h2>Import opening stock</h2>
           <p>Fill in the {area} sheet. The Example sheet has one sample and is skipped on upload.</p>
-          <p>{store?'Whole bottles only. Issue bottles to Bar Counter after import.':'Kitchen also accepts the original CSV format.'} Only items without stock history in this branch qualify.</p>
+          <p>{store?'Whole bottles only. Use Main Bar → Issue bottles to send stock to the counter.':'Kitchen also accepts the original CSV format.'} Only items without stock history in this branch qualify.</p>
         </div><Button className="subtle" disabled={action.busy||reading} onClick={()=>void action.run(()=>downloadStockTemplate(store))}><Download size={15}/>Download {area} Excel template</Button></div>
         <label className="field inventory-upload"><span>Select {area} stock file</span>
           <input type="file" accept={store?'.xlsx':'.xlsx,.csv'} disabled={action.busy||reading||stock.loading||!stock.data} onChange={e=>{const file=e.target.files?.[0];if(file)void parseStockFile(file);e.currentTarget.value='';}}/>

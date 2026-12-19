@@ -473,7 +473,10 @@ test('bar counter mobile closing calculation and Excel reports', async ({page}) 
   await button('Main Bar').click();
   await expect(page.getByLabel('Capacity (ml)')).toBeVisible();
   await expect(page.getByRole('tab',{name:'Recipes'})).toHaveCount(0);
+  await page.getByRole('tab',{name:'Issue bottles'}).click();
+  await expect(button('Post issue')).toBeVisible();
   await button('Bar Counter').click();
+  await expect(page.getByText('Issue bottles',{exact:true})).toHaveCount(0);
   await button('Day-end').click();
   await page.getByLabel('Entry method').selectOption('count');
   await page.getByLabel('Full bottles').fill('1');
@@ -485,7 +488,7 @@ test('bar counter mobile closing calculation and Excel reports', async ({page}) 
   await openPage(page,'Inventory Reports');
   await button('Bar reports').click();
   await page.getByRole('combobox',{name:'Bar report',exact:true}).selectOption('Reconciliation');
-  await expect(page.getByText('Sample whisky 750')).toBeVisible();
+  await expect(page.locator('tbody').getByText('Sample whisky 750')).toBeVisible();
   await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(321);
   const download = page.waitForEvent('download');
   await button('Export Excel').click();
@@ -537,10 +540,69 @@ test('opening stock Excel templates separate examples, validate rows and require
   await button('Bar Counter').click();
   await expect(upload).toHaveCount(0);
   if(process.env.STOCK_LIVE_QA==='yes'){
-    await expect(page.getByText(/Store 12 bottles · Counter 0 ml/)).toBeVisible();
-    await button('Issue bottles').click();
+    await expect(page.getByText(/Counter 0 ml/)).toBeVisible();
+    await button('Main Bar').click();
+    await page.getByRole('tab',{name:'Issue bottles'}).click();
+    await expect(page.getByText(/Store 12 bottles/)).toBeVisible();
     await page.getByRole('spinbutton',{name:'Issue bottles'}).fill('3');
     await button('Post issue').click();
-    await expect(page.getByText(/Store 9 bottles · Counter 2250 ml/)).toBeVisible();
+    await expect(page.getByText(/Store 9 bottles/)).toBeVisible();
+    await button('Bar Counter').click();
+    await expect(page.getByText(/Counter 2250 ml/)).toBeVisible();
   }
+});
+
+if(process.env.STOCK_LIVE_QA==='yes') test('real inventory area logins',async({browser})=>{
+  for(const [staff,area] of [['kitchen','Kitchen'],['store','Main Bar'],['counter','Bar Counter']]){
+    const page=await browser.newPage({viewport:{width:390,height:844}});
+    const errors=[];
+    page.on('response',r=>{if(r.url().includes('/api/inventory')&&r.status()>=400)errors.push(r.url());});
+    await page.goto('/');
+    await page.getByLabel('Property ID').fill(uiLogin.tenant);
+    await page.getByLabel('Username').fill(staff+'-'+uiLogin.email);
+    await page.getByLabel('Password').fill(uiLogin.password);
+    await page.getByRole('button',{name:'Sign in'}).click();
+    await expect(page.locator('.bar-areas button')).toHaveCount(1);
+    await expect(page.locator('.bar-areas button')).toHaveText(area);
+    await expect(page.getByRole('tab',{name:'Issue bottles'})).toHaveCount(staff==='store'?1:0);
+    if(staff==='store'){
+      await page.getByRole('tab',{name:'Issue bottles'}).click();
+      await page.getByRole('spinbutton',{name:'Issue bottles'}).fill('1');
+      await page.getByRole('button',{name:'Post issue'}).click();
+      await expect(page.getByText(/Store 8 bottles/)).toBeVisible();
+    }else if(staff==='counter'){
+      await expect(page.getByText(/Counter 3000 ml/)).toBeVisible();
+      await expect(page.getByText(/Store [0-9]+ bottles/)).toHaveCount(0);
+      await page.getByRole('button',{name:'Acknowledge'}).first().click();
+      await expect(page.getByText(/Received by counter/i)).toBeVisible();
+    }else await expect(page.getByRole('tab',{name:'Recipes'})).toBeVisible();
+    await openPage(page,'Inventory Reports');
+    if(staff!=='kitchen'){
+      if(staff==='store')await page.getByRole('button',{name:'Bar reports'}).click();
+      const choices=page.getByRole('combobox',{name:'Bar report',exact:true});
+      await expect(choices).toBeVisible();
+      await expect(choices.locator('option')).toHaveCount(staff==='store'?3:6);
+    }
+    expect(errors).toEqual([]);
+    await page.close();
+  }
+});
+
+test('owner can independently select inventory areas on a mobile branch login',async({page})=>{
+  await page.setViewportSize({width:320,height:850});
+  await signIn(page);
+  await openPage(page,'Masters');
+  await page.getByLabel('Master section').selectOption({label:'Branch logins & permissions'});
+  await page.getByRole('button',{name:'Create branch login'}).click();
+  const dialog=page.getByRole('dialog');
+  await dialog.getByRole('checkbox',{name:/Customize this login/}).check();
+  const box=name=>dialog.getByRole('checkbox',{name,exact:true});
+  await box('Kitchen inventory access').uncheck();
+  await box('Main Bar access').uncheck();
+  await box('Bar Counter access').check();
+  await box('Acknowledge bar issues').check();
+  await expect(box('Kitchen inventory access')).not.toBeChecked();
+  await expect(box('Main Bar access')).not.toBeChecked();
+  await expect(box('Bar Counter access')).toBeChecked();
+  await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(321);
 });

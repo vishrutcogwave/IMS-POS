@@ -28,7 +28,7 @@ public final class CatalogDtos {
             @NotBlank @Email @Size(max=254) String email,
             @NotBlank @Size(min=8,max=72) String password,
             @NotNull @Pattern(regexp="OWNER|MANAGER|CASHIER|WAITER|KITCHEN|ACCOUNTANT") String role,
-            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @Size(min=1,max=32) List<@NotBlank String> permissions,
+            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @Size(min=1,max=64) List<@NotBlank String> permissions,
             @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent,
             @Pattern(regexp="PERCENT|AMOUNT") String discountLimitType,
             @DecimalMin("0") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal discountLimitValue) {
@@ -38,7 +38,7 @@ public final class CatalogDtos {
     public record UpdateUser(@NotBlank @Size(max=120) String name,
             @NotBlank @Email @Size(max=254) String email,
             @NotNull @Pattern(regexp="OWNER|MANAGER|CASHIER|WAITER|KITCHEN|ACCOUNTANT") String role,
-            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @NotNull Boolean active, @Size(min=1,max=32) List<@NotBlank String> permissions,
+            @NotNull @Size(max=100) List<@NotNull UUID> outletIds, @NotNull Boolean active, @Size(min=1,max=64) List<@NotBlank String> permissions,
             @DecimalMin("0") @DecimalMax("100") @Digits(integer=3,fraction=2) BigDecimal discountLimitPercent,
             @Pattern(regexp="PERCENT|AMOUNT") String discountLimitType,
             @DecimalMin("0") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal discountLimitValue) {
