@@ -120,7 +120,7 @@ public class BusinessDayController {
                 }else if("CLOSE".equals(c.action())){
                     a.require("DAY_CLOSE");
                     if(!open||!c.date().toString().equals(data.get("last_day")))throw new ApiException(409,"This day is no longer open.");
-                    close(tenant,branch,c.date(),a.name());
+                    close(tenant,branch,c.date(),a.name(),false);
                 }else throw new ApiException(422,"Unknown business day action.");
                 db.audit(a,null,"BUSINESS_DAY_"+c.action(),"BRANCH",branch,"",Map.of("date",c.date().toString()));
             }
@@ -147,12 +147,13 @@ public class BusinessDayController {
             """,tenant,branch,tenant,branch,date,tenant,tenant,tenant,tenant,tenant,branch,tenant);
     }
 
-    private void close(UUID tenant,UUID branch,LocalDate day,String staff){
+    private void close(UUID tenant,UUID branch,LocalDate day,String staff,boolean automatic){
         int rows=db.update("""
             update branch_days set closed_at=least(clock_timestamp(),deadline),
               closed_by=case when clock_timestamp()>=deadline then 'Automatic' else ? end
             where tenant_id=? and branch_id=? and business_date=? and closed_at is null
-            """,staff,tenant,branch,day);
+              and (not ? or deadline<=clock_timestamp())
+            """,staff,tenant,branch,day,automatic);
         if(rows!=1)return;
         var totals=summary(tenant,branch,day);
         StringBuilder body=new StringBuilder("Business day "+day+"\n");
@@ -191,7 +192,7 @@ public class BusinessDayController {
                     UUID branch=UUID.fromString(d.get("branch_id").toString());
                     try { db.asTenant(tenant,()->{
                         db.one("select managed from inventory_day_settings where tenant_id=? and branch_id=? for update",tenant,branch);
-                        close(tenant,branch,LocalDate.parse(d.get("business_date").toString()),"Automatic");
+                        close(tenant,branch,LocalDate.parse(d.get("business_date").toString()),"Automatic",true);
                         return true;
                     }); } catch(Exception ex){LoggerFactory.getLogger(getClass()).error("Day closing failed for branch {}",branch,ex);}
                 }

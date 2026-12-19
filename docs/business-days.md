@@ -15,6 +15,10 @@ Review pending orders, KOTs, unpaid bills and bar drafts before closing. Confirm
 
 A bill issued on the 19th and paid during the next business day appears on the 19th in issuance reports. Collections and settled sales use the payment day. Actual timestamps remain available. For an administrator reset, orders and their linked transactions follow the order date.
 
+## Administrator transaction reset
+
+Preview the selected dates across all branches before confirming. Reset removes matching open and closed days, day start and close events and queued closing reports. It preserves branch configuration, master records, the platform reset audit and history outside the range. A deleted active day pauses posting until staff start a day again. The next opening follows the usual date rules. Clearing today allows a fresh start today if no later business day is recorded. Reset does not enable backdating or recall emails already sent.
+
 ## Closing report
 
 The optional closing address replaces the scheduled branch sales email while manual opening is enabled. Leaving it blank turns off automatic closing emails for that branch. Configure SMTP on the server. Check the last 30 sessions under Business Day for opening, closing and mail status.

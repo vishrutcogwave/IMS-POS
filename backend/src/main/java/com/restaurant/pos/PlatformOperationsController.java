@@ -75,6 +75,12 @@ public class PlatformOperationsController {
           and coalesce(o.created_at,r.created_at) < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)
         """;
 
+    // Day actions have no outlet. Match the recorded business date, including early starts.
+    private static final String DAY_AUDIT_FILTER = """
+        tenant_id=? and entity_type='BRANCH' and action in ('BUSINESS_DAY_START','BUSINESS_DAY_CLOSE')
+        and (details->>'date') between ?::text and ?::text
+        """;
+
     private static final String RESET_TRANSACTION_AUDIT_MATCH = """
         l.tenant_id=? and l.outlet_id=x.id and x.tenant_id=l.tenant_id and (
           (l.entity_type='QR_REQUEST' and l.entity_id in (""" + RESET_QR_IDS + """
@@ -226,9 +232,13 @@ public class PlatformOperationsController {
             if(orders>0) {
                 db.update("delete from orders o using outlets x where o.tenant_id=? and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
             }
-            db.update("update branch_days set report_body=null,mail_state='RESET' where tenant_id=? and business_date between ? and ? and report_body is not null",tenant,value.from(),value.to());
             if(inventoryResetCount(counts)>0) resetInventoryTransactions(tenant,value.from(),value.to());
-            String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", transaction audit entries="+counts.get("transactionAuditEntries")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements")+", bar entries="+counts.get("bar_entries");
+            // Run last. POS and QR selections above depend on the original overnight boundaries.
+            int dayEvents=db.update("delete from audit_log where "+DAY_AUDIT_FILTER,tenant,value.from().toString(),value.to().toString());
+            int days=db.update("delete from branch_days where tenant_id=? and business_date between ? and ?",tenant,value.from(),value.to());
+            counts.put("businessDays",days);
+            counts.put("businessDayEvents",dayEvents);
+            String auditReason=value.reason().strip()+"; days="+days+", day events="+dayEvents+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", transaction audit entries="+counts.get("transactionAuditEntries")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements")+", bar entries="+counts.get("bar_entries");
             audit(tenant,tenant,"TRANSACTION_RESET",auditReason.substring(0,Math.min(500,auditReason.length())));
             counts.put("from",value.from().toString()); counts.put("to",value.to().toString()); counts.put("reset",true);
             return counts;
@@ -370,6 +380,14 @@ public class PlatformOperationsController {
                 "select count(*) n from audit_log l join outlets x on x.tenant_id=l.tenant_id and x.id=l.outlet_id where "+RESET_TRANSACTION_AUDIT_MATCH,
                 tenant,tenant,from,to,from,to,from,to).get("n")).longValue();
         Map<String,Object> counts=new java.util.LinkedHashMap<>(Map.of("orders",orders,"bills",bills,"payments",payments,"kots",kots,"printJobs",printJobs,"qrRequests",qrRequests,"qrRequestLines",qrRequestLines,"transactionAuditEntries",transactionAuditEntries));
+        var days=db.one("""
+            select count(*) total,count(*) filter(where closed_at is null) unclosed
+            from branch_days where tenant_id=? and business_date between ? and ?
+            """,tenant,from,to);
+        counts.put("businessDays",days.get("total"));
+        counts.put("openBusinessDays",days.get("unclosed"));
+        counts.put("businessDayEvents",db.one("select count(*) n from audit_log where "+DAY_AUDIT_FILTER,
+            tenant,from.toString(),to.toString()).get("n"));
         counts.putAll(inventoryTransactionCounts(tenant,from,to));
         return counts;
     }

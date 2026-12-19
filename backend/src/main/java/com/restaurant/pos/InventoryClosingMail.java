@@ -51,7 +51,7 @@ public class InventoryClosingMail {
                     where d.tenant_id=? and s.tenant_id=d.tenant_id and s.branch_id=d.branch_id and s.recipient<>''
                       and b.tenant_id=s.tenant_id and b.id=s.branch_id
                       and d.attempts<3 and (d.mail_state='PENDING' or (d.mail_state='FAILED' and d.mail_at<now()-interval '5 minutes'))
-                    returning b.name,d.branch_id,d.business_date,d.report_body,s.recipient
+                    returning b.name,d.branch_id,d.business_date,d.report_body,s.recipient,d.mail_at::text claim_time
                     """,tenant));
                 for(var job:jobs){
                     var message=new SimpleMailMessage();
@@ -66,7 +66,8 @@ public class InventoryClosingMail {
                     db.asTenant(tenant,()->db.update("""
                         update branch_days set mail_state=?,report_body=case when ?='SENT' then null else report_body end
                         where tenant_id=? and branch_id=?::uuid and business_date=?::date
-                        """,result,result,tenant,job.get("branch_id"),job.get("business_date")));
+                          and mail_state='SENDING' and mail_at=?::timestamptz
+                        """,result,result,tenant,job.get("branch_id"),job.get("business_date"),job.get("claim_time")));
                 }
             } catch(Exception e){LOG.error("Business day delivery failed for {}",tenant,e);}
         }
