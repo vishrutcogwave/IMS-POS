@@ -22,6 +22,7 @@ public class BarController {
     }
 
     public record Line(@NotNull UUID itemId, @Min(1) @Max(1000000) BigDecimal bottles,
+        @PositiveOrZero @Max(1000000000000L) BigDecimal consumedMl, @PositiveOrZero @Max(1000000000000L) BigDecimal countedMl,
         @PositiveOrZero @Max(1000000000000L) BigDecimal fullBottles, @PositiveOrZero @Max(1000000000000L) BigDecimal looseMl,
         @PositiveOrZero @Max(1000000000000L) BigDecimal wasteMl, @PositiveOrZero Integer version, UUID entryId, Long expectedMl) {}
     public record Batch(@NotNull UUID branchId, @NotNull LocalDate date, @NotNull String kind,
@@ -128,7 +129,7 @@ public class BarController {
 
     private static long whole(BigDecimal value) {
         if(value==null || value.stripTrailingZeros().scale()>0)
-            throw new ApiException(422,"Enter whole numbers for full bottles, loose ml and waste.");
+            throw new ApiException(422,"Enter whole numbers for bar quantities.");
         return value.longValueExact();
     }
 
@@ -197,10 +198,27 @@ public class BarController {
             long waste=whole(Objects.requireNonNullElse(l.wasteMl(),BigDecimal.ZERO));
             if(waste!=((Number)old.getOrDefault("waste_ml",0)).longValue()) a.require("BAR_WASTE");
             if((edit || waste>0) && reason.isEmpty()) throw new ApiException(422,"Give a reason for waste or corrections.");
-            long full=whole(l.fullBottles()), loose=whole(l.looseMl());
-            long counted=full*capacity+loose;
-            long consumed=available-waste-counted;
-            if(consumed<0) throw new ApiException(409,"Closing stock plus waste exceeds available counter stock.");
+            // Keep accepting V65 counts from open clients while restoring both older entry methods.
+            boolean split=l.fullBottles()!=null || l.looseMl()!=null;
+            if((split?1:0)+(l.consumedMl()!=null?1:0)+(l.countedMl()!=null?1:0)!=1)
+                throw new ApiException(422,"Enter either consumption or physical closing stock.");
+            Long counted=null, loose=null;
+            if(split){
+                loose=whole(l.looseMl());
+                counted=whole(l.fullBottles())*capacity+loose;
+            } else if(l.countedMl()!=null) {
+                counted=whole(l.countedMl());
+            }
+            long consumed=counted==null?whole(l.consumedMl()):available-waste-counted;
+            if(consumed<0 || consumed+waste>available)
+                throw new ApiException(409,"Check consumption, waste and closing stock against available ml.");
+            // Preserve a V65 bottle breakdown when confirming or editing an unchanged count.
+            if(!split && old.get("loose_ml") instanceof Number priorLoose
+                    && old.get("counted_ml") instanceof Number priorCount
+                    && priorCount.longValue()==available-waste-consumed){
+                counted=priorCount.longValue();
+                loose=priorLoose.longValue();
+            }
             if(old.isEmpty()){
                 db.update("""
                     insert into bar_entries(tenant_id,id,branch_id,item_id,document_no,business_date,kind,draft,consumed_ml,waste_ml,counted_ml,loose_ml,reason,staff,created_by)
