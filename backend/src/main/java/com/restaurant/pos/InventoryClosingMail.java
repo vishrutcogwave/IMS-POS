@@ -18,14 +18,18 @@ public class InventoryClosingMail {
     private final DayEndEmailService config;
     private final JavaMailSender sender;
     private final String from;
+    private final ClosingReports reports;
+    private final com.fasterxml.jackson.databind.ObjectMapper mapper;
 
     public InventoryClosingMail(TenantJdbc db, BarController bar, DayEndEmailService config,
-                                JavaMailSender sender, @Value("${app.mail-from:}") String from) {
+                                JavaMailSender sender, ClosingReports reports, com.fasterxml.jackson.databind.ObjectMapper mapper, @Value("${app.mail-from:}") String from) {
         this.db=db;
         this.bar=bar;
         this.config=config;
         this.sender=sender;
         this.from=from;
+        this.reports=reports;
+        this.mapper=mapper.copy().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     }
 
     boolean configured(){return config.emailConfigured();}
@@ -39,7 +43,78 @@ public class InventoryClosingMail {
         return summary(bar.stock(tenant,branch,day,day),confirmed);
     }
 
-    @Scheduled(fixedDelay=15000)
+    static String addresses(String value){
+        if(value.isBlank())return "";
+        var addresses=new LinkedHashSet<String>();
+        for(String entry:value.split(",",-1)){
+            String address=entry.strip();
+            if(address.length()>254 || !address.matches("[^\\s,<>;@]+@[^\\s,<>;@]+\\.[^\\s,<>;@]+"))
+                throw new ApiException(422,"Enter valid email addresses separated by commas.");
+            try{new jakarta.mail.internet.InternetAddress(address,true).validate();}
+            catch(jakarta.mail.internet.AddressException ex){throw new ApiException(422,"Check the closing email addresses.");}
+            addresses.add(address.toLowerCase(Locale.ROOT));
+        }
+        if(addresses.size()>5)throw new ApiException(422,"Use up to five closing email addresses.");
+        return String.join(", ",addresses);
+    }
+
+    void test(String branch,String recipient){
+        if(!configured())throw new ApiException(503,"Server email is not configured.");
+        if(recipient.isBlank())throw new ApiException(422,"Save a recipient before sending a test.");
+        try{
+            var message=new SimpleMailMessage();
+            message.setFrom(from);
+            message.setBcc(addresses(recipient).split(", "));
+            message.setSubject("POS test email | "+branch.replaceAll("[\\r\\n]"," "));
+            message.setText("Your Business Day email test reached this mailbox. Closing reports include the Cash Sheet and Stock Report.");
+            sender.send(message);
+        }catch(Exception e){throw new ApiException(502,"Test email failed. Check SMTP settings and recipient addresses.");}
+    }
+
+    void queue(UUID tenant,UUID branch,LocalDate day,java.util.function.Supplier<Map<String,Object>> summary){
+        boolean enabled=Boolean.TRUE.equals(db.jdbc().queryForObject("""
+            select managed and email_enabled and recipient<>'' from inventory_day_settings where tenant_id=? and branch_id=?
+            """,Boolean.class,tenant,branch));
+        String body=null,status="OFF";
+        if(enabled){
+            // A report query failure must not roll back the closing transaction.
+            db.jdbc().execute("savepoint closing_reports");
+            try{
+                body=db.json(reports.capture(tenant,branch,day,summary.get()));
+                status="PENDING";
+            }catch(Exception ex){
+                db.jdbc().execute("rollback to savepoint closing_reports");
+                status="FAILED";
+                LOG.error("Report snapshot failed for {}",branch,ex);
+            }finally{db.jdbc().execute("release savepoint closing_reports");}
+        }
+        db.update("update branch_days set report_body=?,mail_state=? where tenant_id=? and branch_id=? and business_date=?",
+            body,status,tenant,branch,day);
+    }
+
+    void deliver(Map<String,Object> job)throws Exception{
+        String date=job.get("business_date").toString();
+        String body=job.get("report_body").toString();
+        var snapshot=body.startsWith("{")?mapper.readValue(body,ClosingReports.Snapshot.class):null;
+        var message=sender.createMimeMessage();
+        var helper=new org.springframework.mail.javamail.MimeMessageHelper(message,true,"UTF-8");
+        helper.setFrom(from);
+        helper.setBcc(addresses(job.get("recipient").toString()).split(", "));
+        helper.setSubject("Business day closing | "+job.get("name").toString().replaceAll("[\\r\\n]"," ")+" | "+date);
+        // An already queued pre-upgrade message has only its original text snapshot.
+        if(snapshot==null){
+            helper.setText(body);
+            sender.send(message);
+            return;
+        }
+        helper.setText(snapshot.message());
+        String type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        helper.addAttachment("Cash-Sheet-"+date+".xlsx",new org.springframework.core.io.ByteArrayResource(ClosingWorkbook.excel(snapshot.cash())),type);
+        helper.addAttachment("Stock-Report-"+date+".xlsx",new org.springframework.core.io.ByteArrayResource(ClosingWorkbook.excel(snapshot.stock())),type);
+        sender.send(message);
+    }
+
+    @Scheduled(fixedDelayString="${app.closing-mail.poll-ms:15000}")
     public void poll(){
         if(!configured())return;
         for(var tenantRow:db.list("select id from tenants")){
@@ -48,19 +123,14 @@ public class InventoryClosingMail {
                 var jobs=db.asTenant(tenant,()->db.list("""
                     update branch_days d set mail_state='SENDING',mail_at=now(),attempts=attempts+1
                     from inventory_day_settings s, branches b
-                    where d.tenant_id=? and s.tenant_id=d.tenant_id and s.branch_id=d.branch_id and s.recipient<>''
+                    where d.tenant_id=? and s.tenant_id=d.tenant_id and s.branch_id=d.branch_id and s.managed and s.email_enabled and d.report_body is not null and s.recipient<>''
                       and b.tenant_id=s.tenant_id and b.id=s.branch_id
                       and d.attempts<3 and (d.mail_state='PENDING' or (d.mail_state='FAILED' and d.mail_at<now()-interval '5 minutes'))
                     returning b.name,d.branch_id,d.business_date,d.report_body,s.recipient,d.mail_at::text claim_time
                     """,tenant));
                 for(var job:jobs){
-                    var message=new SimpleMailMessage();
-                    message.setFrom(from);
-                    message.setTo(job.get("recipient").toString());
-                    message.setSubject("Business day closing | "+job.get("name").toString().replaceAll("[\\r\\n]"," ")+" | "+job.get("business_date"));
-                    message.setText(job.get("report_body").toString());
                     String status;
-                    try{sender.send(message);status="SENT";}
+                    try{deliver(job);status="SENT";}
                     catch(Exception e){status="FAILED";LOG.warn("Day email failed for {}",job.get("branch_id"));}
                     String result=status;
                     db.asTenant(tenant,()->db.update("""

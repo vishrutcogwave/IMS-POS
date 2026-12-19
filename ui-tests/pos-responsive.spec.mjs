@@ -113,47 +113,46 @@ test('owner dashboard separates live floor from sales and stays responsive', asy
   }
 });
 
-test('day-end email time window and manual range dialog fit narrow screens', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const pageErrors = [];
-  page.on('pageerror', error => pageErrors.push(error.message));
-  await signIn(page);
-  await openPage(page, 'Masters');
-  await page.getByRole('button', { name: 'Day-End Email', exact: true }).click();
-  await expect(page.getByRole('heading', { name: /Day-end email/ })).toBeVisible();
-
-  const automatic = page.getByRole('checkbox', { name: 'Automatically email the branch report every day' });
-  await automatic.check();
-  const start = page.getByLabel('Report start time · branch local');
-  const end = page.getByLabel('Report end time · branch local');
-  await start.fill('21:00');
-  await end.fill('13:00');
-  await expect(page.getByText(/continues through midnight into the next day/)).toBeVisible();
-
-  for (const width of [320, 390, 768, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    for (const control of [start, end]) {
-      const box = await control.boundingBox();
-      expect(box, 'scheduled time control has a visible box').not.toBeNull();
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
+test('Business Day centralizes test mail, automatic reports and failed delivery retries', async ({page})=>{
+  const actions=[];
+  const day={name:'QA',managed:true,active:false,closing_time:'03:00',business_date:'2026-12-19',next_date:'2026-12-20',email_configured:true,recipient:'',email_enabled:false,history:[]};
+  await page.route('**/api/business-day**',route=>{
+    const req=route.request(),url=new URL(req.url());
+    if(url.pathname.endsWith('/test-email')){
+      actions.push('TEST');
+      return route.fulfill({json:{status:'SENT'}});
     }
+    if(req.method()==='POST'){
+      const data=req.postDataJSON();
+      actions.push(data.action);
+      if(data.action==='SETTINGS'){
+        day.email_enabled=data.emailEnabled;
+        day.recipient=data.recipient;
+        day.history=[{business_date:'2026-12-18',opened_at:'2026-12-18T05:00Z',closed_at:'2026-12-18T20:00Z',mail_state:'FAILED'}];
+      }else day.history[0].mail_state='SENT';
+    }else day.branch_id=url.searchParams.get('branchId');
+    return route.fulfill({json:day});
+  });
+  page.on('dialog',dialog=>dialog.accept());
+  await page.setViewportSize({width:1440,height:900});
+  await signIn(page);
+  await openPage(page,'Masters');
+  await expect(page.getByRole('button',{name:'Day-End Email'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Business Day',exact:true}).click();
+  await page.getByLabel('Send closing reports by email').check();
+  await page.getByLabel('Recipient emails').fill('qa@example.test,owner@example.test');
+  const send=page.getByRole('button',{name:'Send test email'});
+  await expect(send).toBeDisabled();
+  await page.getByRole('button',{name:'Save business day settings'}).click();
+  await send.click();
+  await expect(page.getByText(/Mail server accepted/)).toBeVisible();
+  for(const width of [320,390,768,1440]){
+    await page.setViewportSize({width,height:900});
+    await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(width+1);
   }
-
-  await automatic.uncheck();
-  await page.getByRole('button', { name: 'Close Branch & Email' }).click();
-  await expect(page.getByRole('heading', { name: 'Close branch and email report?' })).toBeVisible();
-  for (const width of [320, 390, 768]) {
-    await page.setViewportSize({ width, height: 900 });
-    await expect.poll(() => documentWidth(page)).toBeLessThanOrEqual(width + 1);
-    const dialog = page.getByRole('dialog');
-    const box = await dialog.boundingBox();
-    expect(box, 'manual email dialog has a visible box').not.toBeNull();
-    expect(box.x).toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
-  }
-  expect(pageErrors, 'browser runtime errors').toEqual([]);
+  await page.getByRole('button',{name:'Retry email'}).click();
+  await expect(page.getByText('SENT',{exact:true})).toBeVisible();
+  expect(actions).toEqual(['SETTINGS','TEST','RETRY']);
 });
 
 async function documentWidth(page) {
@@ -245,7 +244,7 @@ async function checkPanels(page, name) {
 test('all Masters sections stay within the viewport on mobile and desktop', async ({ page }) => {
   const settings = [
     'Branches & outlets', 'Tables', 'Customer page', 'Groups', 'Categories', 'Items', 'Units', 'Taxes',
-    'Service charges', 'Payment methods', 'Stewards', 'NC Departments', 'Print Rules', 'Day-End Email', 'Business Day',
+    'Service charges', 'Payment methods', 'Stewards', 'NC Departments', 'Print Rules', 'Business Day',
     'Branch logins & permissions', 'Business',
   ];
   await page.setViewportSize({ width: 320, height: 900 });

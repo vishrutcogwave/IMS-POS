@@ -1971,6 +1971,14 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal((await ok(resetOwner,dayPath)).managed,false);
   assert.equal((await request(receiver,dayUrl,configure)).status,403);
   assert.equal((await request(resetOwner,dayUrl,{...configure,closingTime:'27:00'})).status,400);
+  assert.equal((await request(receiver,dayUrl+'/test-email?branchId='+resetBranchId,{})).status,403);
+  assert.equal((await request(receiver,dayUrl,{action:'RETRY',branchId:resetBranchId,date:barDate})).status,403);
+  assert.equal((await request(resetOwner,dayUrl,{...configure,emailEnabled:true,recipient:''})).status,422);
+  assert.equal((await request(resetOwner,dayUrl,{...configure,emailEnabled:true,recipient:'bad-address'})).status,422);
+  const savedContacts=await ok(resetOwner,dayUrl,{...configure,emailEnabled:false,recipient:'first@example.test, second@example.test, FIRST@example.test'});
+  assert.equal(savedContacts.recipient,'first@example.test, second@example.test');
+  assert.equal(savedContacts.email_enabled,false);
+  assert.equal((await ok(receiver,dayPath)).recipient,undefined);
   const closed=await ok(resetOwner,dayUrl,configure);
   assert.equal(closed.active,false);
   const startDay={branchId:resetBranchId,action:'START',date:closed.next_date};

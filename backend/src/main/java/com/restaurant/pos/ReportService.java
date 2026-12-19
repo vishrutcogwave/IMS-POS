@@ -32,6 +32,14 @@ public class ReportService {
     private Query query(Actor a,UUID outlet,String type,String from,String to) {
         return queryInternal(a,outlet,false,null,type,from,to);
     }
+    List<Map<String,Object>> closingCashSheet(UUID tenant,UUID branch,LocalDate day) {
+        Actor service=new Actor(tenant,tenant,"OWNER","Business Day","");
+        Query q=branchQuery(service,branch.toString(),"chance-sheet",day.toString(),day.toString());
+        return db.list("select c.*,b.discount,b.total-b.round_off_amount-b.subtotal+b.discount-b.tax as charges from ("+
+            q.sql()+") c join bills b on b.id=c.id and b.tenant_id=? order by c.outlet,c.time,c.bill_number",
+            java.util.stream.Stream.concat(Arrays.stream(q.args()),java.util.stream.Stream.of(tenant)).toArray());
+    }
+
     private Query branchQuery(Actor a,String branchId,String type,String from,String to) {
         return queryInternal(a,null,true,branchId,type,from,to);
     }

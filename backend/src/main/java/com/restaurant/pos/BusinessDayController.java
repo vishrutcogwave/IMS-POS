@@ -23,7 +23,7 @@ public class BusinessDayController {
 
     record Change(@NotNull UUID branchId,@NotNull String action,LocalDate date,
         @Pattern(regexp="(?:[01][0-9]|2[0-3]):[0-5][0-9]") String closingTime,
-        @Email @Size(max=254) String recipient,Boolean managed) {}
+        @Size(max=1280) String recipient,Boolean managed,Boolean emailEnabled) {}
 
     static LocalDate next(LocalDate today,LocalDate last){
         return last==null || last.isBefore(today)?today:last.plusDays(1);
@@ -50,7 +50,7 @@ public class BusinessDayController {
         var data=db.one("""
             select b.id branch_id,b.name,coalesce(s.managed,false) managed,
               to_char(time '00:00'+make_interval(mins=>coalesce(s.closing_minutes,180)),'HH24:MI') closing_time,
-              coalesce(s.recipient,'') recipient,d.business_date last_day,d.deadline,d.opened_at,d.opened_by,
+              coalesce(s.email_enabled,false) email_enabled,coalesce(s.recipient,'') recipient,d.business_date last_day,d.deadline,d.opened_at,d.opened_by,
               d.closed_at,d.closed_by,coalesce(s.managed and d.closed_at is null and d.deadline>clock_timestamp(),false) as active
             from branches b left join inventory_day_settings s on s.tenant_id=b.tenant_id and s.branch_id=b.id
             left join lateral (select * from branch_days where tenant_id=b.tenant_id and branch_id=b.id order by business_date desc limit 1) d on true
@@ -80,6 +80,18 @@ public class BusinessDayController {
         return data;
     }
 
+    @PostMapping("/test-email")
+    public Map<String,String> testEmail(@RequestParam UUID branchId){
+        Actor a=Actor.current();
+        if(!"OWNER".equals(a.role()))throw new ApiException(403,"Only owners can send test emails.");
+        var saved=db.tx(a,()->{
+            inventory.requireBranch(a,branchId);
+            return state(a,branchId,false);
+        });
+        mail.test(saved.get("name").toString(),saved.get("recipient").toString());
+        return Map.of("status","SENT");
+    }
+
     @PostMapping
     public Map<String,Object> change(@Valid @RequestBody Change c){
         Actor a=Actor.current();
@@ -100,14 +112,33 @@ public class BusinessDayController {
                     throw new ApiException(409,"Wait until the calendar reaches the last opened date.");
                 if(c.managed()&&db.jdbc().queryForObject("select exists(select 1 from outlets where tenant_id=? and branch_id=? and timezone not in ('Asia/Kolkata','Asia/Calcutta'))",Boolean.class,tenant,branch))
                     throw new ApiException(422,"Business day management requires IST outlets.");
-                if(!c.recipient().equals(data.get("recipient")))
+                String recipient=InventoryClosingMail.addresses(c.recipient());
+                boolean send=c.emailEnabled()==null?!recipient.isEmpty():c.emailEnabled();
+                if(send && recipient.isEmpty())throw new ApiException(422,"Add a recipient for closing reports.");
+                if(!send||!c.managed()||!recipient.equals(data.get("recipient")))
                     db.update("update branch_days set report_body=null,mail_state='OFF' where tenant_id=? and branch_id=? and mail_state in ('PENDING','FAILED')",tenant,branch);
                 db.update("""
-                    insert into inventory_day_settings(tenant_id,branch_id,managed,closing_minutes,recipient,next_day)
-                    values(?,?,?,?,?,current_date) on conflict(tenant_id,branch_id) do update
-                    set managed=excluded.managed,closing_minutes=excluded.closing_minutes,recipient=excluded.recipient
-                    """,tenant,branch,c.managed(),LocalTime.parse(c.closingTime()).toSecondOfDay()/60,c.recipient());
+                    insert into inventory_day_settings(tenant_id,branch_id,managed,closing_minutes,recipient,email_enabled,next_day)
+                    values(?,?,?,?,?,?,current_date) on conflict(tenant_id,branch_id) do update
+                    set managed=excluded.managed,closing_minutes=excluded.closing_minutes,recipient=excluded.recipient,email_enabled=excluded.email_enabled
+                    """,tenant,branch,c.managed(),LocalTime.parse(c.closingTime()).toSecondOfDay()/60,recipient,send);
                 db.audit(a,null,"BUSINESS_DAY_SETTINGS","BRANCH",branch,"",Map.of("enabled",c.managed(),"time",c.closingTime()));
+            }else if("RETRY".equals(c.action())){
+                if(!"OWNER".equals(a.role()))throw new ApiException(403,"Only owners can retry closing reports.");
+                if(!managed||!Boolean.TRUE.equals(data.get("email_enabled"))||!mail.configured())
+                    throw new ApiException(409,"Enable and configure closing email before retrying.");
+                var failed=db.list("""
+                    select report_body from branch_days where tenant_id=? and branch_id=? and business_date=?
+                      and closed_at is not null and mail_state='FAILED' for update
+                    """,tenant,branch,c.date());
+                if(failed.isEmpty())throw new ApiException(409,"Only failed deliveries can be retried.");
+                if(failed.getFirst().get("report_body")==null)
+                    mail.queue(tenant,branch,c.date(),()->summary(tenant,branch,c.date()));
+                db.update("""
+                    update branch_days set attempts=0,mail_state='PENDING',mail_at=null
+                    where tenant_id=? and branch_id=? and business_date=? and report_body is not null
+                    """,tenant,branch,c.date());
+                db.audit(a,null,"CLOSING_EMAIL_RETRY","BRANCH",branch,"",Map.of("date",c.date().toString()));
             }else{
                 if(!managed||c.date()==null)throw new ApiException(409,"Enable business day management and choose a date.");
                 if("START".equals(c.action())){
@@ -155,31 +186,7 @@ public class BusinessDayController {
               and (not ? or deadline<=clock_timestamp())
             """,staff,tenant,branch,day,automatic);
         if(rows!=1)return;
-        var totals=summary(tenant,branch,day);
-        StringBuilder body=new StringBuilder("Business day "+day+"\n");
-        totals.forEach((key,value)->body.append(key.replace('_',' ')).append(": ").append(value).append('\n'));
-        for(var row:db.list("""
-            select p.method,sum(p.amount) amount from (select tenant_id,bill_id,method,amount,created_at,reversed_at from payments union all select tenant_id,bill_id,method,delta,created_at,null::timestamptz from bill_adjustments) p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id
-            join outlets o on o.tenant_id=b.tenant_id and o.id=b.outlet_id
-            join branch_days d on d.tenant_id=o.tenant_id and d.branch_id=o.branch_id
-            where d.tenant_id=? and d.branch_id=? and d.business_date=? and p.reversed_at is null
-            and p.created_at>=pos_boundary(d.tenant_id,d.branch_id,d.business_date,o.timezone) and p.created_at<d.closed_at group by p.method
-            """,tenant,branch,day))body.append(row.get("method")).append(": ").append(row.get("amount")).append('\n');
-        if(Boolean.TRUE.equals(db.one("select inventory_enabled from tenants where id=?",tenant).get("inventory_enabled"))){
-            body.append("\n").append(mail.balances(tenant,branch,day));
-            body.append("\n\nKITCHEN\n");
-            for(var i:db.list("""
-                select i.name,i.base_unit,coalesce(sum(m.quantity_delta),0) balance from inventory_items i
-                left join inventory_movements m on m.tenant_id=i.tenant_id and m.inventory_item_id=i.id and m.branch_id=? and m.business_date<=?
-                where i.tenant_id=? and i.bottle_ml is null group by i.id,i.name,i.base_unit order by i.name
-                """,branch,day,tenant))body.append(i.get("name")).append(": ").append(i.get("balance")).append(" ").append(i.get("base_unit")).append('\n');
-        }
-        db.update("""
-            update branch_days d set mail_state=case when s.recipient='' then 'OFF' else 'PENDING' end,
-              report_body=case when s.recipient<>'' then ? end
-            from inventory_day_settings s where d.tenant_id=? and d.branch_id=? and d.business_date=?
-              and s.tenant_id=d.tenant_id and s.branch_id=d.branch_id
-            """,body.toString(),tenant,branch,day);
+        mail.queue(tenant,branch,day,()->summary(tenant,branch,day));
     }
 
     @Scheduled(fixedDelay=15000)

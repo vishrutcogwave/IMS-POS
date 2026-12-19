@@ -21,6 +21,10 @@ Preview the selected dates across all branches before confirming. Reset removes 
 
 ## Closing report
 
-The optional closing address replaces the scheduled branch sales email while manual opening is enabled. Leaving it blank turns off automatic closing emails for that branch. Configure SMTP on the server. Check the last 30 sessions under Business Day for opening, closing and mail status.
+In Masters > Business Day, choose a branch and enable Send closing reports by email. Enter up to five comma-separated recipients and save. Use Send test email to check the saved addresses. The test sends a short message without sales data. SENT means the SMTP server accepted the message. Check the inbox and spam folder to confirm delivery.
 
-The report captures the balances posted at close. Unconfirmed counter balances exclude drafts. Corrections after closing do not revise mail already sent. A failed SMTP send is retried up to twice, at least five minutes apart. Changing the address cancels pending and failed deliveries to the previous address.
+V68 retires the separate scheduled sales email. Existing Business Day recipients take priority. A branch with no closing address inherits its previous Day-End Email addresses. Check the email switch and enable manual opening before relying on closing reports. The former fixed schedule no longer sends email.
+
+Manual and automatic closing queue the Cash Sheet and Stock Report workbooks together. Cash Sheet includes open bills for that date and paid bills by settlement date. Payments and collections exclude pending amounts. Stock separates Kitchen, Main Bar and Bar Counter. Same-day opening entries appear in adjustments. Counter balances exclude drafts and mark unconfirmed counts.
+
+The last 30 sessions show delivery status. SMTP failures retry twice at five-minute intervals. Owners can retry failed reports from history. If a snapshot could not be prepared at close, retry builds it from the records then available. Changing recipients or disabling reports cancels queued and failed deliveries. Pre-upgrade messages already queued keep their original text format.

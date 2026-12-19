@@ -1,5 +1,5 @@
 import { pcPrinting, type ClaimedJob, type PrintResult } from './pcPrinting';
-import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, DayEndEmailSetting, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, TableBillOption, TableImportPreview, Tenant } from './types';
+import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, TableBillOption, TableImportPreview, Tenant } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code = 'NETWORK_ERROR', public requestId?: string,
@@ -136,10 +136,7 @@ export const api = {
       billBeforePayment: policy.bill_before_payment, receiptAfterSettlement: policy.receipt_after_settlement,
     }),
   deleteStructure: (kind: 'branches' | 'outlets', id: ID) => request<{ ok: boolean }>(`/settings/${kind}/${id}`, 'DELETE'),
-  saveDayEndEmailSettings: (branchId: ID, recipients: string[], scheduled: boolean, startTime: string, endTime: string) =>
-    request<DayEndEmailSetting>(`/settings/branches/${branchId}/day-end-email`, 'PUT', { recipients, scheduled, startTime, endTime }),
-  sendDayEndEmail: (branchId: ID, startAt: string, endAt: string) =>
-    request<{ status: 'SENT'; startAt: string; endAt: string; branchId: ID; branchName: string; recipients: string[] }>(`/reports/day-end/branches/${branchId}/send`, 'POST', { startAt, endAt }),
+  testClosingEmail:(branchId:string)=>request<{status:string}>('/business-day/test-email'+query({branchId}),'POST',{}),
   qrCodes: (outletId: ID) => request<any[]>(`/qr/codes${query({ outletId })}`),
   qrCodeLink: (id: ID) => request<{ url: string }>(`/qr/codes/${id}/link`),
   createQrCode: (outletId: ID, tableId: ID) => request<{ id: ID; tableId: ID; url: string }>('/qr/codes','POST',{ outletId,tableId }),

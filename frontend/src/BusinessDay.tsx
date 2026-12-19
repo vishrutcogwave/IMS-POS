@@ -5,7 +5,7 @@ import {Button,Field,Modal,LoadError,Loading,useAction,useLoad,useWorkspace,Busi
 type History={business_date:string;opened_at:string;opened_by:string;closed_at?:string;closed_by?:string;mail_state?:string};
 export type Day={
   branch_id:string;name:string;managed:boolean;active:boolean;closing_time:string;business_date:string;next_date:string;
-  deadline?:string;may_start:boolean;recipient?:string;email_configured?:boolean;history?:History[];
+  deadline?:string;may_start:boolean;recipient?:string;email_configured?:boolean;email_enabled?:boolean;history?:History[];
   summary?:Record<string,number>;balances?:string;
 };
 const stamp=(value:string)=>new Date(value).toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Kolkata'});
@@ -58,18 +58,33 @@ function DayPanel({branch,settings,onDone}:{branch:string;settings?:boolean;onDo
   const [enabled,setEnabled]=useState<boolean>();
   const [time,setTime]=useState<string>();
   const [email,setEmail]=useState<string>();
+  const [send,setSend]=useState<boolean>();
   const action=useAction(reload);
+  const pending=d?.history?.some(h=>h.mail_state==='PENDING'||h.mail_state==='SENDING');
+  useEffect(()=>{
+    if(!pending)return;
+    const timer=setInterval(reload,10000);
+    return ()=>clearInterval(timer);
+  },[pending,reload]);
   if(error)return <LoadError error={error} retry={reload}/>;
   if(!d)return <Loading/>;
   const day=d;
   const managed=enabled??day.managed;
+  const recipients=(email??day.recipient??'').trim();
+  const mailOn=send??day.email_enabled??false;
+  const saved=recipients===(day.recipient??'') && mailOn===!!day.email_enabled && managed===day.managed;
+  async function retry(date:string){
+    if(!window.confirm('Retry the closing reports for '+date+' to the saved recipients?'))return;
+    const result=await action.run(()=>api.changeDay({branchId:branch,action:'RETRY',date}),'Retry requested.');
+    if(result)setData(result);
+  }
   async function apply(kind:'START'|'CLOSE'|'SETTINGS'){
     const date=kind==='START'?day.next_date:day.business_date;
     const prompt=kind==='SETTINGS'?(managed?'Enable manual opening for this branch? Operations require an open day.':'Use calendar days and allow transactions without opening a day?'):
       (kind==='START'?'Start ':'Close ')+day.name+' for '+date+'? '+(kind==='CLOSE'?'Running orders and unpaid bills will remain pending.':'Check the date before continuing.');
     if(!window.confirm(prompt))return;
-    const result=await action.run(()=>api.changeDay({branchId:branch,action:kind,date,...(kind==='SETTINGS'?{managed,closingTime:time??day.closing_time,recipient:(email??day.recipient??'').trim()}:{})}),'Business day updated.');
-    if(result){setData(result);changed();onDone?.();}
+    const result=await action.run(()=>api.changeDay({branchId:branch,action:kind,date,...(kind==='SETTINGS'?{managed,closingTime:time??day.closing_time,recipient:recipients,emailEnabled:mailOn}:{})}),'Business day updated.');
+    if(result){setEmail(undefined);setSend(undefined);setData(result);changed();onDone?.();}
   }
   return <div style={{display:'grid',gap:'1rem',minWidth:0}}>
     {settings&&<form onSubmit={e=>{e.preventDefault();void apply('SETTINGS');}}>
@@ -77,9 +92,16 @@ function DayPanel({branch,settings,onDone}:{branch:string;settings?:boolean;onDo
       <label><input type="checkbox" checked={managed} disabled={day.active} onChange={e=>setEnabled(e.target.checked)}/> Require manual day opening</label>
       <p>Enabling pauses transactions until you start a day. Close early or let the system close automatically the following morning. Close the active day before changing the schedule.</p>
       <Field label="Automatic closing time (IST)"><input type="time" required disabled={day.active} value={time??day.closing_time} onChange={e=>setTime(e.target.value)}/></Field>
-      <Field label="Closing report email (optional)"><input type="email" maxLength={254} value={email??day.recipient??''} onChange={e=>setEmail(e.target.value)}/></Field>
-      <p>While enabled, this replaces the scheduled sales email. Enter the owner's email for sales, collections, pending orders and inventory at close. Leave blank to disable delivery.</p>
-      {!day.email_configured&&<p>Server email is not configured.</p>}
+      <fieldset style={{minWidth:0,display:'grid',gap:12,marginBlock:16}}>
+        <legend>Closing reports</legend>
+        <label><input type="checkbox" checked={mailOn} disabled={!managed} onChange={e=>setSend(e.target.checked)}/> Send closing reports by email</label>
+        <p>Each manual or automatic close sends one email with the Cash Sheet and Stock Report in Excel. Enable manual day opening to use closing reports.</p>
+        <Field label="Recipient emails" hint="Separate up to five addresses with commas. Save before testing."><input type="email" multiple required={managed&&mailOn} maxLength={1280} value={email??day.recipient??''} onChange={e=>setEmail(e.target.value)}/></Field>
+        {!day.email_configured&&<p>Server email is not configured.</p>}
+        <Button type="button" className="secondary" disabled={action.busy||!day.email_configured||!saved||!recipients} onClick={()=>{
+          if(window.confirm('Send a test message to '+recipients+'?'))void action.run(()=>api.testClosingEmail(branch),'Mail server accepted the test. Check the inbox and spam folder.');
+        }}>Send test email</Button>
+      </fieldset>
       <Button type="submit" disabled={action.busy}>Save business day settings</Button>
     </form>}
     {day.managed&&<>
@@ -93,6 +115,8 @@ function DayPanel({branch,settings,onDone}:{branch:string;settings?:boolean;onDo
     {action.feedback}
     <Button className="subtle" onClick={reload}>Refresh day status</Button>
     {day.history?.map(h=><div key={h.business_date}><strong>{h.business_date}</strong><p>Opened by {h.opened_by} · {stamp(h.opened_at)}</p>
-      {h.closed_at&&<p>Closed by {h.closed_by} · {stamp(h.closed_at)} · Email {h.mail_state}</p>}</div>)}
+      {h.closed_at&&<p>Closed by {h.closed_by} · {stamp(h.closed_at)} · Email <strong style={{color:h.mail_state==='FAILED'?'#a32222':h.mail_state==='SENT'?'#146643':'inherit'}}>{h.mail_state}</strong></p>}
+      {settings&&h.mail_state==='FAILED'&&<Button disabled={action.busy||!saved||!day.email_configured||!day.email_enabled} onClick={()=>void retry(h.business_date)}>Retry email</Button>}
+    </div>)}
   </div>;
 }

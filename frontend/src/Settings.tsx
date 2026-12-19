@@ -1,7 +1,7 @@
 import { DaySettings } from './BusinessDay';
 import { useState } from 'react';
 import { SectionPicker, SearchableChoice } from './ResponsiveSections';
-import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText, CreditCard, Images } from 'lucide-react';
+import { Building2, ChefHat, FilePenLine, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText, CreditCard, Images } from 'lucide-react';
 import { api } from './api';
 import { categoryGroupIds, itemCategoryIds } from './types';
 import { MasterDelete } from './MasterDelete';
@@ -11,7 +11,6 @@ import { discountLimitText } from './discount';
 import { Badge, Button, CheckField, Empty, Field, label, LoadError, Loading, Modal, number, PageHeader, PaginatedRows, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
 import { ItemWorkbookActions, MenuMasterPage } from './MenuMasters';
-import { DayEndEmailSettingsPage } from './DayEndEmailSettings';
 import { PrintPoliciesPage } from './PrintPolicies';
 
 function permissionName(permission: Permission) {
@@ -40,7 +39,7 @@ import { BillChargeMasters } from './BillChargeMasters';
 import { CustomerPageMaster } from './CustomerPageMaster';
 import { TableWorkbookActions } from './TableWorkbookActions';
 
-type SettingsTab = 'business-day' | 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'customer-page' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies' | 'payment-methods';
+type SettingsTab = 'business-day' | 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'customer-page' | 'team' | 'stewards' | 'nc-departments' | 'print-policies' | 'payment-methods';
 const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'outlets', title: 'Branches & outlets', Icon: Building2 },
   { id: 'tables', title: 'Tables', Icon: MapPin },
@@ -56,7 +55,6 @@ const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'nc-departments', title: 'NC Departments', Icon: Building2 },
   { id: 'print-policies', title: 'Print Rules', Icon: Printer },
   { id: 'business-day', title: 'Business Day', Icon: Store },
-  { id: 'day-end-email', title: 'Day-End Email', Icon: Mail },
   { id: 'team', title: 'Branch logins & permissions', Icon: Users },
   { id: 'business', title: 'Business', Icon: Store },
 ];
@@ -97,7 +95,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     if (!edit?.entity && id && edit?.kind === 'categories') { setItemCategory(id); setTab('items'); }
   };
   if (!can('SETTINGS')) return <Empty title="Settings are restricted" text="Your login does not have permission to manage restaurant configuration." />;
-  return <div className="page"><PageHeader title="Masters" description="Manage branches, outlets, tables, menus, and staff." actions={<Refresh onClick={state.reload} busy={state.loading} />} /><SectionPicker label="Master section" value={tab} choices={tabs.filter(t => (t.id !== 'team' || can('USERS')) && (!['business-day','day-end-email'].includes(t.id) || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(t => ({ value: t.id, label: t.title, disabled: outletTabs.includes(t.id) && !outletId }))} onChange={value => setTab(value as SettingsTab)} /><div className="settings-tabs tabs">{tabs.filter(t => (t.id !== 'team' || can('USERS')) && (!['business-day','day-end-email'].includes(t.id) || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(({ id, title, Icon }) => <button key={id} className={tab === id ? 'active' : ''} disabled={outletTabs.includes(id) && !outletId} onClick={() => setTab(id)}><Icon size={17} />{title}</button>)}</div>{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !data ? <Loading /> : data && <>
+  return <div className="page"><PageHeader title="Masters" description="Manage branches, outlets, tables, menus, and staff." actions={<Refresh onClick={state.reload} busy={state.loading} />} /><SectionPicker label="Master section" value={tab} choices={tabs.filter(t => (t.id !== 'team' || can('USERS')) && (t.id !== 'business-day' || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(t => ({ value: t.id, label: t.title, disabled: outletTabs.includes(t.id) && !outletId }))} onChange={value => setTab(value as SettingsTab)} /><div className="settings-tabs tabs">{tabs.filter(t => (t.id !== 'team' || can('USERS')) && (t.id !== 'business-day' || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(({ id, title, Icon }) => <button key={id} className={tab === id ? 'active' : ''} disabled={outletTabs.includes(id) && !outletId} onClick={() => setTab(id)}><Icon size={17} />{title}</button>)}</div>{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !data ? <Loading /> : data && <>
     {outletTabs.includes(tab) && selectedOutlet && <section className="card masters-outlet">
       <Field label="Setup outlet"><select aria-label="Setup outlet" value={outletId}
         onChange={event => { onOutletChange(event.target.value); setItemCategory(''); setTableSection(''); setItemSearch(''); setTableSearch(''); }}>
@@ -108,7 +106,6 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     {tab === 'business' && <BusinessForm key={data.tenant.id} data={data} canManageRounding={session.user.role === 'OWNER'} onSaved={saved} />}
     {tab === 'payment-methods' && session.user.role === 'OWNER' && <PaymentMethodsPage branches={data.branches} methods={data.paymentMethods || []} onSaved={saved} />}
     {tab === 'business-day' && <DaySettings branches={data.branches}/>}
-    {tab === 'day-end-email' && <DayEndEmailSettingsPage key={tab} branches={data.branches} outlets={data.outlets} activeBranchId={selectedOutlet?.branch_id || 'ALL'} settings={data.dayEndEmailSettings || []} deliveries={data.dayEndEmailDeliveries || []} emailConfigured={data.emailConfigured === true} onSaved={saved} />}
     {tab === 'print-policies' && <PrintPoliciesPage key={selectedOutlet?.branch_id || data.branches[0]?.id} branches={data.branches} outlets={data.outlets} initialBranchId={selectedOutlet?.branch_id} policies={data.branchPrintPolicies || []} onSaved={saved} />}
     {tab === 'customer-page' && selectedOutlet && <CustomerPageMaster key={outletId} outletId={outletId} outletName={selectedOutlet.name} />}
     {tab === 'outlets' && <div className="settings-two-columns"><section className="card"><div className="section-heading"><div><h2>Branches</h2><p>Business locations</p></div>{session.user.role === 'OWNER' && <Button className="secondary" onClick={() => open('branches')}><Plus size={16} />Add branch</Button>}</div>{data.branches.length ? <div className="entity-list">{data.branches.map(branch => <div key={branch.id}><span className="entity-icon"><Building2 size={22} /></span><div><h3>{branch.name}</h3><p>{branch.address || 'No address provided'}</p></div><Badge>{data.outlets.filter(o => o.branch_id === branch.id).length} outlets</Badge>{session.user.role === 'OWNER' && <div className="heading-actions">{editButton('branches', branch)}<StructureDelete kind="branches" id={branch.id} name={branch.name} onDeleted={saved} /></div>}</div>)}</div> : <Empty title="No branches yet" text="Add a branch, then configure its outlets." />}</section><section className="card"><div className="section-heading"><div><h2>Service outlets</h2><p>Only accessible outlets are shown</p></div>{session.user.role === 'OWNER' && <Button onClick={() => open('outlets')} disabled={!data.branches.length}><Plus size={16} />Add outlet</Button>}</div>{data.outlets.map(outlet => <div className="outlet-setting" key={outlet.id}><div className="section-heading"><div><h3>{outlet.name}{outlet.id === outletId && <Badge>Current</Badge>}</h3><p>{data.branches.find(b => b.id === outlet.branch_id)?.name}</p></div><div className="heading-actions"><Button className="secondary" onClick={() => configureOutlet(outlet.id)}>Set up outlet</Button>{editButton('outlets', outlet)}{session.user.role === 'OWNER' && <StructureDelete kind="outlets" id={outlet.id} name={outlet.name} onDeleted={saved} />}</div></div><div className="permission-list">{outlet.service_modes?.map(m => <Badge key={m}>{label(m)}</Badge>)}</div><p className="small-text muted">{(data.branches.find(b => b.id === outlet.branch_id)?.payment_methods || outlet.payment_methods || []).map(m => outlet.payment_method_labels?.[m] || data.paymentMethods?.find(pm => pm.code === m)?.name || label(m)).join(' · ')} · Branch-wide payment methods<br />{outlet.currency} · {outlet.timezone}</p></div>)}</section></div>}

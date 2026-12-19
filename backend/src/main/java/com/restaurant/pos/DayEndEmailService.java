@@ -20,7 +20,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
-import org.springframework.scheduling.annotation.Scheduled;
+
 import org.springframework.stereotype.Service;
 import static com.restaurant.pos.OperationsSupport.id;
 import static com.restaurant.pos.OperationsSupport.integer;
@@ -52,7 +52,7 @@ public class DayEndEmailService {
             if (clean.size() > 5) throw new ApiException(422, "Add no more than five recipient email addresses.");
             if (clean.isEmpty()) throw new ApiException(422, "Add at least one recipient email address.");
             if (startTime == null || endTime == null) throw new ApiException(422, "Choose the report start and end times.");
-            if (scheduled && startTime.equals(endTime)) throw new ApiException(422, "The report start and end times must be different.");
+            if (scheduled) throw new ApiException(422, "Configure automatic closing reports in Masters > Business Day.");
             db.update("""
                     insert into day_end_email_settings(tenant_id,branch_id,recipients,scheduled,start_time,end_time,updated_at)
                     values(?,?,?::jsonb,?,?,?,now())
@@ -243,52 +243,6 @@ public class DayEndEmailService {
     }
     private static String summaryCard(String label, String value) {
         return "<td width=\"33%\" style=\"padding:11px;background:#faf7f2;border:1px solid #eee7df;\"><div style=\"font-size:9px;letter-spacing:1px;color:#8c6a54;font-weight:bold;\">" + label + "</div><div style=\"font-size:17px;font-weight:bold;color:#39291f;margin-top:4px;\">" + escape(value) + "</div></td>";
-    }
-
-    @Scheduled(fixedDelayString = "${app.day-end-email.poll-ms:60000}")
-    public void scheduledEmails() {
-        if (!emailConfigured()) return;
-        for (Map<String,Object> tenantRow : db.list("select id from tenants")) {
-            UUID tenant = id(tenantRow);
-            try {
-                List<Map<String,Object>> scheduled = db.asTenant(tenant, () -> db.list("""
-                        select s.branch_id,tz.timezone,s.start_time,s.end_time from day_end_email_settings s
-                        cross join lateral (select min(o.timezone) as timezone,count(distinct o.timezone) as timezone_count
-                          from outlets o where o.tenant_id=s.tenant_id and o.branch_id=s.branch_id) tz
-                        where s.tenant_id=? and s.scheduled=true and not exists (select 1 from inventory_day_settings d where d.tenant_id=s.tenant_id and d.branch_id=s.branch_id and d.managed)
-                          and tz.timezone_count=1 and tz.timezone is not null
-                        """, tenant));
-                for (Map<String,Object> row : scheduled) {
-                    UUID branchId = id(row.get("branch_id"));
-                    ZoneId zone = ZoneId.of(text(row.get("timezone")));
-                    LocalDateTime now = LocalDateTime.now(zone).withSecond(0).withNano(0);
-                    LocalTime startTime = row.get("start_time") instanceof LocalTime time ? time : LocalTime.parse(text(row.get("start_time")));
-                    LocalTime endTime = row.get("end_time") instanceof LocalTime time ? time : LocalTime.parse(text(row.get("end_time")));
-                    ScheduledWindow window = scheduledWindow(now.toLocalDate(), now.toLocalTime(), startTime, endTime);
-                    if (window == null) continue;
-                    OffsetDateTime startAt = window.startAt().atZone(zone).toOffsetDateTime();
-                    OffsetDateTime endAt = window.endAt().atZone(zone).toOffsetDateTime();
-                    List<Map<String,Object>> prior = db.asTenant(tenant, () -> db.list("""
-                            select status,attempts,started_at>now()-interval '5 minutes' as recent_attempt
-                            from day_end_email_deliveries
-                            where tenant_id=? and branch_id=? and start_at=? and end_at=?
-                            """, tenant, branchId, startAt, endAt));
-                    if (!prior.isEmpty()) {
-                        Map<String,Object> attempt = prior.getFirst();
-                        if (List.of("SENT", "SENDING").contains(text(attempt.get("status")))) continue;
-                        if (integer(attempt.get("attempts")) >= 3 || Boolean.TRUE.equals(attempt.get("recent_attempt"))) continue;
-                    }
-                    Actor owner = db.asTenant(tenant, () -> {
-                        Map<String,Object> user = db.one("select id,name,email from users where tenant_id=? and role='OWNER' and active=true order by created_at limit 1", tenant);
-                        return new Actor(tenant, id(user), "OWNER", text(user.get("name")), text(user.get("email")));
-                    });
-                    try { deliver(owner, branchId, window.startAt(), window.endAt(), "SCHEDULED"); }
-                    catch (ApiException ex) { LOG.warn("Scheduled branch email skipped; tenant={}, branch={}, startAt={}, endAt={}, reason={}", tenant, branchId, window.startAt(), window.endAt(), ex.getMessage()); }
-                }
-            } catch (Exception ex) {
-                LOG.error("Scheduled day-end email scan failed; tenant={}, category={}", tenant, ex.getClass().getSimpleName());
-            }
-        }
     }
 
     static ScheduledWindow scheduledWindow(LocalDate date, LocalTime now, LocalTime startTime, LocalTime endTime) {
