@@ -24,31 +24,30 @@ public class PlatformOperationsController {
           select ?::uuid tenant_id, ?::date date_from, (?::date + 1) date_to
         ), purchase_orders_to_delete as (
           select p.id from inventory_purchase_orders p cross join bounds b
-          where p.tenant_id=b.tenant_id and p.created_at>=b.date_from and p.created_at<b.date_to
+          where p.tenant_id=b.tenant_id and p.business_date>=b.date_from and p.business_date<b.date_to
         ), consumptions_to_delete as (
           select c.id from inventory_consumptions c cross join bounds b
           where c.tenant_id=b.tenant_id and (
-            (c.business_at>=b.date_from and c.business_at<b.date_to)
-            or (c.created_at>=b.date_from and c.created_at<b.date_to)
+            (c.business_date>=b.date_from and c.business_date<b.date_to)
             or exists(select 1 from inventory_movements m where m.tenant_id=c.tenant_id and m.reference_id=c.id
               and m.reference_type in ('CONSUMPTION','CONSUMPTION_EDIT','CONSUMPTION_REVERSAL')
-              and m.created_at>=b.date_from and m.created_at<b.date_to)
+              and m.business_date>=b.date_from and m.business_date<b.date_to)
           )
         ), receipts_to_delete as (
           select r.id from inventory_receipts r cross join bounds b
           where r.tenant_id=b.tenant_id and (
-            (r.received_at>=b.date_from and r.received_at<b.date_to)
+            (r.business_date>=b.date_from and r.business_date<b.date_to)
             or r.purchase_order_id in (select id from purchase_orders_to_delete)
             or exists(select 1 from inventory_movements m where m.tenant_id=r.tenant_id and m.reference_id=r.id
-              and m.reference_type='PURCHASE_RECEIPT' and m.created_at>=b.date_from and m.created_at<b.date_to)
+              and m.reference_type='PURCHASE_RECEIPT' and m.business_date>=b.date_from and m.business_date<b.date_to)
           )
         ), returns_to_delete as (
           select r.id from inventory_purchase_returns r cross join bounds b
           where r.tenant_id=b.tenant_id and (
-            (r.returned_at>=b.date_from and r.returned_at<b.date_to)
+            (r.business_date>=b.date_from and r.business_date<b.date_to)
             or r.purchase_order_id in (select id from purchase_orders_to_delete)
             or exists(select 1 from inventory_movements m where m.tenant_id=r.tenant_id and m.reference_id=r.id
-              and m.reference_type='PURCHASE_RETURN' and m.created_at>=b.date_from and m.created_at<b.date_to)
+              and m.reference_type='PURCHASE_RETURN' and m.business_date>=b.date_from and m.business_date<b.date_to)
           )
         ), bar_to_delete as (
           select e.id from bar_entries e cross join bounds b
@@ -56,7 +55,7 @@ public class PlatformOperationsController {
         ), movements_to_delete as (
           select m.id from inventory_movements m cross join bounds b
           where m.tenant_id=b.tenant_id and (
-            (m.reference_type not in ('BAR_ISSUE','BAR_RETURN') and m.created_at>=b.date_from and m.created_at<b.date_to)
+            (m.reference_type not in ('BAR_ISSUE','BAR_RETURN') and m.business_date>=b.date_from and m.business_date<b.date_to)
             or (m.reference_type in ('BAR_ISSUE','BAR_RETURN') and m.reference_id in (select id from bar_to_delete))
             or (m.reference_type in ('CONSUMPTION','CONSUMPTION_EDIT','CONSUMPTION_REVERSAL')
                 and m.reference_id in (select id from consumptions_to_delete))
@@ -72,8 +71,8 @@ public class PlatformOperationsController {
         join outlets x on x.tenant_id=r.tenant_id and x.id=r.outlet_id
         left join orders o on o.tenant_id=r.tenant_id and o.id=r.order_id
         where r.tenant_id=?
-          and coalesce(o.created_at,r.created_at) >= (cast(? as date)::timestamp at time zone x.timezone)
-          and coalesce(o.created_at,r.created_at) < ((cast(? as date)+1)::timestamp at time zone x.timezone)
+          and coalesce(o.created_at,r.created_at) >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone)
+          and coalesce(o.created_at,r.created_at) < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)
         """;
 
     private static final String RESET_TRANSACTION_AUDIT_MATCH = """
@@ -82,8 +81,8 @@ public class PlatformOperationsController {
           )) or exists (
             select 1 from orders o
             where o.tenant_id=l.tenant_id and o.outlet_id=l.outlet_id
-              and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone)
-              and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)
+              and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone)
+              and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)
               and (l.entity_id=o.id or l.details->>'order_id'=o.id::text
                 or (l.entity_type='BILL' and l.entity_id in (select b.id from bills b where b.tenant_id=o.tenant_id and b.order_id=o.id))
                 or (l.entity_type='KOT' and l.entity_id in (select k.id from kots k where k.tenant_id=o.tenant_id and k.order_id=o.id))
@@ -91,8 +90,8 @@ public class PlatformOperationsController {
               )
           )
           or (
-            l.created_at >= (cast(? as date)::timestamp at time zone x.timezone)
-            and l.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)
+            l.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone)
+            and l.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)
             and (
               (l.entity_type='BILL' and not exists(select 1 from bills b where b.tenant_id=l.tenant_id and b.id=l.entity_id))
               or (l.entity_type='ORDER' and not exists(select 1 from orders o where o.tenant_id=l.tenant_id and o.id=l.entity_id))
@@ -177,12 +176,16 @@ public class PlatformOperationsController {
         validateRange(value.from(),value.to());
         if(value.from().isAfter(value.to())) throw new ApiException(422,"Start date must be on or before end date.");
         return db.asTenant(tenant, () -> {
+            db.jdbc().queryForObject("select set_config('app.transaction_reset','yes',true)",String.class);
             Map<String,Object> property=db.one("select slug from tenants where id=? for update",tenant);
             if(!property.get("slug").equals(value.confirmSlug())) throw new ApiException(422,"Type the exact Property ID to confirm this transaction reset.");
             lockTenantOutlets(tenant);
             // Serialize the reset with issue, receive and day-end posting in every branch.
             for(var branch:db.list("select id from branches where tenant_id=? order by id",tenant))
                 db.jdbc().queryForList("select pg_advisory_xact_lock(hashtextextended(?,0))",tenant+":inventory-branch-migrate:"+branch.get("id"));
+            // Keep day boundaries stable from the first count through the final delete.
+            // Opening and closing acquire the same branch settings lock.
+            db.list("select branch_id from inventory_day_settings where tenant_id=? order by branch_id for update",tenant);
             Map<String,Object> counts=transactionCounts(tenant,value.from(),value.to());
             long orders=((Number)counts.get("orders")).longValue();
             // Run before dependent transaction rows are removed. The same query
@@ -196,33 +199,34 @@ public class PlatformOperationsController {
                     update print_jobs child set original_job_id=null
                     where child.tenant_id=? and child.original_job_id in (
                       select parent.id from print_jobs parent where parent.tenant_id=? and parent.reference_id in (
-                        select b.id from bills b where b.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=b.tenant_id and o.id=b.order_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))
-                        union select k.id from kots k where k.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=k.tenant_id and o.id=k.order_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))
+                        select b.id from bills b where b.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=b.tenant_id and o.id=b.order_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))
+                        union select k.id from kots k where k.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=k.tenant_id and o.id=k.order_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))
                       )
                     )
                     """,tenant,tenant,tenant,value.from(),value.to(),tenant,value.from(),value.to());
                 db.update("""
                     delete from print_jobs j where j.tenant_id=? and j.reference_id in (
-                      select b.id from bills b where b.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=b.tenant_id and o.id=b.order_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))
-                      union select k.id from kots k where k.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=k.tenant_id and o.id=k.order_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))
+                      select b.id from bills b where b.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=b.tenant_id and o.id=b.order_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))
+                      union select k.id from kots k where k.tenant_id=? and exists (select 1 from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=k.tenant_id and o.id=k.order_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))
                     )
                     """,tenant,tenant,value.from(),value.to(),tenant,value.from(),value.to());
-                db.update("delete from payments p where p.tenant_id=? and p.bill_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))",tenant,tenant,value.from(),value.to());
-                db.update("delete from bill_adjustments a where a.tenant_id=? and a.bill_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))",tenant,tenant,value.from(),value.to());
-                db.update("delete from bill_items i where i.tenant_id=? and i.bill_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))",tenant,tenant,value.from(),value.to());
-                db.update("delete from kot_items i where i.tenant_id=? and i.kot_id in (select k.id from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where k.tenant_id=? and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone))",tenant,tenant,value.from(),value.to());
-                db.update("delete from kots k using orders o, outlets x where k.tenant_id=? and o.tenant_id=k.tenant_id and o.id=k.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
-                db.update("delete from bills b using orders o, outlets x where b.tenant_id=? and o.tenant_id=b.tenant_id and o.id=b.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
+                db.update("delete from payments p where p.tenant_id=? and p.bill_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))",tenant,tenant,value.from(),value.to());
+                db.update("delete from bill_adjustments a where a.tenant_id=? and a.bill_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))",tenant,tenant,value.from(),value.to());
+                db.update("delete from bill_items i where i.tenant_id=? and i.bill_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))",tenant,tenant,value.from(),value.to());
+                db.update("delete from kot_items i where i.tenant_id=? and i.kot_id in (select k.id from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where k.tenant_id=? and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))",tenant,tenant,value.from(),value.to());
+                db.update("delete from kots k using orders o, outlets x where k.tenant_id=? and o.tenant_id=k.tenant_id and o.id=k.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
+                db.update("delete from bills b using orders o, outlets x where b.tenant_id=? and o.tenant_id=b.tenant_id and o.id=b.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
                 // order_items points to qr_request_lines, so remove the POS items
                 // before their QR source lines. The service requests in turn point
                 // to orders, and must be removed before those order records.
-                db.update("delete from order_items i using orders o, outlets x where i.tenant_id=? and o.tenant_id=i.tenant_id and o.id=i.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
+                db.update("delete from order_items i using orders o, outlets x where i.tenant_id=? and o.tenant_id=i.tenant_id and o.id=i.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
             }
             db.update("delete from qr_request_lines where request_id in ("+RESET_QR_IDS+") and tenant_id=?",tenant,value.from(),value.to(),tenant);
             db.update("delete from qr_service_requests where id in ("+RESET_QR_IDS+") and tenant_id=?",tenant,value.from(),value.to(),tenant);
             if(orders>0) {
-                db.update("delete from orders o using outlets x where o.tenant_id=? and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)",tenant,value.from(),value.to());
+                db.update("delete from orders o using outlets x where o.tenant_id=? and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
             }
+            db.update("update branch_days set report_body=null,mail_state='RESET' where tenant_id=? and business_date between ? and ? and report_body is not null",tenant,value.from(),value.to());
             if(inventoryResetCount(counts)>0) resetInventoryTransactions(tenant,value.from(),value.to());
             String auditReason=value.reason().strip()+"; business dates "+value.from()+" to "+value.to()+"; orders="+orders+", bills="+counts.get("bills")+", payments="+counts.get("payments")+", KOTs="+counts.get("kots")+", transaction audit entries="+counts.get("transactionAuditEntries")+", QR requests="+counts.get("qrRequests")+", inventory POs="+counts.get("inventory_purchase_orders")+", receipts="+counts.get("inventory_receipts")+", returns="+counts.get("inventory_purchase_returns")+", consumptions="+counts.get("inventory_consumptions")+", movements="+counts.get("inventory_movements")+", bar entries="+counts.get("bar_entries");
             audit(tenant,tenant,"TRANSACTION_RESET",auditReason.substring(0,Math.min(500,auditReason.length())));
@@ -354,7 +358,7 @@ public class PlatformOperationsController {
     }
 
     private Map<String,Object> transactionCounts(UUID tenant, LocalDate from, LocalDate to) {
-        String range="o.created_at >= (cast(? as date)::timestamp at time zone x.timezone) and o.created_at < ((cast(? as date)+1)::timestamp at time zone x.timezone)";
+        String range="o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)";
         long orders=((Number)db.one("select count(*) n from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where o.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
         long bills=((Number)db.one("select count(*) n from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();
         long payments=((Number)db.one("select count(*) n from payments p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where p.tenant_id=? and "+range,tenant,from,to).get("n")).longValue();

@@ -13,7 +13,7 @@ public class BarController {
     private final TenantJdbc db;
     private final InventoryService inventory;
     private final OperationsIdempotency keys;
-    private static final ZoneId ZONE=ZoneId.of("Asia/Kolkata");
+
 
     public BarController(TenantJdbc db,InventoryService inventory,OperationsIdempotency keys) {
         this.db=db;
@@ -42,11 +42,31 @@ public class BarController {
             access(a,branchId);
             if(report || !from.equals(to)) a.require("BAR_REPORT");
             if(to.isBefore(from)) throw new ApiException(422,"Check the report dates.");
-            var items=db.list("""
+            var items=stock(a.tenantId(),branchId,from,to);
+            var entries=db.list("""
+                select e.*,i.name,i.bottle_ml from bar_entries e join inventory_items i
+                  on i.tenant_id=e.tenant_id and i.id=e.item_id
+                where e.tenant_id=? and e.branch_id=? and e.business_date between ? and ?
+                order by e.business_date desc,e.created_at desc,i.name
+                """,a.tenantId(),branchId,from,to);
+            // Only the movement between the two areas is visible to both.
+            if(!a.can("BAR_VIEW")) {
+                for(var item:items) item.keySet().retainAll(Set.of("id","name","active","bottle_ml","opening_ml","issued","returned","consumed_ml","waste_ml","loose_ml"));
+            }
+            if(!a.can("BAR_COUNTER")) {
+                for(var item:items) item.keySet().removeAll(Set.of("opening_ml","consumed_ml","waste_ml","loose_ml"));
+                entries=entries.stream().filter(e->!"CLOSE".equals(e.get("kind"))).toList();
+            }
+            return Map.of("items",items,"entries",entries);
+        });
+    }
+
+    List<Map<String,Object>> stock(UUID tenant,UUID branchId,LocalDate from,LocalDate to) {
+            return db.list("""
                 with b as (select ?::uuid tenant, ?::uuid branch, ?::date f, ?::date z),
                 movements as (
                   select m.inventory_item_id item_id,m.quantity_delta q,m.movement_type typ,
-                    coalesce(e.business_date,(m.created_at at time zone 'Asia/Kolkata')::date) movement_day
+                    coalesce(e.business_date,m.business_date) movement_day
                   from inventory_movements m cross join b left join bar_entries e
                     on e.tenant_id=m.tenant_id and e.id=m.reference_id and m.reference_type in ('BAR_ISSUE','BAR_RETURN')
                   where m.tenant_id=b.tenant and m.branch_id=b.branch
@@ -81,23 +101,7 @@ public class BarController {
                     order by e.business_date desc limit 1) loose_ml
                 from inventory_items i cross join b left join store s on s.item_id=i.id left join counter c on c.item_id=i.id
                 where i.tenant_id=b.tenant and i.bottle_ml is not null order by i.name
-                """,a.tenantId(),branchId,from,to);
-            var entries=db.list("""
-                select e.*,i.name,i.bottle_ml from bar_entries e join inventory_items i
-                  on i.tenant_id=e.tenant_id and i.id=e.item_id
-                where e.tenant_id=? and e.branch_id=? and e.business_date between ? and ?
-                order by e.business_date desc,e.created_at desc,i.name
-                """,a.tenantId(),branchId,from,to);
-            // Only the movement between the two areas is visible to both.
-            if(!a.can("BAR_VIEW")) {
-                for(var item:items) item.keySet().retainAll(Set.of("id","name","active","bottle_ml","opening_ml","issued","returned","consumed_ml","waste_ml","loose_ml"));
-            }
-            if(!a.can("BAR_COUNTER")) {
-                for(var item:items) item.keySet().removeAll(Set.of("opening_ml","consumed_ml","waste_ml","loose_ml"));
-                entries=entries.stream().filter(e->!"CLOSE".equals(e.get("kind"))).toList();
-            }
-            return Map.of("items",items,"entries",entries);
-        });
+                """,tenant,branchId,from,to);
     }
 
     @PostMapping
@@ -112,10 +116,11 @@ public class BarController {
                 default -> throw new ApiException(422,"Unknown bar operation.");
             });
         },()->{
-            LocalDate today=LocalDate.now(ZONE);
-            if(batch.date().isAfter(today)) throw new ApiException(422,"Choose today or an earlier date.");
+            LocalDate today=BusinessDayController.current(db,a.tenantId(),batch.branchId());
+            if(batch.date().isBefore(today) && db.jdbc().queryForObject("select exists(select 1 from inventory_day_settings where tenant_id=? and branch_id=? and managed)",Boolean.class,a.tenantId(),batch.branchId())) a.require("DAY_CORRECT");
+            if(batch.date().isAfter(today)) throw new ApiException(422,"Choose the current inventory business date or an earlier date.");
             if(Set.of("ISSUE","RETURN").contains(batch.kind()) && !batch.date().equals(today))
-                throw new ApiException(422,"Bottle transfers must be posted today.");
+                throw new ApiException(422,"Use the current inventory business date for transfers. Refresh the page.");
             UUID loc=inventory.location(a,batch.branchId());
             String doc=batch.kind()+"-"+UUID.randomUUID().toString().substring(0,8).toUpperCase(Locale.ROOT);
             Set<UUID> seen=new HashSet<>();

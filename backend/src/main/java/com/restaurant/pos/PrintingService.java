@@ -127,6 +127,8 @@ public class PrintingService {
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("title",title); result.put("reference",reference); result.put("outlet",outlet.get("name")); result.put("businessName",tenant.get("name"));
         result.put("order",order.get("number")); result.put("table",table); result.put("tableSection",tableSection); result.put("serviceMode",order.get("service_mode")); result.put("customerName",order.get("customer_name")); result.put("customerPhone",order.get("customer_phone"));
+        var serviceDay=db.list("select d.business_date from branch_days d join outlets o on o.tenant_id=d.tenant_id and o.branch_id=d.branch_id where o.tenant_id=? and o.id=? and d.closed_at is null and d.deadline>now()",a.tenantId(),outletId);
+        if(!serviceDay.isEmpty()) result.put("businessDate",serviceDay.getFirst().get("business_date"));
         result.put("createdAt",Instant.now().toString()); result.put("timezone",outlet.get("timezone")); result.put("address",tenant.get("receipt_address")); result.put("taxNumber",tenant.get("tax_number"));
         result.put("phone",tenant.get("phone")); result.put("footer",tenant.get("receipt_footer")); result.put("currency",outlet.get("currency"));
         List<Map<String,Object>> printLines=new ArrayList<>();

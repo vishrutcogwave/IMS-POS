@@ -110,6 +110,12 @@ public class QrOrderingController {
                 join menu_groups g on (g.tenant_id,g.outlet_id,g.id)=(cg.tenant_id,cg.outlet_id,cg.group_id)
                 where m.tenant_id=? and m.outlet_id=? and m.available and c.available order by g.name,c.sort_order,c.name,m.name
                 """,tenant,outlet));
+            table.put("ordering_closed",db.jdbc().queryForObject("""
+                select exists(select 1 from outlets o join inventory_day_settings s using (tenant_id,branch_id)
+                   where o.tenant_id=? and o.id=? and s.managed and not exists(
+                     select 1 from branch_days d where d.tenant_id=o.tenant_id and d.branch_id=o.branch_id
+                       and d.closed_at is null and d.deadline>clock_timestamp()))
+                """,Boolean.class,tenant,outlet));
             table.put("customer_page", customerPages.publicContent(tenant, outlet));
             return table; });
     }
@@ -252,7 +258,7 @@ public class QrOrderingController {
                     join qr_guest_sessions g on g.tenant_id=r.tenant_id and g.id=r.guest_session_id
                     where r.tenant_id=? and r.outlet_id=? and r.table_id=?
                       and regexp_replace(g.mobile,'[^0-9]','','g')=regexp_replace(?,'[^0-9]','','g')
-                      and (r.created_at at time zone ?)::date=(now() at time zone ?)::date
+                      and pos_day(r.tenant_id,r.outlet_id,r.created_at,?)=pos_day(r.tenant_id,r.outlet_id,now(),?)
                     order by r.created_at desc limit 20
                     """,tenant,outlet,table,mobile,timezone,timezone);
             for(Map<String,Object> r:result) r.put("items",db.list("select name,quantity,variant,modifiers,notes,declined_quantity,decline_reason from qr_request_lines where tenant_id=? and request_id=? order by id",tenant,UUID.fromString(String.valueOf(r.get("id")))));
@@ -286,7 +292,7 @@ public class QrOrderingController {
                         where o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.table_id=r.table_id
                           and o.status in ('OPEN','BILL_PENDING')
                           and o.created_at<=r.created_at
-                          and (o.created_at at time zone x.timezone)::date=(r.created_at at time zone x.timezone)::date
+                          and pos_day(x.tenant_id,x.id,o.created_at,x.timezone)=pos_day(x.tenant_id,x.id,r.created_at,x.timezone)
                         order by case o.status when 'BILL_PENDING' then 0 else 1 end,o.created_at desc,o.id desc limit 1)) and b.status='OPEN'
                     order by b.created_at desc,b.id desc limit 1) as bill_id,
                   (select string_agg(b.number, ', ' order by b.created_at,b.id)
@@ -296,7 +302,7 @@ public class QrOrderingController {
                         where o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.table_id=r.table_id
                           and o.status in ('OPEN','BILL_PENDING')
                           and o.created_at<=r.created_at
-                          and (o.created_at at time zone x.timezone)::date=(r.created_at at time zone x.timezone)::date
+                          and pos_day(x.tenant_id,x.id,o.created_at,x.timezone)=pos_day(x.tenant_id,x.id,r.created_at,x.timezone)
                         order by case o.status when 'BILL_PENDING' then 0 else 1 end,o.created_at desc,o.id desc limit 1))) as bill_numbers
                 from qr_service_requests r
                 join restaurant_tables t on t.tenant_id=r.tenant_id and t.outlet_id=r.outlet_id and t.id=r.table_id
@@ -331,14 +337,14 @@ public class QrOrderingController {
                               and accepted.table_id=o.table_id and accepted.guest_session_id=?
                               and accepted.request_type='ORDER' and accepted.order_id=o.id
                               and accepted.status in ('ACCEPTED','COMPLETED'))
-                          and (o.created_at at time zone x.timezone)::date=(now() at time zone x.timezone)::date
+                          and pos_day(x.tenant_id,x.id,o.created_at,x.timezone)=pos_day(x.tenant_id,x.id,now(),x.timezone)
                         order by case o.status when 'BILL_PENDING' then 0 when 'OPEN' then 1 else 2 end,
                           o.created_at desc,o.id desc limit 1 for update of o
                         """,a.tenantId(),outlet,table,guestSessionId);
                 if(matchingOrders.isEmpty()) matchingOrders=db.list("""
                         select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
                         where o.tenant_id=? and o.outlet_id=? and o.table_id=? and o.status in ('OPEN','BILL_PENDING')
-                          and (o.created_at at time zone x.timezone)::date=(now() at time zone x.timezone)::date
+                          and pos_day(x.tenant_id,x.id,o.created_at,x.timezone)=pos_day(x.tenant_id,x.id,now(),x.timezone)
                         order by case o.status when 'BILL_PENDING' then 0 else 1 end,o.created_at asc,o.id
                         limit 1 for update of o
                         """,a.tenantId(),outlet,table);

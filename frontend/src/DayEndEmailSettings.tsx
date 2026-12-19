@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { CalendarDays, Clock3, Eye, Mail, Save } from 'lucide-react';
 import { api } from './api';
 import type { Branch, DayEndEmailDelivery, DayEndEmailSetting, Outlet } from './types';
-import { Badge, Button, CheckField, Empty, Field, Modal, PaginatedRows, today, useAction } from './ui';
+import { Badge, Button, CheckField, Empty, Field, Modal, PaginatedRows, today, useAction, useLoad } from './ui';
 
 function daysBefore(day: string, days: number) {
   const value = new Date(`${day}T00:00:00Z`);
@@ -64,7 +64,8 @@ export function DayEndEmailSettingsPage({ branches, outlets, activeBranchId, set
     closeAction.clear();
   }, [branchId, settings]);
   const history = deliveries.filter(item => item.branch_id === branchId);
-  const manualCloseAvailable = !scheduled && current?.scheduled !== true;
+  const clock=useLoad(()=>branchId?api.businessDay(branchId):Promise.resolve(undefined),[branchId]);
+  const manualCloseAvailable = !clock.data?.managed && !scheduled && current?.scheduled !== true;
   const parseRecipients = () => recipients.split(/[;,\n]+/).map(value => value.trim()).filter(Boolean);
   if (!branches.length) return <Empty title="No branches available" text="Create a branch and at least one outlet before configuring its day-end email." />;
   return <section className="card">
@@ -87,7 +88,7 @@ export function DayEndEmailSettingsPage({ branches, outlets, activeBranchId, set
       <Field label="Report recipient email addresses" hint="Add one to five addresses. Reports go only to these addresses, separated by commas or new lines.">
         <textarea value={recipients} onChange={event => setRecipients(event.target.value)} rows={3} maxLength={1300} placeholder="manager@example.com, accounts@example.com" />
       </Field>
-      <CheckField label="Automatically email the branch report every day" checked={scheduled} onChange={setScheduled} />
+      {clock.data?.managed?<p>Automatic delivery is controlled by Masters → Business Day for this branch.</p>:<CheckField label="Automatically email the branch report every day" checked={scheduled} onChange={setScheduled} />}
       {scheduled && <>
         <div className="form-grid">
           <Field label="Report start time · branch local"><input type="time" required value={startTime} onChange={event => setStartTime(event.target.value)} /></Field>

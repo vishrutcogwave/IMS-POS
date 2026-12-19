@@ -132,7 +132,7 @@ public class PlatformController {
                     // These outlet/branch settings and retained legacy email records also
                     // reference tenant-owned parents and must be removed before them.
                     "day_end_email_deliveries_outlet_legacy", "day_end_email_settings_outlet_legacy",
-                    "day_end_email_deliveries", "day_end_email_settings",
+                    "day_end_email_deliveries", "day_end_email_settings", "branch_days", "inventory_day_settings",
                     "branch_print_policies", "outlet_print_policies", "bill_charge_masters", "tenant_payment_qr_targets", "payment_method_masters",
                     "platform_audit", "platform_subscription_history", "bar_entries", "inventory_movements", "inventory_receipts",
                     "inventory_purchase_return_lines", "inventory_purchase_returns", "inventory_consumption_lines", "inventory_consumptions", "inventory_recipe_lines", "inventory_recipes",

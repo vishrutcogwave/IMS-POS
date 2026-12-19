@@ -255,7 +255,7 @@ public class DayEndEmailService {
                         select s.branch_id,tz.timezone,s.start_time,s.end_time from day_end_email_settings s
                         cross join lateral (select min(o.timezone) as timezone,count(distinct o.timezone) as timezone_count
                           from outlets o where o.tenant_id=s.tenant_id and o.branch_id=s.branch_id) tz
-                        where s.tenant_id=? and s.scheduled=true
+                        where s.tenant_id=? and s.scheduled=true and not exists (select 1 from inventory_day_settings d where d.tenant_id=s.tenant_id and d.branch_id=s.branch_id and d.managed)
                           and tz.timezone_count=1 and tz.timezone is not null
                         """, tenant));
                 for (Map<String,Object> row : scheduled) {

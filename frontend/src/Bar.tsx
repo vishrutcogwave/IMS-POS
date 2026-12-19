@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from './api';
-import { Button, Empty, Field, Loading, LoadError, PaginatedRows, Refresh, today, useAction, useLoad, useWorkspace } from './ui';
+import { Button, Empty, Field, Loading, LoadError, PaginatedRows, Refresh, useAction, useLoad, useWorkspace } from './ui';
 import { downloadReportExcel } from './reportExcel';
 import { matchesReport } from './reportSearch';
 import './inventory.css';
@@ -36,12 +36,14 @@ const unopened=(i:Item)=>(closing(i)-looseStock(i))/i.bottle_ml;
 type Inputs={ bottles?:string; consumed?:string; full?:string; loose?:string; waste?:string };
 type Mode='Issue bottles'|'Return bottles'|'Day-end'|'Correct day-end';
 
-export function BarCounter({branch,issuing=false,onTransfer}:{branch:string;issuing?:boolean;onTransfer?:()=>void}) {
+export function BarCounter({branch,businessDay,issuing=false,onTransfer}:{branch:string;businessDay?:string;issuing?:boolean;onTransfer?:()=>void}) {
   const {can}=useWorkspace();
-  const now=today('Asia/Kolkata');
-  const [date,setDate]=useState(now);
+  const now=businessDay;
+  const [chosen,setDate]=useState<string>();
+  const date=chosen??now;
   const [mode,setMode]=useState<Mode>();
   const [revision,setRevision]=useState(0);
+  if(!now) return <Loading text="Loading inventory date..."/>;
   const modes:Mode[]=[];
   if(!issuing){
   if(can('BAR_RETURN')) modes.push('Return bottles');
@@ -54,12 +56,15 @@ export function BarCounter({branch,issuing=false,onTransfer}:{branch:string;issu
         <Refresh busy={false} onClick={()=>setRevision(n=>n+1)}/></div>
       <div className="inventory-actions">
         <Field label="Business date"><input type="date" max={now} value={date} onChange={e=>{setDate(e.target.value);setMode(undefined);}}/></Field>
-        {modes.map(m=><Button key={m} className={mode===m?'':'subtle'} disabled={m.endsWith('bottles')&&date!==now} onClick={()=>setMode(m===mode?undefined:m)}>{m}</Button>)}
+        {modes.map(m=><Button key={m} className={mode===m?'':'subtle'} disabled={m.endsWith('bottles')&&date!==now} onClick={()=>{setDate(date);setMode(m===mode?undefined:m);}}>{m}</Button>)}
       </div>
     </section>
-    {date&&branch&&<CounterSheet key={branch+date+mode+revision} branch={branch} date={date} issuing={issuing} onTransfer={onTransfer} mode={issuing?(can('BAR_ISSUE')&&date===now?'Issue bottles':undefined):mode}/>}
+    {date!==now&&<Button className="subtle" onClick={()=>{setDate(undefined);setMode(undefined);}}>Use current inventory date ({now})</Button>}
+    {date&&branch&&<CounterSheet key={branch+date+mode+revision} branch={branch} date={date} issuing={issuing} onTransfer={onTransfer} mode={issuing?(can('BAR_ISSUE')&&date===now?'Issue bottles':undefined):(returnMode(mode,date===now))}/>}
   </>;
 }
+
+function returnMode(mode:Mode|undefined,current:boolean){return !current&&mode==='Return bottles'?undefined:mode;}
 
 function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:string;mode?:Mode;issuing:boolean;onTransfer?:()=>void}) {
   const {can}=useWorkspace();

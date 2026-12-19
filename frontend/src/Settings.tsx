@@ -1,3 +1,4 @@
+import { DaySettings } from './BusinessDay';
 import { useState } from 'react';
 import { SectionPicker, SearchableChoice } from './ResponsiveSections';
 import { Building2, ChefHat, FilePenLine, Mail, MapPin, LayoutGrid, Plus, Save, Settings2, ShieldCheck, Store, Trash2, Users, UtensilsCrossed, Printer, ReceiptText, CreditCard, Images } from 'lucide-react';
@@ -14,7 +15,7 @@ import { DayEndEmailSettingsPage } from './DayEndEmailSettings';
 import { PrintPoliciesPage } from './PrintPolicies';
 
 function permissionName(permission: Permission) {
-  return permission === 'USERS' ? 'View branch users' : permission === 'SUPPLIER_MANAGE' ? 'Manage suppliers' : ({OPEN_BILL:'Open Bill (requires Bill)',BILL_MODIFY:'Modify bills',QR_REQUESTS:'View and handle QR order requests',PURCHASE:'Legacy purchase access',PURCHASE_VIEW:'View purchase orders',PURCHASE_CREATE:'Create purchase orders',PURCHASE_EDIT:'Edit draft purchase orders',PURCHASE_APPROVE:'Approve purchase orders',PURCHASE_RECEIVE:'Receive delivered stock',PURCHASE_RETURN:'Record supplier returns',INVENTORY:'Kitchen inventory access',INVENTORY_MANAGE:'Manage stock in assigned stores',INVENTORY_UPLOAD:'Upload opening stock (Kitchen / Main Bar)',BAR_VIEW:'Main Bar access',BAR_COUNTER:'Bar Counter access',BAR_ISSUE:'Issue bottles (Main Bar)',BAR_RECEIVE:'Acknowledge bar issues',BAR_RETURN:'Return unopened bottles',BAR_CONSUME:'Draft bar day-end',BAR_CONFIRM:'Confirm bar day-end',BAR_EDIT:'Correct bar day-end',BAR_WASTE:'Record counter waste',BAR_REPORT:'Bar reports for assigned areas'} as Partial<Record<Permission,string>>)[permission] || label(permission);
+  return permission === 'USERS' ? 'View branch users' : permission === 'SUPPLIER_MANAGE' ? 'Manage suppliers' : ({DAY_START:'Start business day',DAY_CLOSE:'Close business day',DAY_CORRECT:'Correct previous-day bar counts (requires bar permissions)',OPEN_BILL:'Open Bill (requires Bill)',BILL_MODIFY:'Modify bills',QR_REQUESTS:'View and handle QR order requests',PURCHASE:'Legacy purchase access',PURCHASE_VIEW:'View purchase orders',PURCHASE_CREATE:'Create purchase orders',PURCHASE_EDIT:'Edit draft purchase orders',PURCHASE_APPROVE:'Approve purchase orders',PURCHASE_RECEIVE:'Receive delivered stock',PURCHASE_RETURN:'Record supplier returns',INVENTORY:'Kitchen inventory access',INVENTORY_MANAGE:'Manage stock in assigned stores',INVENTORY_UPLOAD:'Upload opening stock (Kitchen / Main Bar)',BAR_VIEW:'Main Bar access',BAR_COUNTER:'Bar Counter access',BAR_ISSUE:'Issue bottles (Main Bar)',BAR_RECEIVE:'Acknowledge bar issues',BAR_RETURN:'Return unopened bottles',BAR_CONSUME:'Draft bar day-end',BAR_CONFIRM:'Confirm bar day-end',BAR_EDIT:'Correct bar day-end',BAR_WASTE:'Record counter waste',BAR_REPORT:'Bar reports for assigned areas'} as Partial<Record<Permission,string>>)[permission] || label(permission);
 }
 
 function MenuImageControl({ type,id,outletId,imageId,name,onSaved }: { type:'ITEM'|'CATEGORY'; id:string; outletId:string; imageId?:string|null; name:string; onSaved:()=>Promise<void> }) {
@@ -39,7 +40,7 @@ import { BillChargeMasters } from './BillChargeMasters';
 import { CustomerPageMaster } from './CustomerPageMaster';
 import { TableWorkbookActions } from './TableWorkbookActions';
 
-type SettingsTab = 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'customer-page' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies' | 'payment-methods';
+type SettingsTab = 'business-day' | 'business' | 'outlets' | 'groups' | 'categories' | 'items' | 'units' | 'taxes' | 'bill-charges' | 'tables' | 'customer-page' | 'team' | 'stewards' | 'nc-departments' | 'day-end-email' | 'print-policies' | 'payment-methods';
 const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'outlets', title: 'Branches & outlets', Icon: Building2 },
   { id: 'tables', title: 'Tables', Icon: MapPin },
@@ -54,6 +55,7 @@ const tabs: { id: SettingsTab; title: string; Icon: typeof Store }[] = [
   { id: 'stewards', title: 'Stewards', Icon: Users },
   { id: 'nc-departments', title: 'NC Departments', Icon: Building2 },
   { id: 'print-policies', title: 'Print Rules', Icon: Printer },
+  { id: 'business-day', title: 'Business Day', Icon: Store },
   { id: 'day-end-email', title: 'Day-End Email', Icon: Mail },
   { id: 'team', title: 'Branch logins & permissions', Icon: Users },
   { id: 'business', title: 'Business', Icon: Store },
@@ -95,7 +97,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     if (!edit?.entity && id && edit?.kind === 'categories') { setItemCategory(id); setTab('items'); }
   };
   if (!can('SETTINGS')) return <Empty title="Settings are restricted" text="Your login does not have permission to manage restaurant configuration." />;
-  return <div className="page"><PageHeader title="Masters" description="Manage branches, outlets, tables, menus, and staff." actions={<Refresh onClick={state.reload} busy={state.loading} />} /><SectionPicker label="Master section" value={tab} choices={tabs.filter(t => (t.id !== 'team' || can('USERS')) && (t.id !== 'day-end-email' || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(t => ({ value: t.id, label: t.title, disabled: outletTabs.includes(t.id) && !outletId }))} onChange={value => setTab(value as SettingsTab)} /><div className="settings-tabs tabs">{tabs.filter(t => (t.id !== 'team' || can('USERS')) && (t.id !== 'day-end-email' || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(({ id, title, Icon }) => <button key={id} className={tab === id ? 'active' : ''} disabled={outletTabs.includes(id) && !outletId} onClick={() => setTab(id)}><Icon size={17} />{title}</button>)}</div>{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !data ? <Loading /> : data && <>
+  return <div className="page"><PageHeader title="Masters" description="Manage branches, outlets, tables, menus, and staff." actions={<Refresh onClick={state.reload} busy={state.loading} />} /><SectionPicker label="Master section" value={tab} choices={tabs.filter(t => (t.id !== 'team' || can('USERS')) && (!['business-day','day-end-email'].includes(t.id) || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(t => ({ value: t.id, label: t.title, disabled: outletTabs.includes(t.id) && !outletId }))} onChange={value => setTab(value as SettingsTab)} /><div className="settings-tabs tabs">{tabs.filter(t => (t.id !== 'team' || can('USERS')) && (!['business-day','day-end-email'].includes(t.id) || session.user.role === 'OWNER') && (t.id !== 'payment-methods' || session.user.role === 'OWNER')).map(({ id, title, Icon }) => <button key={id} className={tab === id ? 'active' : ''} disabled={outletTabs.includes(id) && !outletId} onClick={() => setTab(id)}><Icon size={17} />{title}</button>)}</div>{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading && !data ? <Loading /> : data && <>
     {outletTabs.includes(tab) && selectedOutlet && <section className="card masters-outlet">
       <Field label="Setup outlet"><select aria-label="Setup outlet" value={outletId}
         onChange={event => { onOutletChange(event.target.value); setItemCategory(''); setTableSection(''); setItemSearch(''); setTableSearch(''); }}>
@@ -105,6 +107,7 @@ export function SettingsPage({ onOutletChange }: { onOutletChange: (id: string) 
     </section>}
     {tab === 'business' && <BusinessForm key={data.tenant.id} data={data} canManageRounding={session.user.role === 'OWNER'} onSaved={saved} />}
     {tab === 'payment-methods' && session.user.role === 'OWNER' && <PaymentMethodsPage branches={data.branches} methods={data.paymentMethods || []} onSaved={saved} />}
+    {tab === 'business-day' && <DaySettings branches={data.branches}/>}
     {tab === 'day-end-email' && <DayEndEmailSettingsPage key={tab} branches={data.branches} outlets={data.outlets} activeBranchId={selectedOutlet?.branch_id || 'ALL'} settings={data.dayEndEmailSettings || []} deliveries={data.dayEndEmailDeliveries || []} emailConfigured={data.emailConfigured === true} onSaved={saved} />}
     {tab === 'print-policies' && <PrintPoliciesPage key={selectedOutlet?.branch_id || data.branches[0]?.id} branches={data.branches} outlets={data.outlets} initialBranchId={selectedOutlet?.branch_id} policies={data.branchPrintPolicies || []} onSaved={saved} />}
     {tab === 'customer-page' && selectedOutlet && <CustomerPageMaster key={outletId} outletId={outletId} outletName={selectedOutlet.name} />}

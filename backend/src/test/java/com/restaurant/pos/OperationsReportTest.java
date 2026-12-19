@@ -44,7 +44,11 @@ class OperationsReportTest {
         when(db.one(anyString(),any(Object[].class))).thenAnswer(call -> call.<String>getArgument(0).contains("count(*) as count")?Map.of("count",0L):Map.of());
         when(db.list(anyString(),any(Object[].class))).thenAnswer(call -> {
             String sql=call.getArgument(0); Object[] args=(Object[])call.getRawArguments()[1];
-            if (sql.contains("from outlets o")) {
+            if (sql.contains("o.tenant_id=? and o.id=?")) {
+                assertEquals(a.tenantId(),args[2]); assertEquals(outlet,args[3]);
+                assertEquals(a.role(),args[4]); assertEquals(a.userId(),args[5]);
+                assertTrue(sql.contains("pos_boundary") && sql.contains("from user_outlets"));
+            } else if (sql.contains("from outlets o")) {
                 assertEquals(a.tenantId(), args[2]);
                 assertEquals(a.role(), args[3]);
                 assertEquals(a.userId(), args[4]);

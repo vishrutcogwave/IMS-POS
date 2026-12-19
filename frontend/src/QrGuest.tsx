@@ -22,7 +22,7 @@ type Item = {
   modifiers: PriceOption[];
 };
 type CustomerPage = { instagramUrl?: string; facebookUrl?: string; whatsappUrl?: string; images?: { id: string; sort_order: number }[] };
-type TableInfo = { table_name: string; table_section?: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[]; customer_page?: CustomerPage };
+type TableInfo = { ordering_closed?: boolean; table_name: string; table_section?: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[]; customer_page?: CustomerPage };
 type CartLine = { key: string; menuItemId: string; categoryId: string; groupId: string; quantity: number; variant: string; modifiers: string[] };
 type Cart = Record<string, CartLine>;
 type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number; variant?: string; modifiers?: { name: string }[]; declined_quantity?: number; decline_reason?: string }[] };
@@ -312,6 +312,7 @@ export default function QrGuestPage({ token }: { token: string }) {
   if (!table && !error) return <div className="qr-guest-shell"><p>Opening table menu…</p></div>;
   return <main className="qr-guest-shell">
     <header className="qr-guest-header"><div className="qr-restaurant-mark" aria-hidden="true">{(table?.restaurant_name || 'R').slice(0, 1).toLocaleUpperCase()}</div><div className="qr-restaurant-copy"><span className="eyebrow">{table?.restaurant_name || 'RESTAURANT'}</span><h1>{table?.outlet_name || 'Menu'}</h1><p>Freshly prepared, just for you</p></div>{table && <span className="qr-table-pill">{table.table_section ? `${table.table_section} · ` : ''}Table {table.table_name}</span>}{signed && <button type="button" className="qr-guest-logout" onClick={() => void signOut()} disabled={busy}><LogOut size={16} /><span>Sign out</span></button>}</header>
+    {table?.ordering_closed && <p className="notice warning" role="status">Ordering is currently closed. You can still browse the menu.</p>}
     <CustomerPageShowcase page={table?.customer_page} token={token} outletName={table?.outlet_name || 'Our outlet'} />
     {error && <div className="notice error" role="alert">{error}</div>}
     {notice && <div className="notice success" role="status">{notice}</div>}
@@ -322,7 +323,7 @@ export default function QrGuestPage({ token }: { token: string }) {
       <button className="button full" disabled={busy}>{busy ? 'Please wait…' : 'Continue to menu'}</button>
     </form> : <>
       <section className="qr-guest-card card">
-        <div className="qr-menu-title"><div><span className="eyebrow">MADE WITH CARE</span><h2>Explore the menu</h2><p>{orderAccepted ? 'Your order is accepted. You can add more items anytime, or request your bill.' : 'Find a favourite or browse by category.'}</p></div>{orderAccepted && !billAlreadyRequested && <button className="button secondary qr-bill-button" onClick={() => void requestBill()} disabled={busy}><ReceiptText size={16} />Get the bill</button>}</div>
+        <div className="qr-menu-title"><div><span className="eyebrow">MADE WITH CARE</span><h2>Explore the menu</h2><p>{table?.ordering_closed ? 'Ordering is closed.' : orderAccepted ? 'Your order is accepted. You can add more items anytime, or request your bill.' : 'Find a favourite or browse by category.'}</p></div>{orderAccepted && !billAlreadyRequested && <button className="button secondary qr-bill-button" onClick={() => void requestBill()} disabled={busy || table?.ordering_closed}><ReceiptText size={16} />Get the bill</button>}</div>
         <div ref={menuAnchor} className="menu-controls-anchor" />
         <div className="qr-menu-controls">
           <label className="qr-menu-search"><Search size={18} /><input type="search" aria-label="Search menu" value={search} onChange={event => { setSearch(event.target.value); setSelectedGroupId(''); setSelectedCategoryId(''); returnToMenu(menuAnchor.current); }} placeholder="Search dishes, categories…" autoComplete="off" />{search && <button type="button" aria-label="Clear search" onClick={() => setSearch('')}><X size={17} /></button>}</label>
@@ -358,7 +359,7 @@ export default function QrGuestPage({ token }: { token: string }) {
           <div className="qr-cart-item-actions"><div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(line.key, -1)}><Minus size={15} /></button><span>{line.quantity}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(line.key, 1)}><Plus size={15} /></button></div>
             <strong>{money(priceFor(item, line.variant, line.modifiers) * line.quantity, table?.currency || 'INR')}</strong><button type="button" className="qr-remove-item" aria-label={`Remove ${item.name} from cart`} title={`Remove ${item.name}`} onClick={() => removeCartItem(line.key)}><Trash2 size={17} /></button></div>
         </article>)}</div>
-        <div className="qr-cart-footer"><div><span>Subtotal</span><strong>{money(total, table?.currency || 'INR')}</strong></div><button className="button" onClick={() => void submitOrder()} disabled={busy}>{busy ? 'Sending your order…' : 'Send order to staff'}<span aria-hidden="true">→</span></button></div></>}
+        <div className="qr-cart-footer"><div><span>Subtotal</span><strong>{money(total, table?.currency || 'INR')}</strong></div><button className="button" onClick={() => void submitOrder()} disabled={busy || table?.ordering_closed}>{busy ? 'Sending your order…' : 'Send order to staff'}<span aria-hidden="true">→</span></button></div></>}
       </section>}
       {selectedItem && <Modal title={selectedItem.name} subtitle={selectedItem.description || 'Choose your preferred options.'} onClose={() => setSelectedItem(undefined)}>
         <form onSubmit={event => { event.preventDefault(); addToCart(selectedItem, selectedVariant, selectedModifiers, selectedQuantity); setSelectedItem(undefined); }}>

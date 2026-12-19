@@ -350,6 +350,7 @@ internal sealed class BackgroundPrintWorker
         bool manualBill=!kot && Text(payload,"serviceMode")=="OPEN_BILL";
         GridRow((kot?"KOT #":"Bill #")+Text(payload,"reference"),kot ? Text(payload,"serviceMode").Replace('_',' ') : manualBill ? "OPEN BILL" : "Table "+table);
         if(!manualBill) GridRow("Waiter "+Text(payload,"waiterName"),"Pax "+Text(payload,"covers"));
+        if(Text(payload,"businessDate") is { Length: > 0 } businessDate) Add("Business date: "+businessDate);
         if(created.Length>0) Add(created);
         if(Text(payload,"order") is { Length: > 0 } order) Labeled("Order",order);
         if(!kot && !manualBill && Text(payload,"serviceMode") is { Length: > 0 } mode) Labeled("Service",mode.Replace('_',' '));

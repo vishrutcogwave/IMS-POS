@@ -245,7 +245,7 @@ async function checkPanels(page, name) {
 test('all Masters sections stay within the viewport on mobile and desktop', async ({ page }) => {
   const settings = [
     'Branches & outlets', 'Tables', 'Customer page', 'Groups', 'Categories', 'Items', 'Units', 'Taxes',
-    'Service charges', 'Payment methods', 'Stewards', 'NC Departments', 'Print Rules', 'Day-End Email',
+    'Service charges', 'Payment methods', 'Stewards', 'NC Departments', 'Print Rules', 'Day-End Email', 'Business Day',
     'Branch logins & permissions', 'Business',
   ];
   await page.setViewportSize({ width: 320, height: 900 });
@@ -607,4 +607,37 @@ test('owner can independently select inventory areas on a mobile branch login',a
   await expect(box('Main Bar access')).not.toBeChecked();
   await expect(box('Bar Counter access')).toBeChecked();
   await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(321);
+});
+
+test('mobile branch controls confirm opening and closing and keep reports accessible',async({page})=>{
+  await page.setViewportSize({width:320,height:760});
+  const state={name:'Local restaurant',managed:false,active:false,business_date:'2026-12-19',next_date:'2026-12-19',may_start:true,closing_time:'03:00',recipient:'',history:[]};
+  const actions=[];
+  await page.route('**/api/business-day*',route=>{
+    const req=route.request();
+    if(req.method()==='POST'){
+      const body=req.postDataJSON();
+      actions.push(body.action);
+      state.branch_id=body.branchId;
+      if(body.action==='SETTINGS')state.managed=body.managed;
+      if(body.action==='START'){state.active=true;state.deadline=new Date(Date.now()+3600000).toISOString();}
+      if(body.action==='CLOSE'){state.active=false;state.next_date='2026-12-20';}
+    }else state.branch_id=new URL(req.url()).searchParams.get('branchId');
+    return route.fulfill({json:state});
+  });
+  page.on('dialog',dialog=>dialog.accept());
+  await signIn(page);
+  await openPage(page,'Masters');
+  await page.getByLabel('Master section').selectOption({label:'Business Day'});
+  await page.getByLabel('Require manual day opening').check();
+  await page.getByRole('button',{name:'Save business day settings'}).click();
+  await expect(page.getByText(/Business day closed/)).toBeVisible();
+  await expect.poll(()=>documentWidth(page)).toBeLessThanOrEqual(321);
+  await page.getByRole('button',{name:'Start business day'}).click();
+  await expect(page.getByText(/Business day open/,{exact:false}).first()).toBeVisible();
+  await page.getByRole('button',{name:'Close business day'}).click();
+  await expect(page.getByText(/Business day closed/)).toBeVisible();
+  await openPage(page,'Reports');
+  await expect(page.getByRole('button',{name:'Manage day'})).toBeVisible();
+  expect(actions).toEqual(['SETTINGS','START','CLOSE']);
 });

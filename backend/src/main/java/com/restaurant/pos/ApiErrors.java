@@ -108,6 +108,8 @@ public class ApiErrors {
     }
     @ExceptionHandler(DataAccessException.class)
     ResponseEntity<?> database(DataAccessException ex, HttpServletRequest request) {
+        if("P7001".equals(sqlState(ex))) return ResponseEntity.status(409).body(body(409,"Business day closed. Ask authorized staff to start the next day.",request));
+        if("P7002".equals(sqlState(ex))) return ResponseEntity.status(409).body(body(409,"Enter a consumption time within the open business day.",request));
         // Driver messages may include SQL parameters; do not log them.
         LOG.error("Database operation failed; requestId={}, category={}, sqlState={}", request.getAttribute("requestId"), ex.getClass().getSimpleName(), sqlState(ex));
         return ResponseEntity.status(500).body(body(500, "The operation could not be completed.", request));

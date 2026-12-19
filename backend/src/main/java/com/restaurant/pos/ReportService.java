@@ -41,15 +41,15 @@ public class ReportService {
             BranchScope selected=branchScope(a,branchId,from,to); scope=selected.sql(); args=selected.args();
         } else {
             Map<String,Object> settings=support.outlet(a,outlet); window=window(from,to,text(settings.get("timezone")));
-            scope="with scope as (select ?::uuid as tenant_id,?::uuid as outlet_id,?::timestamptz as from_at,?::timestamptz as to_at,?::text as tz) ";
-            args=new Object[]{a.tenantId(),outlet,window.start(),window.end(),window.zone().getId()};
+            scope="with scope as (select o.tenant_id,o.id as outlet_id,pos_boundary(o.tenant_id,o.branch_id,?::date,o.timezone) as from_at,pos_boundary(o.tenant_id,o.branch_id,?::date+1,o.timezone) as to_at,o.timezone as tz from outlets o where o.tenant_id=? and o.id=? and (?='OWNER' or exists(select 1 from user_outlets u where u.tenant_id=o.tenant_id and u.outlet_id=o.id and u.user_id=?))) ";
+            args=new Object[]{window.from(),window.to(),a.tenantId(),outlet,a.role(),a.userId()};
         }
         if ("outlet-sales".equals(type) && !branchScoped && outlet==null) {
             scope = """
                 with scope as (
                     select o.tenant_id, o.id as outlet_id, o.name,
-                           (cast(? as date)::timestamp at time zone o.timezone) as from_at,
-                           ((cast(? as date) + 1)::timestamp at time zone o.timezone) as to_at
+                           pos_boundary(o.tenant_id,o.branch_id,?::date,o.timezone) as from_at,
+                           pos_boundary(o.tenant_id,o.branch_id,?::date+1,o.timezone) as to_at
                     from outlets o
                     where o.tenant_id=? and (?='OWNER' or exists (
                         select 1 from user_outlets access
@@ -71,7 +71,7 @@ public class ReportService {
         String sql; List<String> columns; List<String> sums; String order;
         switch(type) {
             case "daily-sales" -> {
-                sql="select (b.settled_at at time zone s.tz)::date::text as date,count(*) as bill_count,sum(b.subtotal) as subtotal,sum(b.discount) as discount,sum(b.tax) as tax,sum(b.total) as total,round(avg(b.total),2) as average_bill"+paid+"group by (b.settled_at at time zone s.tz)::date";
+                sql="select pos_day(b.tenant_id,b.outlet_id,b.settled_at,s.tz)::text as date,count(*) as bill_count,sum(b.subtotal) as subtotal,sum(b.discount) as discount,sum(b.tax) as tax,sum(b.total) as total,round(avg(b.total),2) as average_bill"+paid+"group by pos_day(b.tenant_id,b.outlet_id,b.settled_at,s.tz)";
                 columns=List.of("date","bill_count","subtotal","discount","tax","total","average_bill"); sums=List.of("bill_count","subtotal","discount","tax","total"); order="date desc";
             }
             case "item-sales" -> {
@@ -136,7 +136,7 @@ public class ReportService {
             case "chance-sheet" -> {
                 sql="""
                     select b.id,o.id as outlet_id,o.name as outlet,b.number as bill_number,
-                           to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'DD/MM/YYYY') as date,
+                           to_char(pos_day(b.tenant_id,b.outlet_id,coalesce(b.settled_at,b.created_at),o.timezone),'DD/MM/YYYY') as date,
                            to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'HH24:MI:SS') as time,
                            b.subtotal-b.discount as sale,b.tax,round(b.tax/2,2) as cgst,
                            b.tax-round(b.tax/2,2) as sgst,
@@ -164,7 +164,7 @@ public class ReportService {
             case "round-off" -> {
                 sql="""
                     select o.name as outlet,b.number as bill_number,
-                           to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'DD/MM/YYYY') as date,
+                           to_char(pos_day(b.tenant_id,b.outlet_id,coalesce(b.settled_at,b.created_at),o.timezone),'DD/MM/YYYY') as date,
                            to_char(coalesce(b.settled_at,b.created_at) at time zone o.timezone,'HH24:MI:SS') as time,
                            b.subtotal-b.discount+b.tax as before_rounding,
                            b.round_off_amount as rounding,b.total as grand,
@@ -183,7 +183,7 @@ public class ReportService {
                     select o.name as outlet,b.number as bill_number,
                            charge->>'name' as service_charge,
                            nullif(charge->>'rate','')::numeric as rate,
-                           to_char(b.settled_at at time zone o.timezone,'DD/MM/YYYY') as date,
+                           to_char(pos_day(b.tenant_id,b.outlet_id,b.settled_at,o.timezone),'DD/MM/YYYY') as date,
                            to_char(b.settled_at at time zone o.timezone,'HH24:MI:SS') as time,
                            (charge->>'amount')::numeric as amount
                     from bills b join outlets o on (o.tenant_id,o.id)=(b.tenant_id,b.outlet_id)
@@ -307,7 +307,7 @@ public class ReportService {
                 sql="""
                     select b.id,b.number as bill_number,o.number as order_number,bill_outlet.name as outlet,cashier.name as cashier,
                            t.section as table_section,t.name as table_name,b.status,b.created_at,
-                           to_char(b.created_at at time zone bill_outlet.timezone,'DD Mon YYYY, HH12:MI AM') as bill_created,
+                           to_char(pos_day(b.tenant_id,b.outlet_id,b.created_at,bill_outlet.timezone),'DD Mon YYYY')||to_char(b.created_at at time zone bill_outlet.timezone,', HH12:MI AM') as bill_created,
                            b.subtotal,b.discount,b.extra_charges,b.tax,b.round_off_amount as round_off,b.total,
                            case when b.status='CANCELLED' then 0 else b.total-coalesce((select sum(p.amount) from payments p where p.tenant_id=b.tenant_id and p.bill_id=b.id and p.reversed_at is null),0)
                              -coalesce((select sum(x.delta) from bill_adjustments x where x.tenant_id=b.tenant_id and x.bill_id=b.id),0) end as balance_due
@@ -329,8 +329,8 @@ public class ReportService {
                     case "bill-modifications" -> "'BILL_MODIFY','BILL_PAYMENT_CORRECT'";
                     default -> "'ORDER_CREATE','ORDER_CANCEL','TABLE_TRANSFER','BILL_SETTLE'";
                 };
-                sql="select l.id,l.created_at,l.action,l.entity_type,l.entity_id,l.user_id,u.name as staff_name,l.reason,l.details,"+branchColumn+" as branch from audit_log l left join users u on (u.tenant_id,u.id)=(l.tenant_id,l.user_id) cross join scope s where l.tenant_id=s.tenant_id and l.outlet_id=s.outlet_id and l.action in ("+actions+") and l.created_at>=s.from_at and l.created_at<s.to_at";
-                columns=List.of("id","created_at","action","entity_type","entity_id","user_id","staff_name","reason","details","branch"); sums=List.of(); order="created_at desc,id";
+                sql="select l.id,l.created_at,pos_day(l.tenant_id,l.outlet_id,l.created_at,s.tz) business_date,l.action,l.entity_type,l.entity_id,l.user_id,u.name as staff_name,l.reason,l.details,"+branchColumn+" as branch from audit_log l left join users u on (u.tenant_id,u.id)=(l.tenant_id,l.user_id) cross join scope s where l.tenant_id=s.tenant_id and l.outlet_id=s.outlet_id and l.action in ("+actions+") and l.created_at>=s.from_at and l.created_at<s.to_at";
+                columns=List.of("id","created_at","business_date","action","entity_type","entity_id","user_id","staff_name","reason","details","branch"); sums=List.of(); order="created_at desc,id";
             }
             default -> throw new ApiException(404,"Unknown report type");
         }
@@ -371,8 +371,8 @@ public class ReportService {
         String sql="""
             with scope as (
               select o.tenant_id,o.id as outlet_id,o.name,o.branch_id,b.name as branch_name,o.timezone as tz,
-                     (cast(? as date)::timestamp at time zone o.timezone) as from_at,
-                     ((cast(? as date)+1)::timestamp at time zone o.timezone) as to_at
+                     pos_boundary(o.tenant_id,o.branch_id,?::date,o.timezone) as from_at,
+                     pos_boundary(o.tenant_id,o.branch_id,?::date+1,o.timezone) as to_at
               from outlets o join branches b on b.tenant_id=o.tenant_id and b.id=o.branch_id
               where o.tenant_id=? and (?::uuid is null or o.branch_id=?::uuid)
                 and (?='OWNER' or exists (select 1 from user_outlets access where access.tenant_id=o.tenant_id and access.outlet_id=o.id and access.user_id=?))
@@ -423,11 +423,11 @@ public class ReportService {
         // Time inputs have minute precision; include the full selected ending minute.
         LocalDateTime localEnd=LocalDateTime.of(endDate,endTime).plusMinutes(1);
         if(!localEnd.isAfter(localStart)) throw new ApiException(400,"The report end must be after its start.");
-        BranchScope scope=branchScope(a,branchId,localStart.toString(),localEnd.toString());
+        BranchScope scope=branchScope(a,branchId,from,to);
         String outletFilter=outletId==null?"":" and s.outlet_id=?";
         String sql=scope.sql()+"""
             select b.id,b.number as bill_number,b.status,b.created_at,
-                   to_char(b.created_at at time zone s.tz,'DD Mon YYYY, HH12:MI AM') as bill_created,
+                   to_char(pos_day(b.tenant_id,b.outlet_id,b.created_at,s.tz),'DD Mon YYYY')||to_char(b.created_at at time zone s.tz,', HH12:MI AM') as bill_created,
                    o.number as order_number,t.name as table_name,t.section as table_section,
                    s.name as outlet_name,b.subtotal,b.discount,b.tax,b.round_off_amount as round_off,
                    b.extra_charges,b.total,
@@ -448,10 +448,14 @@ public class ReportService {
             """;
         // Bills are linked to their table through the order; the scoped join prevents cross-outlet matches.
         sql=sql.replace("where __TABLE_BILL_REPORT_FILTER__","where b.tenant_id=s.tenant_id and b.outlet_id=s.outlet_id"+outletFilter+" and o.table_id=?"+
-                " and b.created_at>=s.from_at and b.created_at<s.to_at and b.status<>'CANCELLED' and not b.non_chargeable");
+                " and b.created_at>=s.from_at and b.created_at<s.to_at and b.status<>'CANCELLED' and not b.non_chargeable"+
+                " and (pos_day(b.tenant_id,b.outlet_id,b.created_at,s.tz)+(b.created_at at time zone s.tz)::time)>=?::timestamp"+
+                " and (pos_day(b.tenant_id,b.outlet_id,b.created_at,s.tz)+(b.created_at at time zone s.tz)::time)<?::timestamp");
         List<Object> args=new ArrayList<>(Arrays.asList(scope.args()));
         if(outletId!=null) args.add(outletId);
         args.add(tableId);
+        args.add(localStart);
+        args.add(localEnd);
         Query query=new Query(sql,args.toArray(),List.of("id","bill_number","status","created_at","bill_created","order_number","table_name","table_section","outlet_name","subtotal","discount","tax","round_off","extra_charges","total","items","payments"),List.of("subtotal","discount","tax","round_off","total"),"created_at desc,bill_number desc,id");
         query=filteredQuery(query,"table-bills",search,null);
         long count=count(query);

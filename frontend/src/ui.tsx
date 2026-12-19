@@ -18,7 +18,14 @@ export const dateTime = (s?: string) => s ? new Date(s).toLocaleString([], { day
 export function money(value: Amount | undefined | null, currency = 'INR') { return new Intl.NumberFormat('en-IN', { style: 'currency', currency, minimumFractionDigits: 2 }).format(number(value)); }
 export function useMoney() { const { outlet } = useWorkspace(); return (value?: Amount | null) => money(value, outlet?.currency || 'INR'); }
 export function today(timezone?: string) { return new Intl.DateTimeFormat('en-CA', { timeZone: timezone || undefined, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
-export function useDateRange() { const { outlet } = useWorkspace(); return useState<DateRange>(() => ({ from: today(outlet?.timezone), to: today(outlet?.timezone) })); }
+export const BusinessDate=createContext<string|undefined>(undefined);
+export function useDateRange() {
+  const { outlet }=useWorkspace();
+  const date=useContext(BusinessDate)??today(outlet?.timezone);
+  const [range,setRange]=useState<DateRange>({from:date,to:date});
+  useEffect(()=>setRange({from:date,to:date}),[date]);
+  return [range,setRange] as const;
+}
 
 export function useLoad<T>(load: () => Promise<T>, deps: DependencyList) {
   const [data, setData] = useState<T>();

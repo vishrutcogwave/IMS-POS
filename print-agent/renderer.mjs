@@ -120,6 +120,7 @@ function renderBill(job, width) {
   if (p.phone) pushCenter('Ph: ' + p.phone);
   if (p.taxNumber) pushCenter('GSTIN: ' + p.taxNumber);
   rows.push({ rule: true }); pushCenter(canceled ? 'CANCELLED BILL' : preview ? (isNc ? 'NC BILL - PAYMENT DUE' : 'UNPAID BILL') : isNc ? 'NC BILL' : 'RECEIPT'); rows.push({ rule: true });
+  if (p.businessDate) pushWrap('Business date: '+clean(p.businessDate));
   if (p.createdAt) pushWrap('Date: ' + indiaDate(p.createdAt, p.timezone));
   if (p.serviceMode === 'OPEN_BILL') pushWrap('OPEN BILL');
   else if (p.table || p.serviceMode) pushWrap(`${clean(p.serviceMode || 'Table')}: ${clean([p.tableSection, p.table].filter(Boolean).join(' ')) || '-'}`);
@@ -184,6 +185,7 @@ function renderKot(job, width) {
   const section = clean(p.tableSection);
   const rows = [clean(p.title || job.document_type), clean(p.outlet), clean(p.address), clean(p.taxNumber), { rule: true },
     'Ref: ' + clean(p.reference), 'Order: ' + clean(p.order) + '  Table: ' + table + (section ? ' · ' + section : ''), p.createdAt ? 'Date: ' + indiaDate(p.createdAt, p.timezone) : '', { rule: true }];
+  if (p.businessDate) rows.push('Business date: '+clean(p.businessDate));
   if (p.waiterName) rows.push('Waiter: ' + p.waiterName);
   if (p.covers) rows.push('Pax: ' + p.covers);
   if (p.originalReference) rows.push('Original: ' + p.originalReference);

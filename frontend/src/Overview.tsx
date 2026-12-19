@@ -48,7 +48,7 @@ export function OwnerDashboardPage() {
   const format = useMoney();
   const grouped = new Map<string, Record<string, unknown>[]>();
   for (const row of audit.data?.rows ?? []) {
-    const time = String(row.created_at || '');
+    const time = row.business_date ? String(row.business_date)+'T12:00:00' : String(row.created_at || '');
     const day = time ? new Date(time).toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }) : 'Date unavailable';
     grouped.set(day, [...(grouped.get(day) || []), row]);
   }
