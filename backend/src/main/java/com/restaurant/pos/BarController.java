@@ -96,6 +96,8 @@ public class BarController {
                   coalesce(c.opening_bottles,0)*i.bottle_ml-coalesce(c.used_before,0) opening_ml,
                   coalesce(c.issued,0) issued,coalesce(c.returned,0) returned,
                   coalesce(c.consumed,0) consumed_ml,coalesce(c.wasted,0) waste_ml,
+                  exists(select 1 from bar_entries e where e.tenant_id=b.tenant and e.branch_id=b.branch
+                    and e.item_id=i.id and e.kind='CLOSE' and not e.draft and e.business_date=b.z) day_end_confirmed,
                   (select e.loose_ml from bar_entries e where e.tenant_id=b.tenant and e.branch_id=b.branch
                     and e.item_id=i.id and e.kind='CLOSE' and not e.draft and e.business_date<=b.z
                     order by e.business_date desc limit 1) loose_ml
@@ -113,6 +115,7 @@ public class BarController {
             a.require(switch(batch.kind()){
                 case "DRAFT" -> "BAR_CONSUME";
                 case "ISSUE","RETURN","CONFIRM","EDIT","RECEIVE" -> "BAR_"+batch.kind();
+                case "UNDO" -> "BAR_EDIT";
                 default -> throw new ApiException(422,"Unknown bar operation.");
             });
         },()->{
@@ -165,11 +168,23 @@ public class BarController {
         var rows=db.list("select * from bar_entries where tenant_id=? and branch_id=? and item_id=? and business_date=? and kind='CLOSE' for update",tenant,branch,item,b.date());
         var old=rows.isEmpty()?Map.<String,Object>of():rows.get(0);
         UUID id=old.isEmpty()?UUID.randomUUID():UUID.fromString(old.get("id").toString());
-        if(b.kind().equals("ISSUE") || b.kind().equals("RETURN")){
+        if(b.kind().equals("UNDO")) {
+            if(reason.isEmpty()) throw new ApiException(422,"Give a reason for undoing day-end.");
+            if(old.isEmpty() || !Boolean.FALSE.equals(old.get("draft")) ||
+                    !Objects.equals(old.get("version"),l.version()))
+                throw new ApiException(409,"Day-end changed or is already open. Refresh before undoing.");
+            if(l.expectedMl()==null || l.expectedMl()!=available)
+                throw new ApiException(409,"Counter stock changed. Refresh before undoing.");
+            // A draft has no effect on stock. Retain its count for review and the original in audit.
+            db.update("""
+                update bar_entries set draft=true,reason=?,staff=?,updated_at=now(),version=version+1
+                where tenant_id=? and id=?
+                """,reason,a.name(),tenant,id);
+        } else if(b.kind().equals("ISSUE") || b.kind().equals("RETURN")){
             if(Boolean.FALSE.equals(old.get("draft"))) throw new ApiException(409,"This bottle has already been closed today.");
             if(!old.isEmpty()){
                 // Invalidate stale draft counts and force the reviewer to see the new transfer.
-                db.update("update bar_entries set version=version+1,counted_ml=null,loose_ml=null,consumed_ml=0,updated_at=now() where tenant_id=? and id=?",tenant,id);
+                db.update("update bar_entries set version=version+1,counted_ml=null,loose_ml=null,consumed_ml=0,waste_ml=0,updated_at=now() where tenant_id=? and id=?",tenant,id);
                 id=UUID.randomUUID();
             }
             boolean issue=b.kind().equals("ISSUE");

@@ -8,7 +8,7 @@ import './inventory.css';
 type Item = {
   id:string; name:string; active:boolean; bottle_ml:number; minimum_bottles:number;
   store_open:number; store_close:number; adjustments:number; purchased:number; supplier_returns:number;
-  loose_ml:number|null; opening_ml:number; issued:number; returned:number; consumed_ml:number; waste_ml:number;
+  loose_ml:number|null; opening_ml:number; issued:number; returned:number; consumed_ml:number; waste_ml:number; day_end_confirmed?:boolean;
 };
 type Entry = {
   id:string; item_id:string; business_date:string; document_no:string; kind:'ISSUE'|'RETURN'|'CLOSE';
@@ -34,7 +34,7 @@ const closing=(item:Item)=>available(item)-item.consumed_ml-item.waste_ml;
 const looseStock=(i:Item)=>i.loose_ml??closing(i)%i.bottle_ml;
 const unopened=(i:Item)=>(closing(i)-looseStock(i))/i.bottle_ml;
 type Inputs={ bottles?:string; consumed?:string; full?:string; loose?:string; waste?:string };
-type Mode='Issue bottles'|'Return bottles'|'Day-end'|'Correct day-end';
+type Mode='Issue bottles'|'Return bottles'|'Day-end'|'Correct day-end'|'Undo day-end';
 
 export function BarCounter({branch,businessDay,issuing=false,onTransfer}:{branch:string;businessDay?:string;issuing?:boolean;onTransfer?:()=>void}) {
   const {can}=useWorkspace();
@@ -48,7 +48,7 @@ export function BarCounter({branch,businessDay,issuing=false,onTransfer}:{branch
   if(!issuing){
   if(can('BAR_RETURN')) modes.push('Return bottles');
   if(can('BAR_CONSUME')||can('BAR_CONFIRM')) modes.push('Day-end');
-  if(can('BAR_EDIT')) modes.push('Correct day-end');
+  if(can('BAR_EDIT')) modes.push('Correct day-end','Undo day-end');
   }
   return <>
     <section className="card inventory-form">
@@ -74,11 +74,12 @@ function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:
   const [reason,setReason]=useState('');
   const [physical,setPhysical]=useState(false);
   const [search,setSearch]=useState('');
-  const issue=mode==='Issue bottles', returning=mode==='Return bottles', edit=mode==='Correct day-end';
+  const [confirmUndo,setConfirmUndo]=useState(false);
+  const issue=mode==='Issue bottles', returning=mode==='Return bottles', edit=mode==='Correct day-end', undo=mode==='Undo day-end';
   const transfer=issue||returning;
   async function post(kind:string,lines:unknown[]) {
     const result=await action.run(()=>api.postBar({branchId:branch,date,reason,kind,lines}),'Saved bar entries.');
-    if(result){setFields({});setReason('');reload();onTransfer?.();}
+    if(result){setFields({});setReason('');setConfirmUndo(false);reload();onTransfer?.();}
   }
   if(error) return <LoadError error={error} retry={reload}/>;
   if(!data||loading) return <Loading text="Updating counter balances…"/>;
@@ -94,20 +95,22 @@ function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:
     const countedMl=Number(full)*i.bottle_ml+Number(loose);
     const used=physical?available(i)-countedMl-Number(waste):Number(consumed);
     const left=available(i)-used-Number(waste);
-    const allowed=transfer?(!previous||previous.draft)&&(i.active||returning):edit?previous&&!previous.draft:!previous||previous.draft;
+    const confirmed=i.day_end_confirmed??(!!previous&&!previous.draft);
+    const allowed=transfer?!confirmed&&(!previous||previous.draft)&&(i.active||returning):(edit||undo)?previous&&!previous.draft:!previous||previous.draft;
     const selected=!!f&&!!allowed&&(!transfer||bottles!=='');
-    const invalid=selected&&(transfer?Number(bottles)<1||Number(bottles)>(issue?i.store_close:unopened(i)):
+    const invalid=selected&&(undo?false:transfer?Number(bottles)<1||Number(bottles)>(issue?i.store_close:unopened(i)):
       (physical?(!full&&!loose)||Number(loose)>=i.bottle_ml:!consumed)||left<0||used<0)
       ||selected&&Object.values(f).some(v=>!Number.isSafeInteger(Number(v))||Number(v)<0);
-    const line=transfer?{itemId:i.id,bottles:Number(bottles)}:{itemId:i.id,expectedMl:available(i),version:previous?.version||0,wasteMl:Number(waste),...(physical?{countedMl}:{consumedMl:used})};
+    const line=undo?{itemId:i.id,expectedMl:available(i),version:previous?.version||0}:transfer?{itemId:i.id,bottles:Number(bottles)}:{itemId:i.id,expectedMl:available(i),version:previous?.version||0,wasteMl:Number(waste),...(physical?{countedMl}:{consumedMl:used})};
     const input=(key:keyof Inputs,label:string,value:string)=><Field label={label}><input type="number" min={0} step={1} inputMode="numeric" value={value}
       disabled={action.busy} onChange={e=>setFields({...fields,[i.id]:{...f,[key]:e.target.value}})}/></Field>;
     return {i,selected,invalid,line,content:<article key={i.id} className="bar-line">
       <div><strong>{i.name} · {i.bottle_ml} ml</strong><p>{issuing?'Store '+i.store_close+' bottles':'Counter '+closing(i)+' ml ('+unopened(i)+' full + '+looseStock(i)+' ml'+')'}</p>
+        {issuing&&confirmed&&<p>Day-end confirmed — issuing locked. Use Bar Counter → Undo day-end if entered by mistake.</p>}
         {!issuing&&previous&&<p>{previous.draft?'Draft':'Confirmed'} · {previous.consumed_ml} ml consumed · {previous.waste_ml} ml waste · {previous.staff} {previous.reason}</p>}</div>
       {mode&&allowed&&<div className="bar-fields">
         {!transfer&&<label><input type="checkbox" checked={selected} onChange={e=>{const next={...fields};if(e.target.checked)next[i.id]={};else delete next[i.id];setFields(next);}}/> Include</label>}
-        {transfer?input('bottles',issue?'Issue bottles':'Unopened bottles',bottles):<>
+        {undo?null:transfer?input('bottles',issue?'Issue bottles':'Unopened bottles',bottles):<>
           {physical?<>{input('full','Full bottles',full)}{input('loose','Loose ml',loose)}</>:input('consumed','Consumed ml',consumed)}
           {can('BAR_WASTE')&&input('waste','Waste ml',waste)}
           {selected&&!invalid&&<span>{used} ml consumed · {left} ml left</span>}
@@ -124,17 +127,21 @@ function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:
     <div className="section-heading"><h2>{mode||'Counter stock'}</h2>
       <Field label="Find bottle"><input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></Field>
     </div>
-    {mode&&!transfer&&<Field label="Entry method"><select value={physical?'count':'use'} onChange={e=>{setFields({});setPhysical(e.target.value==='count');}}>
+    {mode&&!transfer&&!undo&&<Field label="Entry method"><select value={physical?'count':'use'} onChange={e=>{setFields({});setPhysical(e.target.value==='count');}}>
       <option value="use">Enter consumption in ml</option><option value="count">Count closing bottles and loose ml</option></select></Field>}
     {rows.length?rows.filter(r=>matchesReport(search,r.i.name)).map(r=>r.content):<Empty title="No bottles" text="Add bottles under Main Bar first."/>}
-    {mode&&<><Field label={edit?'Correction reason':'Remarks · required for waste'}><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></Field>
+    {undo&&<p>Reopen a confirmed day-end to restore its consumption and waste to counter stock. The original count remains in the audit history.</p>}
+    {mode&&<><Field label={undo?'Reason for undo':edit?'Correction reason':'Remarks · required for waste'}><input maxLength={500} value={reason} onChange={e=>{setReason(e.target.value);setConfirmUndo(false);}}/></Field>
       <div className="inventory-actions"><strong>{picked.length} selected across all results</strong>
         {transfer?<Button disabled={disabled} onClick={()=>submit(issue?'ISSUE':'RETURN')}>{issue?'Post issue':'Return unopened bottles'}</Button>:
+        undo?<Button disabled={disabled||!reason.trim()} onClick={()=>setConfirmUndo(true)}>Undo day-end</Button>:
         edit?<Button disabled={disabled} onClick={()=>submit('EDIT')}>Save correction</Button>:<>
           {can('BAR_CONSUME')&&<Button className="subtle" disabled={disabled} onClick={()=>submit('DRAFT')}>Save draft</Button>}
           {can('BAR_CONFIRM')&&<Button disabled={disabled} onClick={()=>submit('CONFIRM')}>Confirm day-end</Button>}
         </>}
-      </div></>}
+      </div>{undo&&confirmUndo&&<div className="inventory-actions" role="alert"><strong>Reopen the selected day-end entries?</strong>
+        <Button className="subtle" onClick={()=>setConfirmUndo(false)}>Back</Button>
+        <Button disabled={disabled||!reason.trim()} onClick={()=>submit('UNDO')}>Confirm undo</Button></div>}</>}
     {action.feedback}
     <h3>Transfers</h3>
     {data.entries.filter(e=>e.kind!=='CLOSE').map(e=><div key={e.id} className="bar-line"><div><strong>{e.document_no} · {e.name}</strong>

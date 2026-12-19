@@ -1776,6 +1776,47 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(Number(barFinal.items[0].consumed_ml),1220);
   assert.equal(Number(barFinal.items[0].waste_ml),30);
   assert.ok(barFinal.entries.find(e=>e.kind==='ISSUE').received_by);
+  const confirmedBar=barFinal.entries.find(e=>e.kind==='CLOSE');
+  const undo=barBody('UNDO',{version:confirmedBar.version,expectedMl:2250},'Confirmed by mistake');
+  const barFixtureDb=new pg.Client({host:databaseUrl.hostname,port:Number(databaseUrl.port||5432),database:databaseUrl.pathname.slice(1),user:env.DB_USERNAME,password:env.DB_PASSWORD});
+  await barFixtureDb.connect();
+  const fixtureQuery=async(sql,args=[])=>{
+    await barFixtureDb.query('begin');
+    try {
+      await barFixtureDb.query("select set_config('app.tenant_id',$1,true)",[resetOwner.data.tenant.id]);
+      const result=await barFixtureDb.query(sql,args);
+      await barFixtureDb.query('commit'); return result;
+    } catch(error) { await barFixtureDb.query('rollback'); throw error; }
+  };
+  try {
+    const issueId=barFinal.entries.find(e=>e.kind==='ISSUE').id;
+    await fixtureQuery('update bar_entries set business_date=business_date+1 where id=$1',[issueId]);
+    try { assert.equal((await request(resetOwner,barPath,undo)).status,409,'later activity prevents undo'); }
+    finally { await fixtureQuery('update bar_entries set business_date=business_date-1 where id=$1',[issueId]); }
+  } finally { await barFixtureDb.end(); }
+  assert.equal((await request(resetOwner,barPath,barBody('ISSUE',{bottles:1}))).status,409,'confirmed day-end locks transfers');
+  assert.equal((await request(receiver,barPath,undo)).status,403,'undo requires correction permission');
+  assert.equal((await request(resetOwner,barPath,{...undo,reason:''})).status,422);
+  assert.equal((await request(resetOwner,barPath,{...undo,lines:[{...undo.lines[0],version:0}]})).status,409);
+  assert.equal((await request(resetOwner,barPath,{...undo,lines:[{...undo.lines[0],expectedMl:1}]})).status,409);
+  const undoRace=await Promise.all([request(resetOwner,barPath,undo),request(resetOwner,barPath,undo)]);
+  assert.deepEqual(undoRace.map(r=>r.status).sort(),[200,409],'only one concurrent undo succeeds');
+  const reopenedBar=await barRead();
+  const openClose=reopenedBar.entries.find(e=>e.kind==='CLOSE');
+  assert.equal(openClose.draft,true);
+  assert.equal(Number(reopenedBar.items[0].consumed_ml),0);
+  assert.equal(Number(reopenedBar.items[0].waste_ml),0);
+  assert.equal(reopenedBar.items[0].day_end_confirmed,false);
+  assert.equal((await request(resetOwner,barPath,undo)).status,409,'duplicate undo is rejected');
+  await barPost('ISSUE',{bottles:1});
+  await barPost('RETURN',{bottles:1});
+  const transferredClose=(await barRead()).entries.find(e=>e.kind==='CLOSE');
+  assert.equal(Number(transferredClose.waste_ml),0,'transfer clears the stale draft count');
+  await barPost('CONFIRM',{countedMl:1000,wasteMl:30,version:transferredClose.version},'Reconfirmed after undo');
+  const reconfirmed=await barRead();
+  assert.equal(reconfirmed.items[0].day_end_confirmed,true);
+  assert.equal(Number(reconfirmed.items[0].consumed_ml),1220);
+  assert.equal(Number(reconfirmed.items[0].waste_ml),30);
   const stockImport='/inventory/opening-stock/import';
   const importedBottle={name:'Z Reserve '+suffix,baseUnit:'bottle',bottleMl:750,quantity:12,unitCost:650,minimumBottles:3,rowNumber:2};
   const batch={area:'MAIN_BAR',branchId:resetBranchId,rows:[importedBottle]};
@@ -1816,6 +1857,10 @@ test('Platform administrator controls access and audits subscriptions without te
   try {
     await dateDb.query('begin');
     await dateDb.query("select set_config('app.tenant_id',$1,true)", [id]);
+    const undoAudit=await dateDb.query("select reason,details from audit_log where tenant_id=$1 and entity_id=$2 and action='BAR_UNDO'",[id,confirmedBar.id]);
+    assert.equal(undoAudit.rowCount,1,'undo is recorded against the original close');
+    assert.equal(undoAudit.rows[0].reason,'Confirmed by mistake');
+    assert.ok(undoAudit.rows[0].details.before,'original count is preserved in the audit');
     await dateDb.query("update bar_entries set business_date=case when kind='ISSUE' then date '2020-01-02' else date '2020-01-03' end where tenant_id=$1", [id]);
     await dateDb.query("update orders set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2", [id, order.id]);
     await dateDb.query("update audit_log set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and outlet_id=$2 and (entity_id=$3 or entity_id=$4 or details->>'order_id'=$3::text)", [id, resetOutletId, order.id, resetBill.id]);
@@ -1844,7 +1889,7 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(preview.inventory_purchase_return_lines, 1);
   assert.equal(preview.inventory_consumptions, 1);
   assert.equal(preview.inventory_consumption_lines, 1);
-  assert.equal(preview.bar_entries,3);
+  assert.equal(preview.bar_entries,5);
   assert.ok(preview.inventory_movements >= 8);
   const resetResult = await ok(null, resetPath, { ...resetDates, confirmSlug: tenant.slug, reason: 'Integration test inventory date reset' }, 'POST', authorization);
   assert.equal(resetResult.reset, true);
@@ -1882,6 +1927,15 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(resetResult.inventory_receipts, 2);
   assert.equal(resetResult.inventory_purchase_returns, 1);
   assert.equal(resetResult.inventory_consumptions, 1);
+  const resetAuditDb=new pg.Client({host:databaseUrl.hostname,port:Number(databaseUrl.port||5432),database:databaseUrl.pathname.slice(1),user:env.DB_USERNAME,password:env.DB_PASSWORD});
+  await resetAuditDb.connect();
+  try {
+    await resetAuditDb.query('begin');
+    await resetAuditDb.query("select set_config('app.tenant_id',$1,true)",[id]);
+    const remaining=await resetAuditDb.query("select 1 from audit_log where tenant_id=$1 and entity_type='BAR_ENTRY' and entity_id=$2",[id,confirmedBar.id]);
+    assert.equal(remaining.rowCount,0,'selected-date reset removes linked undo audit');
+    await resetAuditDb.query('commit');
+  } finally { await resetAuditDb.end(); }
   assert.equal(Number((await barRead()).items[0].store_close),5);
   assert.equal(Number((await barRead()).items[0].opening_ml),0);
   const resetStock=(await barRead()).items.find(i=>i.id===newStock.id);
