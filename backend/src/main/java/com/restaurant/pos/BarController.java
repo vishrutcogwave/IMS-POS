@@ -54,10 +54,16 @@ public class BarController {
                 for(var item:items) item.keySet().retainAll(Set.of("id","name","active","bottle_ml","opening_ml","issued","returned","consumed_ml","waste_ml","loose_ml"));
             }
             if(!a.can("BAR_COUNTER")) {
-                for(var item:items) item.keySet().removeAll(Set.of("opening_ml","consumed_ml","waste_ml","loose_ml"));
+                for(var item:items) item.keySet().removeAll(Set.of("opening_ml","consumed_ml","waste_ml","loose_ml","counter_adjustment_ml"));
                 entries=entries.stream().filter(e->!"CLOSE".equals(e.get("kind"))).toList();
             }
-            return Map.of("items",items,"entries",entries);
+            var adjustments=a.can("BAR_COUNTER")?db.list("""
+                select j.*,i.name,i.bottle_ml from bar_counter_adjustments j join inventory_items i
+                on i.tenant_id=j.tenant_id and i.id=j.item_id
+                where j.tenant_id=? and j.branch_id=? and j.business_date between ? and ?
+                order by j.business_date desc,j.created_at desc
+                """,a.tenantId(),branchId,from,to):List.<Map<String,Object>>of();
+            return Map.of("items",items,"entries",entries,"counterAdjustments",adjustments);
         });
     }
 
@@ -88,20 +94,30 @@ public class BarController {
                     sum(waste_ml) filter(where business_date>=f) wasted
                   from bar_entries e cross join b where e.tenant_id=b.tenant and e.branch_id=b.branch
                     and not e.draft and business_date<=z group by e.item_id
+                ), corrections as (
+                  select item_id,coalesce(sum(after_ml-before_ml) filter(where business_date<f),0) prior,
+                    coalesce(sum(after_ml-before_ml) filter(where business_date between f and z),0) period
+                  from bar_counter_adjustments cross join b
+                  where tenant_id=b.tenant and branch_id=b.branch and business_date<=z group by item_id
                 )
                 select i.id,i.name,i.active,i.bottle_ml,i.minimum_bottles,
                   coalesce(s.opening,0) store_open,coalesce(s.purchased,0) purchased,
                   coalesce(s.supplier_returns,0) supplier_returns,coalesce(s.adjustments,0) adjustments,
                   coalesce(s.closing,0) store_close,
-                  coalesce(c.opening_bottles,0)*i.bottle_ml-coalesce(c.used_before,0) opening_ml,
+                  coalesce(c.opening_bottles,0)*i.bottle_ml-coalesce(c.used_before,0)+coalesce(j.prior,0) opening_ml,
                   coalesce(c.issued,0) issued,coalesce(c.returned,0) returned,
-                  coalesce(c.consumed,0) consumed_ml,coalesce(c.wasted,0) waste_ml,
+                  coalesce(c.consumed,0) consumed_ml,coalesce(c.wasted,0) waste_ml,coalesce(j.period,0) counter_adjustment_ml,
                   exists(select 1 from bar_entries e where e.tenant_id=b.tenant and e.branch_id=b.branch
                     and e.item_id=i.id and e.kind='CLOSE' and not e.draft and e.business_date=b.z) day_end_confirmed,
-                  (select e.loose_ml from bar_entries e where e.tenant_id=b.tenant and e.branch_id=b.branch
-                    and e.item_id=i.id and e.kind='CLOSE' and not e.draft and e.business_date<=b.z
-                    order by e.business_date desc limit 1) loose_ml
+                  (select v.loose_ml from (
+                    select e.loose_ml,e.business_date,e.updated_at stamp from bar_entries e
+                     where e.tenant_id=b.tenant and e.branch_id=b.branch and e.item_id=i.id
+                     and e.kind='CLOSE' and not e.draft and e.business_date<=b.z
+                    union all select a.loose_ml,a.business_date,a.created_at from bar_counter_adjustments a
+                     where a.tenant_id=b.tenant and a.branch_id=b.branch and a.item_id=i.id and a.business_date<=b.z
+                  ) v order by v.business_date desc,v.stamp desc limit 1) loose_ml
                 from inventory_items i cross join b left join store s on s.item_id=i.id left join counter c on c.item_id=i.id
+                left join corrections j on j.item_id=i.id
                 where i.tenant_id=b.tenant and i.bottle_ml is not null order by i.name
                 """,tenant,branchId,from,to);
     }
@@ -127,7 +143,7 @@ public class BarController {
             UUID loc=inventory.location(a,batch.branchId());
             String doc=batch.kind()+"-"+UUID.randomUUID().toString().substring(0,8).toUpperCase(Locale.ROOT);
             Set<UUID> seen=new HashSet<>();
-            for(Line line:batch.lines()){
+            for(Line line:batch.lines().stream().sorted(Comparator.comparing(l->l.itemId().toString())).toList()){
                 if(!seen.add(line.itemId())) throw new ApiException(422,"Select each bottle once.");
                 save(a,loc,doc,batch,line);
             }
@@ -158,10 +174,14 @@ public class BarController {
         }
         var balance=db.one("""
             select coalesce(sum(case kind when 'ISSUE' then bottles::bigint*? when 'RETURN' then -bottles::bigint*?
-                else -consumed_ml-waste_ml end) filter(where not draft and (kind<>'CLOSE' or business_date<>?)),0) ml,
-                bool_or(business_date>?) later,bool_or(draft and business_date<?) pending
+                else -consumed_ml-waste_ml end) filter(where not draft and (kind<>'CLOSE' or business_date<>?)),0)
+                +coalesce((select sum(after_ml-before_ml) from bar_counter_adjustments
+                  where tenant_id=? and branch_id=? and item_id=? and business_date<=?),0) ml,
+                bool_or(business_date>?) or exists(select 1 from bar_counter_adjustments
+                  where tenant_id=? and branch_id=? and item_id=? and business_date>?) later,
+                bool_or(draft and business_date<?) pending
             from bar_entries where tenant_id=? and branch_id=? and item_id=?
-            """,capacity,capacity,b.date(),b.date(),b.date(),tenant,branch,item);
+            """,capacity,capacity,b.date(),tenant,branch,item,b.date(),b.date(),tenant,branch,item,b.date(),b.date(),tenant,branch,item);
         if(Boolean.TRUE.equals(balance.get("later")) || Boolean.TRUE.equals(balance.get("pending")))
             throw new ApiException(409,"Close earlier drafts first. Only the latest business day can be changed.");
         long available=((Number)balance.get("ml")).longValue();
@@ -192,9 +212,13 @@ public class BarController {
             if(l.bottles()==null || l.bottles().stripTrailingZeros().scale()>0) throw new ApiException(422,"Enter whole bottles.");
             if(!issue){
                 var prior=db.list("""
-                    select loose_ml from bar_entries where tenant_id=? and branch_id=? and item_id=?
-                    and kind='CLOSE' and not draft order by business_date desc limit 1
-                    """,tenant,branch,item);
+                    select loose_ml from (
+                      select loose_ml,business_date,updated_at stamp from bar_entries where tenant_id=? and branch_id=? and item_id=?
+                        and kind='CLOSE' and not draft
+                      union all select loose_ml,business_date,created_at from bar_counter_adjustments
+                        where tenant_id=? and branch_id=? and item_id=?
+                    ) q order by business_date desc,stamp desc limit 1
+                    """,tenant,branch,item,tenant,branch,item);
                 long loose=prior.isEmpty() || prior.get(0).get("loose_ml")==null ? available%capacity
                     : ((Number)prior.get(0).get("loose_ml")).longValue();
                 if(available-loose<(long)capacity*l.bottles().intValueExact())

@@ -63,7 +63,7 @@ final class ClosingReports {
         modes.forEach((key,value)->summary.add(List.of("Payment - "+key,value)));
         var kitchen=sheet(stock,"Kitchen","Item","Unit","Opening","Purchases","Supplier returns","Consumption","Wastage","Other adjustments","Closing");
         var main=sheet(stock,"Main Bar","Item","Bottle ml","Opening bottles","Purchased","Supplier returns","Issued","Counter returns","Adjustments","Closing bottles");
-        var counter=sheet(stock,"Bar Counter","Item","Bottle ml","Opening ml","Received bottles","Returned bottles","Consumed ml","Waste ml","Closing ml","Full bottles","Loose ml","Count");
+        var counter=sheet(stock,"Bar Counter","Item","Bottle ml","Opening ml","Received bottles","Returned bottles","Consumed ml","Waste ml","Adjustment ml","Closing ml","Full bottles","Loose ml","Count");
         if(Boolean.TRUE.equals(info.get("inventory_enabled"))){
             for(var r:db.list("""
                 with m as (select inventory_item_id,quantity_delta q,movement_type typ,business_date<? prior
@@ -87,10 +87,11 @@ final class ClosingReports {
                 main.add(List.of(r.get("name"),r.get("bottle_ml"),r.get("store_open"),r.get("purchased"),r.get("supplier_returns"),
                     r.get("issued"),r.get("returned"),r.get("adjustments"),r.get("store_close")));
                 long size=qty(r,"bottle_ml");
-                long ml=qty(r,"opening_ml")+(qty(r,"issued")-qty(r,"returned"))*size-qty(r,"consumed_ml")-qty(r,"waste_ml");
+                long ml=qty(r,"opening_ml")+(qty(r,"issued")-qty(r,"returned"))*size-qty(r,"consumed_ml")-qty(r,"waste_ml")+qty(r,"counter_adjustment_ml");
                 long loose=r.get("loose_ml")==null?ml%size:qty(r,"loose_ml");
+                if(loose>ml||(ml-loose)%size!=0)loose=ml%size;
                 counter.add(List.of(r.get("name"),size,r.get("opening_ml"),r.get("issued"),r.get("returned"),r.get("consumed_ml"),
-                    r.get("waste_ml"),ml,(ml-loose)/size,loose,confirmed.contains(r.get("id"))?"Confirmed":"Unconfirmed"));
+                    r.get("waste_ml"),r.get("counter_adjustment_ml"),ml,(ml-loose)/size,loose,confirmed.contains(r.get("id"))?"Confirmed":"Unconfirmed"));
             }
         }
         String body=name+" | Business day "+date+"\nSales after discounts: "+sales+"\nNet collections: "+totals.get("collected")

@@ -52,6 +52,9 @@ public class PlatformOperationsController {
         ), bar_to_delete as (
           select e.id from bar_entries e cross join bounds b
           where e.tenant_id=b.tenant_id and e.business_date>=b.date_from and e.business_date<b.date_to
+        ), counter_adjustments_to_delete as (
+          select j.id from bar_counter_adjustments j cross join bounds b
+          where j.tenant_id=b.tenant_id and j.business_date>=b.date_from and j.business_date<b.date_to
         ), movements_to_delete as (
           select m.id from inventory_movements m cross join bounds b
           where m.tenant_id=b.tenant_id and (
@@ -289,12 +292,13 @@ public class PlatformOperationsController {
               (select count(*) from inventory_purchase_return_lines l where l.tenant_id=? and l.purchase_return_id in (select id from returns_to_delete)) inventory_purchase_return_lines,
               (select count(*) from consumptions_to_delete) inventory_consumptions,
               (select count(*) from inventory_consumption_lines l where l.tenant_id=? and l.consumption_id in (select id from consumptions_to_delete)) inventory_consumption_lines,
-              (select count(*) from bar_to_delete) bar_entries, (select count(*) from movements_to_delete) inventory_movements
+              (select count(*) from bar_to_delete) bar_entries, (select count(*) from counter_adjustments_to_delete) bar_counter_adjustments,
+              (select count(*) from movements_to_delete) inventory_movements
             """,tenant,from,to,tenant,tenant,tenant);
     }
 
     private long inventoryResetCount(Map<String,Object> counts) {
-        return List.of("inventory_purchase_orders","inventory_receipts","inventory_purchase_returns","inventory_consumptions","bar_entries","inventory_movements")
+        return List.of("inventory_purchase_orders","inventory_receipts","inventory_purchase_returns","inventory_consumptions","bar_entries","bar_counter_adjustments","inventory_movements")
             .stream().mapToLong(key -> ((Number)counts.get(key)).longValue()).sum();
     }
 
@@ -332,21 +336,33 @@ public class PlatformOperationsController {
             delete from audit_log where tenant_id=? and entity_type='BAR_ENTRY' and entity_id in (select id from bar_to_delete)
             """,tenant,from,to,tenant);
         db.update(INVENTORY_RESET_SELECTION+"""
+            delete from audit_log where tenant_id=? and entity_type='BAR_COUNTER_ADJUSTMENT'
+              and entity_id in (select id from counter_adjustments_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
+            delete from bar_counter_adjustments where tenant_id=? and id in (select id from counter_adjustments_to_delete)
+            """,tenant,from,to,tenant);
+        db.update(INVENTORY_RESET_SELECTION+"""
             delete from bar_entries where tenant_id=? and id in (select id from bar_to_delete)
             """,tenant,from,to,tenant);
         if(Boolean.TRUE.equals(db.jdbc().queryForObject("""
             select exists(
               select 1 from (
-                select e.counted_ml, sum(case e.kind when 'ISSUE' then e.bottles::bigint*i.bottle_ml
-                  when 'RETURN' then -e.bottles::bigint*i.bottle_ml else -e.consumed_ml-e.waste_ml end)
-                  over (partition by e.branch_id,e.item_id order by e.business_date,e.created_at,e.id) balance
-                from bar_entries e join inventory_items i on i.tenant_id=e.tenant_id and i.id=e.item_id
-                where e.tenant_id=? and not e.draft
-              ) ledger where balance<0 or counted_ml<>balance
+                select counted_ml,before_ml,delta, sum(delta) over (partition by branch_id,item_id order by business_date,created_at,id) balance
+                from (
+                  select e.id,e.branch_id,e.item_id,e.business_date,e.created_at,e.counted_ml,null::bigint before_ml,
+                    case e.kind when 'ISSUE' then e.bottles::bigint*i.bottle_ml
+                    when 'RETURN' then -e.bottles::bigint*i.bottle_ml else -e.consumed_ml-e.waste_ml end delta
+                  from bar_entries e join inventory_items i on i.tenant_id=e.tenant_id and i.id=e.item_id
+                  where e.tenant_id=? and not e.draft
+                  union all select id,branch_id,item_id,business_date,created_at,null,before_ml,after_ml-before_ml
+                    from bar_counter_adjustments where tenant_id=?
+                ) e
+              ) ledger where balance<0 or counted_ml<>balance or (before_ml is not null and before_ml<>balance-delta)
               union all
               select 1 from inventory_movements m join inventory_items i on i.tenant_id=m.tenant_id and i.id=m.inventory_item_id
               where m.tenant_id=? and i.bottle_ml is not null group by m.branch_id,m.inventory_item_id having sum(m.quantity_delta)<0)
-            """,Boolean.class,tenant,tenant))) throw new ApiException(409,"Reset would invalidate later bar balances or physical counts. Include the dependent dates.");
+            """,Boolean.class,tenant,tenant,tenant))) throw new ApiException(409,"Reset would invalidate later bar balances or physical counts. Include the dependent dates.");
         db.update(INVENTORY_RESET_SELECTION+"""
             delete from inventory_consumption_lines l where l.tenant_id=? and l.consumption_id in (select id from consumptions_to_delete)
             """,tenant,from,to,tenant);

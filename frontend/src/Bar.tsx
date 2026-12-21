@@ -4,18 +4,19 @@ import { Button, Empty, Field, Loading, LoadError, PaginatedRows, Refresh, useAc
 import { downloadReportExcel } from './reportExcel';
 import { matchesReport } from './reportSearch';
 import './inventory.css';
+import { CounterStockImport } from './CounterStockImport';
 
 type Item = {
   id:string; name:string; active:boolean; bottle_ml:number; minimum_bottles:number;
   store_open:number; store_close:number; adjustments:number; purchased:number; supplier_returns:number;
-  loose_ml:number|null; opening_ml:number; issued:number; returned:number; consumed_ml:number; waste_ml:number; day_end_confirmed?:boolean;
+  loose_ml:number|null; opening_ml:number; issued:number; returned:number; consumed_ml:number; waste_ml:number; counter_adjustment_ml:number; day_end_confirmed?:boolean;
 };
 type Entry = {
   id:string; item_id:string; business_date:string; document_no:string; kind:'ISSUE'|'RETURN'|'CLOSE';
   name:string; staff:string; bottles:number; bottle_ml:number; consumed_ml:number; counted_ml:number|null;
   waste_ml:number; draft:boolean; version:number; received_by:string|null; reason:string; updated_at:string;
 };
-export type Snapshot = {items:Item[]; entries:Entry[]};
+export type Snapshot = {items:Item[]; entries:Entry[]; counterAdjustments?:{id:string;item_id:string;name:string;business_date:string;before_ml:number;after_ml:number;reason:string;staff:string}[]};
 export type Area = 'Kitchen'|'Main Bar'|'Bar Counter';
 
 export function Areas({area,change}:{area:Area;change:(value:Area)=>void}) {
@@ -29,9 +30,9 @@ export function Areas({area,change}:{area:Area;change:(value:Area)=>void}) {
   </div>;
 }
 
-const available=(item:Item)=>Number(item.opening_ml)+(item.issued-item.returned)*item.bottle_ml;
+const available=(item:Item)=>Number(item.opening_ml)+(item.issued-item.returned)*item.bottle_ml+Number(item.counter_adjustment_ml||0);
 const closing=(item:Item)=>available(item)-item.consumed_ml-item.waste_ml;
-const looseStock=(i:Item)=>i.loose_ml??closing(i)%i.bottle_ml;
+const looseStock=(i:Item)=>i.loose_ml!=null&&i.loose_ml<=closing(i)&&(closing(i)-i.loose_ml)%i.bottle_ml===0?i.loose_ml:closing(i)%i.bottle_ml;
 const unopened=(i:Item)=>(closing(i)-looseStock(i))/i.bottle_ml;
 type Inputs={ bottles?:string; consumedBottles?:string; consumedMl?:string; waste?:string };
 type Mode='Issue bottles'|'Return bottles'|'Day-end'|'Correct day-end'|'Undo day-end';
@@ -60,6 +61,7 @@ export function BarCounter({branch,businessDay,issuing=false,onTransfer}:{branch
       </div>
     </section>
     {date!==now&&<Button className="subtle" onClick={()=>{setDate(undefined);setMode(undefined);}}>Use current inventory date ({now})</Button>}
+    {!issuing&&can('BAR_STOCK_IMPORT')&&<CounterStockImport key={branch} branch={branch} onSaved={()=>setRevision(n=>n+1)}/>}
     {date&&branch&&<CounterSheet key={branch+date+mode+revision} branch={branch} date={date} issuing={issuing} onTransfer={onTransfer} mode={issuing?(can('BAR_ISSUE')&&date===now?'Issue bottles':undefined):(returnMode(mode,date===now))}/>}
   </>;
 }
@@ -147,7 +149,7 @@ function CounterSheet({branch,date,mode,issuing,onTransfer}:{branch:string;date:
   </section>;
 }
 
-const reports=['Store stock','Counter stock','Issues','Returns','Consumption','Wastage','Reconciliation'] as const;
+const reports=['Store stock','Counter stock','Issues','Returns','Consumption','Wastage','Adjustments','Reconciliation'] as const;
 export function BarReports({branch,from,to,scope}:{branch:string;from:string;to:string;scope:string}) {
   const {can}=useWorkspace();
   const [item,setItem]=useState('ALL');
@@ -166,7 +168,7 @@ export function BarReports({branch,from,to,scope}:{branch:string;from:string;to:
     if(tab==='Counter stock') return {...base,full_bottles:unopened(i),loose_ml:looseStock(i),closing_ml:ml};
     return {...base,opening_ml:i.opening_ml,issued_ml:i.issued*i.bottle_ml,returned_ml:i.returned*i.bottle_ml,
       consumed_bottles:Math.floor(i.consumed_ml/i.bottle_ml),consumed_additional_ml:i.consumed_ml%i.bottle_ml,
-      consumed_ml:i.consumed_ml,waste_ml:i.waste_ml,closing_ml:ml};
+      consumed_ml:i.consumed_ml,waste_ml:i.waste_ml,adjustment_ml:i.counter_adjustment_ml||0,closing_ml:ml};
   });
   const events=data.entries.filter(e=>(item==='ALL'||e.item_id===item)&&
     (tab==='Issues'?e.kind==='ISSUE':tab==='Returns'?e.kind==='RETURN':e.kind==='CLOSE'&&!e.draft&&(tab!=='Wastage'||e.waste_ml>0)))
@@ -175,7 +177,10 @@ export function BarReports({branch,from,to,scope}:{branch:string;from:string;to:
         consumed_additional_ml:e.consumed_ml%e.bottle_ml,consumed_ml:e.consumed_ml,waste_ml:e.waste_ml}:
         {bottles:e.bottles,total_ml:e.bottles*e.bottle_ml,...(e.kind==='ISSUE'?{received_by:e.received_by||'Pending'}:{})}),
       staff:e.staff,remarks:e.reason,updated:new Date(e.updated_at).toLocaleString()}));
-  const rows:Record<string,unknown>[]=(tab.endsWith('stock')||tab==='Reconciliation'?stock:events).filter(row=>matchesReport(search,row));
+  const adjustments=(data.counterAdjustments||[]).filter(e=>item==='ALL'||e.item_id===item)
+    .map(e=>({date:e.business_date,item:e.name,before_ml:e.before_ml,after_ml:e.after_ml,
+      adjustment_ml:e.after_ml-e.before_ml,staff:e.staff,reason:e.reason}));
+  const rows:Record<string,unknown>[]=(tab==='Adjustments'?adjustments:tab.endsWith('stock')||tab==='Reconciliation'?stock:events).filter(row=>matchesReport(search,row));
   const columns=Object.keys(rows[0]||{});
   const totals:Record<string,number>={records:rows.length};
   for(const column of columns) {

@@ -152,8 +152,9 @@ public class InventoryClosingMail {
         StringBuilder counter=new StringBuilder("\nBAR COUNTER | Closing stock\n");
         for(var i:items){
             long size=qty(i,"bottle_ml"), used=qty(i,"consumed_ml"), waste=qty(i,"waste_ml");
-            long ml=qty(i,"opening_ml")+(qty(i,"issued")-qty(i,"returned"))*size-used-waste;
+            long ml=qty(i,"opening_ml")+(qty(i,"issued")-qty(i,"returned"))*size-used-waste+qty(i,"counter_adjustment_ml");
             long loose=i.get("loose_ml")==null?ml%size:qty(i,"loose_ml");
+            if(loose>ml||(ml-loose)%size!=0)loose=ml%size;
             String label=i.get("name")+" ("+size+" ml)  ";
             store.append(label).append(qty(i,"store_close")).append(" bottles | issued ")
                  .append(qty(i,"issued")).append(" | returned ").append(qty(i,"returned")).append('\n');
