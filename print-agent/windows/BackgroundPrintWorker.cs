@@ -432,7 +432,28 @@ internal sealed class BackgroundPrintWorker
                     ChargePair(Text(charge,"name"),Text(charge,"rate"),currency+FormatAmount(Text(charge,"amount")));
             decimal discount=ToDecimal(Text(payload,"discount"));
             if (discount!=0) Pair("Discount","- "+currency+FormatAmount(discount));
-            Pair("Tax",currency+FormatAmount(Text(payload,"tax")));
+            decimal tax=ToDecimal(Text(payload,"tax"));
+            var taxGroups=new SortedDictionary<decimal,decimal>();
+            foreach(var item in items)
+            {
+                decimal rate=ToDecimal(Text(item,"tax_rate")), amount=ToDecimal(Text(item,"tax"));
+                if(rate>0 && amount>0) taxGroups[rate]=taxGroups.GetValueOrDefault(rate)+amount;
+            }
+            if(taxGroups.Count>0 && taxGroups.Values.Sum()==tax)
+            {
+                decimal cumulative=0, previousCgst=0;
+                foreach(var group in taxGroups)
+                {
+                    cumulative+=group.Value;
+                    decimal cumulativeCgst=decimal.Round(cumulative/2,2,MidpointRounding.AwayFromZero);
+                    decimal cgst=cumulativeCgst-previousCgst, sgst=group.Value-cgst;
+                    string rate=(group.Key/2).ToString("0.####",CultureInfo.InvariantCulture);
+                    Pair("CGST @ "+rate+"%",currency+FormatAmount(cgst));
+                    Pair("SGST @ "+rate+"%",currency+FormatAmount(sgst));
+                    previousCgst=cumulativeCgst;
+                }
+            }
+            else if(tax!=0) Pair("Tax",currency+FormatAmount(tax));
             decimal rounding=ToDecimal(Text(payload,"rounding"));
             if (rounding!=0) Pair("Round off",(rounding>0?"+ ":"- ")+currency+FormatAmount(Math.Abs(rounding)));
             Divider(true);

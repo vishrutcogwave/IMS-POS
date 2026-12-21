@@ -1,6 +1,7 @@
 package com.restaurant.pos;
 
 import org.springframework.stereotype.Service;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
 import static com.restaurant.pos.OperationsSupport.*;
@@ -142,7 +143,12 @@ public class PrintingService {
         }
         result.put("waiterName", text(order.get("waiter_name")));
         result.put("covers", order.get("covers"));
-        result.put("notes",order.get("notes")); result.put("lines",printLines); return result;
+        result.put("notes",order.get("notes")); result.put("lines",printLines);
+        if(!kitchenDocument) {
+            BigDecimal tax=lines.stream().map(line->OperationsMoney.amount(line.get("tax"))).reduce(OperationsMoney.ZERO,BigDecimal::add);
+            result.put("taxBreakdown",TaxBreakdown.of(lines,tax));
+        }
+        return result;
     }
     Map<String,Object> original(Actor a,UUID outlet,String type,UUID reference) {
         db.outlet(a,outlet);

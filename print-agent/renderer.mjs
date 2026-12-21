@@ -98,13 +98,22 @@ function renderBill(job, width) {
       const amount = Number(item.tax || 0);
       if (Number.isFinite(rate) && amount !== 0) groups.set(rate, (groups.get(rate) || 0) + amount);
     }
-    if (!groups.size) { pair('Tax', currency + ' ' + fixed(p.tax)); return; }
+    const totalPaise = Math.round(Number(p.tax || 0) * 100);
+    const groupPaise = [...groups.values()].reduce((sum, value) => sum + Math.round(value * 100), 0);
+    if (!groups.size || groupPaise !== totalPaise) {
+      if (totalPaise) pair('Tax', currency + ' ' + fixed(p.tax));
+      return;
+    }
+    let cumulativePaise = 0, previousCgst = 0;
     for (const [rate, amount] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
-      const halfRate = fixed(rate / 2).replace(/0+$/, '').replace(/\.$/, '');
-      const cgst = Math.round((amount / 2 + Number.EPSILON) * 100) / 100;
-      const sgst = Math.round((amount - cgst + Number.EPSILON) * 100) / 100;
-      if (cgst) pair(`CGST@${halfRate}%`, currency + ' ' + fixed(cgst));
-      if (sgst) pair(`SGST@${halfRate}%`, currency + ' ' + fixed(sgst));
+      const halfRate = String(rate / 2);
+      const paise = Math.round(amount * 100);
+      cumulativePaise += paise;
+      const cumulativeCgst = Math.round(cumulativePaise / 2);
+      const cgst = cumulativeCgst - previousCgst, sgst = paise - cgst;
+      pair(`CGST@${halfRate}%`, currency + ' ' + fixed(cgst / 100));
+      pair(`SGST@${halfRate}%`, currency + ' ' + fixed(sgst / 100));
+      previousCgst = cumulativeCgst;
     }
   };
   const currency = clean(p.currency).toUpperCase() === 'INR' || !p.currency ? 'Rs' : clean(p.currency);

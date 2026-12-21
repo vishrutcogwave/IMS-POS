@@ -249,8 +249,14 @@ public class ReportService {
                 sums=List.of("amount"); order="settled_at desc,bill_number,id";
             }
             case "tax-settlement" -> {
-                sql="select (i.snapshot->>'tax_rate')::numeric as tax_rate,sum(i.quantity) as quantity,sum((i.snapshot->>'subtotal')::numeric-(i.snapshot->>'discount')::numeric) as taxable,"+itemMoney+itemPaid+"group by (i.snapshot->>'tax_rate')::numeric";
-                columns=List.of("tax_rate","quantity","subtotal","discount","taxable","tax","total"); sums=List.of("quantity","subtotal","discount","taxable","tax","total"); order="tax_rate";
+                // Allocate each bill's tax by rate in the same order as the receipt, including paise remainders.
+                String perBill="select b.id as bill_id,(i.snapshot->>'tax_rate')::numeric as tax_rate,sum(i.quantity) as quantity,"+itemMoney+itemPaid+"group by b.id,(i.snapshot->>'tax_rate')::numeric";
+                sql="select tax_rate,sum(quantity) as quantity,sum(subtotal) as subtotal,sum(discount) as discount,"
+                    +"sum(subtotal-discount) as taxable,sum(tax) as tax,"
+                    +"sum(round(running_tax/2,2)-round((running_tax-tax)/2,2)) as cgst,"
+                    +"sum(tax-(round(running_tax/2,2)-round((running_tax-tax)/2,2))) as sgst,sum(total) as total "
+                    +"from (select p.*,sum(tax) over (partition by bill_id order by tax_rate nulls last rows unbounded preceding) as running_tax from ("+perBill+") p) allocated group by tax_rate";
+                columns=List.of("tax_rate","quantity","subtotal","discount","taxable","tax","cgst","sgst","total"); sums=List.of("quantity","subtotal","discount","taxable","tax","cgst","sgst","total"); order="tax_rate";
             }
             case "kot-register" -> {
                 sql="select k.id,k.number,k.order_id,j.payload->>'order' as order_number,j.payload->>'table' as table_name,coalesce(j.payload->>'tableSection',t.section) as table_section,j.payload->>'serviceMode' as service_mode,k.status,k.reason,k.created_at,j.payload->'lines' as items,"+branchColumn+" as branch,coalesce((select sum(ki.quantity) from kot_items ki where ki.tenant_id=s.tenant_id and ki.kot_id=k.id),0) as quantity from kots k join print_jobs j on j.tenant_id=k.tenant_id and j.outlet_id=k.outlet_id and j.reference_id=k.id and j.document_type='KOT' and j.original_job_id is null join orders o on (o.tenant_id,o.outlet_id,o.id)=(k.tenant_id,k.outlet_id,k.order_id) left join restaurant_tables t on (t.tenant_id,t.outlet_id,t.id)=(o.tenant_id,o.outlet_id,o.table_id) cross join scope s where k.tenant_id=s.tenant_id and j.tenant_id=s.tenant_id and k.outlet_id=s.outlet_id and k.created_at>=s.from_at and k.created_at<s.to_at";

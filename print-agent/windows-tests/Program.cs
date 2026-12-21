@@ -62,7 +62,8 @@ foreach (var width in new[] { 32, 48 })
     Check(receipt.Any(row => row.Text == "Ref: ref-123"),"Missing payment reference");
     Check(receipt.Any(row=>row.Cells?.Select(c=>c.Text).SequenceEqual(new[]{"Qty.","Price","Amount"})==true),"Missing item labels");
     Check(receipt.Any(row=>row.Cells?.Select(c=>c.Text).SequenceEqual(new[]{"2","₹55.00","₹110.00"})==true),"Missing item values");
-    Check(receipt.Any(line=>line.LeftText=="Tax" && line.RightText=="₹6.00"),"Tax missing");
+    Check(receipt.Any(line=>line.LeftText=="CGST @ 2.5%" && line.RightText=="₹3.00"),"CGST missing");
+    Check(receipt.Any(line=>line.LeftText=="SGST @ 2.5%" && line.RightText=="₹3.00"),"SGST missing");
     Check(receipt.Any(line=>line.LeftText=="Grand Total" && line.RightText=="₹120.75"),"Wrong grand total");
     var unpaid=sampleBill.Replace("Panacea","Panacea Lounge Cocktail Bar").Replace("\"payments\":[{\"methodLabel\":\"UPI\", \"amount\":120.75}]", "\"paymentQrPayload\":\"upi://pay?pa=test@upi&am=120.75&cu=INR\"");
     Check(Render(unpaid,width,"BILL").All(row=>row.QrPayload==null),"QR on paid receipt");

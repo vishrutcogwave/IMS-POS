@@ -1,5 +1,5 @@
 import { ManualBillDialog } from './OpenBill';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Check, CreditCard, FilePenLine, Plus, Printer, ReceiptText, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from './api';
 import { categoryGroupIds, itemCategoryIds } from './types';
@@ -133,7 +133,11 @@ function Receipt({ bill }: { bill: Bill }) {
       <div className="receipt-subtotal"><span>Total Qty: {totalQuantity}</span><span>Sub Total</span><span>{format(itemSubtotal)}</span></div>
       {charges.map(charge => <div key={charge.masterId}><span>{charge.name}{charge.rate != null ? ` ${charge.rate}%` : ''}</span><span>{format(charge.amount)}</span></div>)}
       {number(bill.discount) !== 0 && <div><span>Discount</span><span>− {format(bill.discount)}</span></div>}
-      <div><span>Tax</span><span>{format(bill.tax)}</span></div>
+      {bill.tax_breakdown?.map(t=><Fragment key={String(t.rate)}>
+        <div><span>CGST @ {number(t.componentRate)}%</span><span>{format(t.cgst)}</span></div>
+        <div><span>SGST @ {number(t.componentRate)}%</span><span>{format(t.sgst)}</span></div>
+      </Fragment>)}
+      {!bill.tax_breakdown?.length && number(bill.tax)!==0 && <div><span>Tax</span><span>{format(bill.tax)}</span></div>}
       {roundOff !== 0 && <div><span>Round off</span><span>{roundOff > 0 ? '+ ' : '− '}{format(Math.abs(roundOff))}</span></div>}
       <div className="receipt-grand"><strong>Grand Total</strong><strong>{format(bill.total)}</strong></div>
       {bill.payments?.map((payment, i) => <div className="receipt-payment" key={i}><span>{bill.payments?.length === 1 ? 'Paid via ' : ''}{paymentLabel(payment.method, bill.outlet || outlet)}{payment.reference && <small>Ref: {payment.reference}</small>}</span><span>{format(payment.amount)}</span></div>)}

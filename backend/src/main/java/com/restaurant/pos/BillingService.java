@@ -91,7 +91,9 @@ public class BillingService {
     }
     public Map<String,Object> detail(Actor a,UUID billId) {
         Map<String,Object> bill=new LinkedHashMap<>(support.bill(a,billId,false)); UUID outlet=id(bill.get("outlet_id"));
-        bill.put("items",items(a,bill));
+        var billItems=items(a,bill);
+        bill.put("items",billItems);
+        bill.put("tax_breakdown",TaxBreakdown.of(billItems,bill.get("tax")));
         bill.put("rounding",OperationsMoney.amount(bill.get("round_off_amount")));
         bill.put("payments",db.list("select p.* from payments p join bills b on b.tenant_id=p.tenant_id and b.id=p.bill_id where p.tenant_id=? and b.tenant_id=? and b.outlet_id=? and p.bill_id=? and p.reversed_at is null order by p.created_at,p.id",a.tenantId(),a.tenantId(),outlet,billId));
         bill.put("adjustments",db.list("select id,delta,method,reference,reason,created_at from bill_adjustments where tenant_id=? and outlet_id=? and bill_id=? order by created_at,id",a.tenantId(),outlet,billId));

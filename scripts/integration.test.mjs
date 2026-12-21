@@ -1237,6 +1237,9 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(Number(bill.extra_charges?.[0]?.amount), 18, 'percentage is calculated after discount and before tax');
     assert.equal(Number(bill.subtotal), 118, 'bill subtotal includes the service charge');
     assert.equal(Number(bill.tax), 4.5, 'tax applies to discounted menu items, not the service charge');
+    assert.equal(Number(bill.tax_breakdown?.[0]?.componentRate), 2.5);
+    assert.equal(Number(bill.tax_breakdown?.[0]?.cgst), 2.25);
+    assert.equal(Number(bill.tax_breakdown?.[0]?.sgst), 2.25);
     assert.equal(Number(bill.total), 112.5, 'bill total is item amount after discount, item tax, and service charge');
 
     let jobs = await ok(a, `/printing/jobs?outletId=${outlet.id}`);
@@ -1245,6 +1248,8 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       'unpaid bill print payload includes the named service charge');
     assert.equal(Number(unpaidPreview?.payload?.extraCharges?.[0]?.rate), 20);
     assert.equal(Number(unpaidPreview?.payload?.total), 112.5);
+    assert.equal(Number(unpaidPreview?.payload?.taxBreakdown?.[0]?.cgst), 2.25);
+    assert.equal(Number(unpaidPreview?.payload?.taxBreakdown?.[0]?.sgst), 2.25);
 
     await ok(a, `/settings/bill-charges/${charge.id}`, {
       outletId: outlet.id, name: charge.name, rate: 30, active: true,
@@ -1264,6 +1269,11 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       'settled receipt print payload includes the named service charge');
     assert.equal(Number(settledReceipt?.payload?.extraCharges?.[0]?.rate), 20);
     assert.equal(Number(settledReceipt?.payload?.total), 112.5);
+    assert.equal(Number(settledReceipt?.payload?.taxBreakdown?.[0]?.cgst), 2.25);
+    assert.equal(Number(settledReceipt?.payload?.taxBreakdown?.[0]?.sgst), 2.25);
+    const taxReport = await ok(a, `/reports/tax-settlement?outletId=${outlet.id}&from=${today}&to=${today}&size=200`);
+    assert.equal(Math.round((Number(taxReport.totals.cgst) + Number(taxReport.totals.sgst)) * 100), Math.round(Number(taxReport.totals.tax) * 100));
+    assert.ok(taxReport.rows.some(row => Number(row.tax_rate) === 5 && Number(row.cgst) > 0));
     const serviceReport = await ok(a, `/reports/service-charges?outletId=${outlet.id}&from=${today}&to=${today}&size=200`);
     const serviceRow = serviceReport.rows.find(row => row.bill_number === bill.bill_number);
     assert.equal(serviceRow?.service_charge, charge.name);
