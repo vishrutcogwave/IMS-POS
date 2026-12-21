@@ -942,6 +942,46 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       'all split bills retain the first guest as the billing contact');
     await ok(a, `/orders/${acceptedA.orderId}/cancel`, { version: shared.version, reason: 'Automated shared QR order verification finished' });
   });
+  await t.test('fixed table QR downloads retain links, preserve legacy prints and respect disabled tables', async () => {
+    const makeTable = name => ok(a, '/settings/tables', { outletId: outlet.id, name: name + suffix, section: 'Fixed QR', seats: 2 });
+    const first = await makeTable('Fixed A ');
+    const legacy = await makeTable('Fixed B ');
+    const disabled = await makeTable('Fixed C ');
+    const codes = await ok(a, '/qr/codes?outletId=' + outlet.id);
+    const firstCode = codes.find(code => code.table_id === first.id);
+    const legacyCode = codes.find(code => code.table_id === legacy.id);
+    const disabledCode = codes.find(code => code.table_id === disabled.id);
+    assert.ok(firstCode?.can_reprint && legacyCode?.can_reprint && disabledCode?.can_reprint, 'new tables get fixed QRs automatically');
+    const bulkName = 'Fixed bulk ' + suffix;
+    await ok(a, '/settings/tables/import/confirm', { outletId: secondOutlet.id, rows: [{ name: bulkName, section: 'Fixed QR', seats: 2 }] });
+    const bulkCodes = await ok(a, '/qr/codes?outletId=' + secondOutlet.id);
+    assert.ok(bulkCodes.some(code => code.table_name === bulkName && code.can_reprint), 'imported tables get fixed QRs automatically');
+    const legacyUrl = (await ok(a, '/qr/codes/' + legacyCode.id + '/link')).url;
+    const qrDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+    await qrDb.connect();
+    try {
+      await qrDb.query('begin');
+      await qrDb.query("select set_config('app.tenant_id',$1,true)", [a.data.tenant.id]);
+      await qrDb.query('update qr_public_links set token_ciphertext=null where tenant_id=$1 and qr_id=$2 and active', [a.data.tenant.id, legacyCode.id]);
+      await qrDb.query('commit');
+    } finally { await qrDb.end(); }
+    await ok(a, '/qr/codes/' + disabledCode.id, undefined, 'DELETE');
+    const download = () => ok(a, '/qr/codes/fixed', { outletId: outlet.id });
+    const [one, two] = await Promise.all([download(), download()]);
+    assert.deepEqual(one, two, 'concurrent downloads return identical links');
+    assert.ok(one.disabled.includes(disabled.name));
+    assert.ok(!one.tables.some(table => table.tableId === disabled.id));
+    assert.ok(one.tables.some(row => row.tableId === table.id), 'tables created before QR was enabled receive a fixed link');
+    const firstUrl = one.tables.find(table => table.tableId === first.id).url;
+    const legacyNewUrl = one.tables.find(table => table.tableId === legacy.id).url;
+    assert.equal(firstUrl, (await ok(a, '/qr/codes/' + firstCode.id + '/link')).url);
+    assert.notEqual(legacyNewUrl, legacyUrl);
+    for (const url of [firstUrl, legacyUrl, legacyNewUrl]) {
+      const menu = await ok(null, '/qr/public/' + new URL(url).pathname.split('/').at(-1));
+      assert.equal(menu.table_id, url === firstUrl ? first.id : legacy.id);
+    }
+    denied(await request(b, '/qr/codes/fixed', { outletId: outlet.id }));
+  });
   await t.test('one item retains its selected category across POS, QR and group billing', async () => {
     const sharedItem = await ok(a, '/settings/items', {
       outletId: outlet.id, categoryId: categoryA.id, categoryIds: [categoryA.id, categoryB.id],

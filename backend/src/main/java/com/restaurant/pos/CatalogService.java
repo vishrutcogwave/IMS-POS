@@ -22,10 +22,11 @@ public class CatalogService {
     private final AuthService auth;
     private final PasswordEncoder passwords;
     private final DayEndEmailService dayEndEmail;
-    public CatalogService(TenantJdbc db, AuthService auth, PasswordEncoder passwords) { this(db, auth, passwords, null); }
+    private final FixedTableQrService fixedTableQr;
+    public CatalogService(TenantJdbc db, AuthService auth, PasswordEncoder passwords) { this(db, auth, passwords, null, null); }
     @Autowired
-    public CatalogService(TenantJdbc db, AuthService auth, PasswordEncoder passwords, DayEndEmailService dayEndEmail) {
-        this.db = db; this.auth = auth; this.passwords = passwords; this.dayEndEmail = dayEndEmail;
+    public CatalogService(TenantJdbc db, AuthService auth, PasswordEncoder passwords, DayEndEmailService dayEndEmail, FixedTableQrService fixedTableQr) {
+        this.db = db; this.auth = auth; this.passwords = passwords; this.dayEndEmail = dayEndEmail; this.fixedTableQr = fixedTableQr;
     }
 
     public Map<String, Object> catalog(Actor actor, UUID outletId) {
@@ -656,6 +657,7 @@ public class CatalogService {
                 Map<String,Object> order = tableOrder(actor, input.outletId(), section);
                 db.update("insert into restaurant_tables(id,tenant_id,outlet_id,name,section,seats,section_order,sort_order) values (?,?,?,?,?,?,?,?)",
                         saved, actor.tenantId(), input.outletId(), input.name().strip(), section, input.seats(), order.get("sectionOrder"), order.get("sortOrder"));
+                if (fixedTableQr != null) fixedTableQr.onTableCreated(actor, input.outletId(), saved);
             }
             else {
                 entity(actor, "restaurant_tables", id, input.outletId(), true);
@@ -703,6 +705,7 @@ public class CatalogService {
                     UUID id = UUID.randomUUID();
                     db.update("insert into restaurant_tables(id,tenant_id,outlet_id,name,section,seats,section_order,sort_order) values (?,?,?,?,?,?,?,?)",
                             id, actor.tenantId(), input.outletId(), name, section, raw.seats(), sectionOrder, sortOrder);
+                    if (fixedTableQr != null) fixedTableQr.onTableCreated(actor, input.outletId(), id);
                     db.audit(actor, input.outletId(), "TABLE_CREATE", "TABLE", id, "Bulk table import", Map.of("name", name, "section", section));
                     created++;
                 } else {

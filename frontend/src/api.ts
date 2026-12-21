@@ -139,6 +139,7 @@ export const api = {
   testClosingEmail:(branchId:string)=>request<{status:string}>('/business-day/test-email'+query({branchId}),'POST',{}),
   qrCodes: (outletId: ID) => request<any[]>(`/qr/codes${query({ outletId })}`),
   qrCodeLink: (id: ID) => request<{ url: string }>(`/qr/codes/${id}/link`),
+  fixedTableQrs: (outletId: ID) => request<{ tables: { tableId: ID; name: string; section: string; url: string }[]; disabled: string[] }>('/qr/codes/fixed', 'POST', { outletId }),
   createQrCode: (outletId: ID, tableId: ID) => request<{ id: ID; tableId: ID; url: string }>('/qr/codes','POST',{ outletId,tableId }),
   disableQrCode: (id: ID) => request<{ ok: boolean }>(`/qr/codes/${id}`,'DELETE'),
   qrRequests: (outletId: ID) => request<any[]>(`/qr/requests${query({ outletId })}`),

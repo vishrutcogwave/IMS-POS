@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, ExternalLink, Link2, Printer, RefreshCw, Search, X } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Link2, Printer, RefreshCw, Search, X } from 'lucide-react';
 import { api } from './api';
 import { Button, Empty, Field, Loading, PaginatedRows, useWorkspace } from './ui';
 import type { Catalog, ID, Outlet } from './types';
@@ -141,6 +141,7 @@ export function QrRequestsPage() {
   };
   const makeLink = async () => {
     if (!selectedTableOption) return;
+    if (!window.confirm('Replace this table QR? Any previously printed QR for this table will stop working.')) return;
     setBusy(true);
     setError('');
     try {
@@ -162,6 +163,25 @@ export function QrRequestsPage() {
       setNewUrl(link.url);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not open this table QR link.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const downloadAllQrs = async () => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const results = await Promise.all(activeOutlets.map(outlet => api.fixedTableQrs(outlet.id)));
+      const tables = results.flatMap(result => result.tables);
+      const disabled = results.flatMap(result => result.disabled);
+      if (!tables.length) throw new Error(disabled.length ? 'All table QRs in this selection are disabled.' : 'No tables are configured in this selection.');
+      const { downloadTableQrPdf } = await import('./tableQrPdf');
+      downloadTableQrPdf(tables, 'Table-QRs.pdf');
+      setNotice(`Downloaded ${tables.length} table QR pages.${disabled.length ? ` Disabled tables were excluded · ${disabled.join(', ')}.` : ''}`);
+      void refreshCodes().catch(() => {});
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not download table QRs.');
     } finally {
       setBusy(false);
     }
@@ -268,7 +288,11 @@ export function QrRequestsPage() {
     </section>}
 
     {canManageQr && !!activeOutlets.length && <details className="card qr-links-panel"><summary>Table QR links · manage and print</summary>
-      <p>Create a link for a table, or view and print its active QR without changing the link.</p>
+      <p>Download the fixed QRs for the selected outlets. Each table has one page with its name above the QR.</p>
+      <Button className="secondary" disabled={busy || !activeOutlets.length} busy={busy} onClick={() => void downloadAllQrs()}><Download size={16} />Download All Table QRs (PDF)</Button>
+      <details>
+        <summary>Advanced QR replacement</summary>
+      <p>Replacing a link disables the old QR. Use this only when a table needs a new link.</p>
       <div className="form-grid">
         <Field label="Outlet · table">
           <select value={selectedTable} onChange={event => { setSelectedTable(event.target.value); setNewUrl(''); }}>
@@ -278,8 +302,9 @@ export function QrRequestsPage() {
             </option>)}
           </select>
         </Field>
-        <div className="field"><span>&nbsp;</span><Button disabled={!selectedTableOption || busy} busy={busy} onClick={() => void makeLink()}><Link2 size={16} />Create / rotate link</Button></div>
+        <div className="field"><span>&nbsp;</span><Button disabled={!selectedTableOption || busy} busy={busy} onClick={() => void makeLink()}><Link2 size={16} />Replace QR link</Button></div>
       </div>
+      </details>
       {newUrl && selectedTableOption && createPortal(
         <div className="table-qr-print" aria-hidden="true">
           <strong>{selectedTableOption.table.name}</strong>
@@ -302,7 +327,7 @@ export function QrRequestsPage() {
       </tr></thead><tbody><PaginatedRows rows={codes} columns={outletFilter === ALL_OUTLETS ? 5 : 4} renderRow={code => <tr key={code.id}>
         {outletFilter === ALL_OUTLETS && <td data-label="Outlet">{code.outlet_name}</td>}<td data-label="Table">{code.table_name}</td><td data-label="Section">{code.table_section || 'Tables'}</td><td data-label="Link">{code.link_active ? 'Active' : 'Disabled'}</td>
         <td data-label="Actions">{code.link_active && <div className="heading-actions">
-          {code.can_reprint ? <Button className="secondary" disabled={busy} onClick={() => void showQrLink(code)}><Printer size={15} />View / print</Button> : <span className="muted">Reprint unavailable for this older link. Create / rotate to replace it.</span>}
+          {code.can_reprint ? <Button className="secondary" disabled={busy} onClick={() => void showQrLink(code)}><Printer size={15} />View / print</Button> : <span className="muted">Download all QRs to prepare a fixed link. Existing printed QRs stay active.</span>}
           <Button className="subtle" disabled={busy} onClick={async () => { setBusy(true); try { await api.disableQrCode(code.id); await refreshCodes(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable the link.'); } finally { setBusy(false); } }}><X size={15} />Disable</Button>
         </div>}</td>
       </tr>} /></tbody></table></div>}

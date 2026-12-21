@@ -29,6 +29,8 @@ public final class QrTokenCipher {
         }
     }
 
+    public boolean configured() { return key != null; }
+
     public byte[] encrypt(String token) {
         if (key == null) throw new ApiException(503, "Reprintable QR links require APP_QR_LINK_ENCRYPTION_KEY (at least 32 characters) or a valid APP_ONBOARDING_KEY.");
         byte[] nonce = new byte[NONCE_BYTES];

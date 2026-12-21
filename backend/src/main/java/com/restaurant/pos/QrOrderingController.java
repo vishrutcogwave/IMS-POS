@@ -23,14 +23,16 @@ public class QrOrderingController {
     private final QrTokenCipher qrTokens;
     private final MenuImageService menuImages;
     private final CustomerPageService customerPages;
+    private final FixedTableQrService fixedTableQr;
     private static final String GUEST_COOKIE = "pos_qr_guest";
     private final AuthService.LoginThrottle throttle = new AuthService.LoginThrottle();
 
-    public QrOrderingController(TenantJdbc db, OrderService orders, QrTokenCipher qrTokens, MenuImageService menuImages, CustomerPageService customerPages, @Value("${app.origin}") String origin) {
-        this.db=db; this.orders=orders; this.qrTokens=qrTokens; this.menuImages=menuImages; this.customerPages=customerPages; this.origin=origin.replaceAll("/$", "");
+    public QrOrderingController(TenantJdbc db, OrderService orders, QrTokenCipher qrTokens, MenuImageService menuImages, CustomerPageService customerPages, FixedTableQrService fixedTableQr, @Value("${app.origin}") String origin) {
+        this.db=db; this.orders=orders; this.qrTokens=qrTokens; this.menuImages=menuImages; this.customerPages=customerPages; this.fixedTableQr=fixedTableQr; this.origin=origin.replaceAll("/$", "");
     }
 
     record CreateCode(@NotNull UUID outletId, @NotNull UUID tableId) {}
+    record FixedOutlet(@NotNull UUID outletId) {}
     record Guest(@NotBlank @Size(max=120) String name, @NotBlank @Pattern(regexp="[0-9+() .-]{7,40}") String mobile) {}
     record RequestLine(@NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity,
                        @Size(max=100) String variant, @Size(max=50) List<@NotBlank @Size(max=100) String> modifiers,
@@ -59,7 +61,7 @@ public class QrOrderingController {
         Actor a=Actor.current(); a.require("SETTINGS");
         return db.tx(a,()->{
             enabled(a.tenantId()); db.outlet(a,input.outletId());
-            db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=?",a.tenantId(),input.outletId(),input.tableId());
+            db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),input.outletId(),input.tableId());
             UUID id=UUID.randomUUID(); String token=AuthService.randomToken();
             db.update("insert into table_qr_codes(id,tenant_id,outlet_id,table_id,created_by) values(?,?,?,?,?) on conflict(tenant_id,outlet_id,table_id) do update set active=true",id,a.tenantId(),input.outletId(),input.tableId(),a.userId());
             // Resolve the stable row after an upsert, then revoke every previous capability for it.
@@ -67,6 +69,27 @@ public class QrOrderingController {
             db.update("update qr_public_links set active=false where tenant_id=? and qr_id=?",a.tenantId(),qr);
             db.update("insert into qr_public_links(token_hash,tenant_id,qr_id,token_ciphertext) values(?,?,?,?)",AuthService.sha256(token),a.tenantId(),qr,qrTokens.encrypt(token));
             return Map.of("id",qr,"tableId",input.tableId(),"url",origin+"/q/"+token);
+        });
+    }
+
+    @PostMapping("/codes/fixed")
+    Map<String,Object> fixedCodes(@Valid @RequestBody FixedOutlet input) {
+        Actor a=Actor.current(); a.require("SETTINGS");
+        return db.tx(a,()->{
+            enabled(a.tenantId()); db.outlet(a,input.outletId());
+            List<Map<String,Object>> tables=db.list("""
+                    select id,name,coalesce(section,'Tables') as section from restaurant_tables where tenant_id=? and outlet_id=?
+                    order by section_order,section,sort_order,regexp_replace(name, '[0-9]+$', ''),
+                    coalesce(nullif(substring(name from '([0-9]+)$'), '')::integer,0),name
+                    """,a.tenantId(),input.outletId());
+            List<Map<String,Object>> result=new ArrayList<>();
+            List<String> disabled=new ArrayList<>();
+            for(Map<String,Object> table:tables) {
+                String url=fixedTableQr.ensure(a,input.outletId(),UUID.fromString(String.valueOf(table.get("id"))));
+                if(url==null) disabled.add(String.valueOf(table.get("name")));
+                else result.add(Map.of("tableId",table.get("id"),"name",table.get("name"),"section",table.get("section"),"url",url));
+            }
+            return Map.of("tables",result,"disabled",disabled);
         });
     }
 
@@ -83,9 +106,9 @@ public class QrOrderingController {
             enabled(a.tenantId());
             Map<String,Object> qr=db.one("select outlet_id from table_qr_codes where tenant_id=? and id=? and active",a.tenantId(),id);
             UUID outlet=UUID.fromString(String.valueOf(qr.get("outlet_id"))); db.outlet(a,outlet);
-            Map<String,Object> link=db.one("select token_ciphertext from qr_public_links where tenant_id=? and qr_id=? and active",a.tenantId(),id);
-            Object stored=link.get("token_ciphertext");
-            if(!(stored instanceof byte[] encrypted)) throw new ApiException(409,"This QR link was created before reprinting was available. Create a replacement QR; the old QR will stop working.");
+            List<Map<String,Object>> links=db.list("select token_ciphertext from qr_public_links where tenant_id=? and qr_id=? and active and token_ciphertext is not null order by created_at desc limit 1",a.tenantId(),id);
+            if(links.isEmpty() || !(links.get(0).get("token_ciphertext") instanceof byte[] encrypted))
+                throw new ApiException(409,"Download all table QRs to prepare a fixed link while keeping the old printed QR active.");
             return Map.of("url",origin+"/q/"+qrTokens.decrypt(encrypted));
         });
     }
