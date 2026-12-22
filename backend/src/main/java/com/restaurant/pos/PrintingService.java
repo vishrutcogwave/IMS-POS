@@ -167,16 +167,24 @@ public class PrintingService {
     }
 
     void supersedePendingBillPreviews(Actor a,UUID outlet,UUID bill,String reason) {
-        db.update("update print_jobs set status='FAILED',error=?,completed_at=now() where tenant_id=? and outlet_id=? and document_type='BILL_PREVIEW' and reference_id=? and status='PENDING'",
+        // A paired PC must still call /start after claiming. Never invalidate a delivery already in progress.
+        db.update("""
+                update print_jobs set status='SUPPRESSED',error=?,completed_at=now(),claimed_at=null,claim_token=null
+                where tenant_id=? and outlet_id=? and document_type='BILL_PREVIEW' and reference_id=?
+                  and (status='PENDING' or (target_pc_id is not null and status='CLAIMED' and delivery_started_at is null))
+                """,
                 reason,a.tenantId(),outlet,bill);
     }
 
     Map<String,Object> reprint(Actor a,UUID outlet,String type,UUID reference,String reason) {
+        return reprint(a,outlet,type,reference,reason,null);
+    }
+    Map<String,Object> reprint(Actor a,UUID outlet,String type,UUID reference,String reason,Map<String,Object> currentPreview) {
         reason(reason);
         Map<String,Object> original="BILL".equals(type) ? currentBillReceipt(a,outlet,reference) : original(a,outlet,type,reference);
-        Map<String,Object> payload=object(original.get("payload"));
+        Map<String,Object> payload=currentPreview==null ? object(original.get("payload")) : currentPreview;
         payload.put("title","REPRINT - "+text(payload.get("title"))); payload.put("originalReference",payload.get("reference")); payload.put("reprintReason",reason);
-        List<UUID> targets = "BILL".equals(type) ? receiptPrinters(a,outlet).stream().map(OperationsSupport::id).toList()
+        List<UUID> targets = "BILL".equals(type) || currentPreview!=null ? receiptPrinters(a,outlet).stream().map(OperationsSupport::id).toList()
                 : List.of(id(original.get("printer_id")));
         List<Map<String,Object>> jobs = new ArrayList<>();
         for (UUID target : targets) jobs.add(enqueue(a,outlet,target,type,reference,id(original),payload));
@@ -226,6 +234,13 @@ public class PrintingService {
     public Map<String,Object> retry(Actor a,UUID jobId,String reason) {
         reason(reason);
         if(!reason.toLowerCase(Locale.ROOT).contains("duplicate")) throw new ApiException(422,"Reason must explicitly acknowledge possible duplicate output (include 'duplicate')");
+        var job=support.job(a,jobId,false);
+        if("BILL_PREVIEW".equals(job.get("document_type"))) {
+            var bill=support.bill(a,id(job.get("reference_id")),true);
+            if(!"OPEN".equals(bill.get("status")) ||
+                    integer(object(job.get("payload")).getOrDefault("billVersion",0))!=integer(bill.get("version")))
+                throw new ApiException(409,"This unpaid bill is no longer current. Open the latest bill to print it.");
+        }
         Map<String,Object> prior=support.job(a,jobId,true); UUID outlet=id(prior.get("outlet_id"));
         if(!Set.of("FAILED","UNCERTAIN").contains(text(prior.get("status")))) throw new ApiException(409,"Only FAILED or UNCERTAIN jobs can be explicitly retried");
         if ("KOT".equals(prior.get("document_type"))) {

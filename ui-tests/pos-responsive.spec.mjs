@@ -427,6 +427,75 @@ test('Bill & settle opens the generated manual bill without recording payment', 
   }
 });
 
+for (const width of [320, 390, 1280]) test('Save & Bill Reprint keeps the revised bill unpaid at ' + width + 'px', async ({ page }) => {
+  await page.setViewportSize({ width, height: width < 400 ? 740 : 850 });
+  await signIn(page);
+  await openPage(page, 'Open Bill');
+  const session = await (await page.request.get('/api/auth/me')).json();
+  const form = page.locator('.manual-form');
+  await form.getByLabel('Item name').fill('Local reprint verification');
+  await form.getByLabel('Rate', { exact: true }).fill('200');
+  const pending = page.waitForResponse(r => r.url().endsWith('/api/open-bills') && r.request().method() === 'POST');
+  await form.getByRole('button', { name: 'Bill & settle' }).click();
+  const bill = await (await pending).json();
+  const dialog = page.getByRole('dialog');
+  const button = dialog.getByRole('button', { name: 'Save & Bill Reprint' });
+  const endpoint = '/api/bills/' + bill.id;
+  const reload = async () => (await page.request.get(endpoint)).json();
+  const writes = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && req.url().includes(endpoint)) writes.push(new URL(req.url()).pathname);
+  });
+  try {
+    await expect(button).toBeDisabled();
+    // Even an unconfirmed card and an incomplete payment allocation must allow preview-only changes.
+    await dialog.getByRole('combobox', { name: 'Payment 1', exact: true }).selectOption('CARD', {timeout: 5000});
+    const payment = dialog.getByRole('button', { name: /Record .* payment/ });
+    await expect(payment).toBeDisabled();
+    await dialog.getByLabel('Discount type').selectOption('PERCENT');
+    const discount = dialog.getByLabel(/Discount \(%\)/);
+    await discount.fill('101');
+    await expect(button).toBeDisabled();
+    await discount.fill('10');
+    await expect(button).toBeEnabled();
+    expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    const response = page.waitForResponse(r => r.url().endsWith(endpoint + '/save-and-reprint'));
+    await button.dblclick();
+    const saved = await (await response).json();
+    expect(saved.status).toBe('OPEN');
+    expect(Number(saved.discount)).toBe(20);
+    expect(saved.bill_number).toBe(bill.bill_number);
+    expect(saved.payments).toEqual([]);
+    expect(saved.bill_preview_print_job_ids.length).toBeGreaterThan(0);
+    await expect(dialog.getByRole('status')).toContainText('queued for printing');
+    await expect(button).toBeDisabled();
+    await expect(payment).toBeDisabled();
+    expect(writes).toEqual([endpoint + '/save-and-reprint']);
+    await discount.fill('100');
+    await expect(dialog.getByRole('button', { name: 'Complete bill' })).toBeVisible();
+    await expect(button).toBeEnabled();
+    await discount.fill('0');
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect(dialog.getByRole('status')).toContainText('queued for printing');
+    const restored = await reload();
+    expect(restored.version).toBe(bill.version + 2);
+    expect(Number(restored.total)).toBe(Number(bill.total));
+    expect(restored.payments).toEqual([]);
+    expect(writes).toEqual([endpoint + '/save-and-reprint', endpoint + '/save-and-reprint']);
+    await dialog.getByRole('button', {name: 'Back to bill'}).click();
+    await expect(dialog.locator('.receipt-title')).toHaveText('UNPAID BILL');
+    await expect(dialog.locator('.receipt-grand')).toContainText(Number(bill.total).toFixed(2));
+  } finally {
+    const current = await reload();
+    const result = await page.request.post(endpoint + '/cancel', {
+      headers: { 'X-CSRF-Token': session.csrfToken, Origin: new URL(page.url()).origin, 'Idempotency-Key': randomUUID() },
+      data: { version: current.version, reason: 'Local reprint verification cleanup' },
+    });
+    expect(result.ok()).toBeTruthy();
+  }
+});
+
 test('Table Activity keeps long payments in a readable detail dialog', async ({ page }) => {
   await signIn(page);
   await page.route('**/api/reports/table-activity**', route => route.fulfill({ json: {

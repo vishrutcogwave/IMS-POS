@@ -96,7 +96,7 @@ public class PrintDeviceController {
                         case j.status when 'PRINTED' then 'SENT_TO_PRINTER' when 'UNCERTAIN' then 'NEEDS_REVIEW'
                             when 'FAILED' then 'FAILED' else 'QUEUED' end as status
                     from print_jobs j
-                    where j.tenant_id=? and j.outlet_id=? and j.target_pc_id is not null
+                    where j.tenant_id=? and j.outlet_id=? and j.target_pc_id is not null and j.status<>'SUPPRESSED'
                       and (?::uuid is null or j.reference_id in (
                           select k.id from kots k where k.tenant_id=j.tenant_id and k.outlet_id=j.outlet_id and k.order_id=?
                           union all select b.id from bills b where b.tenant_id=j.tenant_id and b.outlet_id=j.outlet_id and b.order_id=?))

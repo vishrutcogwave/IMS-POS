@@ -81,6 +81,10 @@ async function uploadCustomerPageImage(outletId: ID, file: File) {
   return response.json() as Promise<CustomerPageContent>;
 }
 const versionReason = (version: number, reason: string) => ({ version, reason });
+type BillOptions = { discountType: 'AMOUNT' | 'PERCENT'; discountValue: number; extraChargeIds: ID[] };
+const billOptions = ({discountType, discountValue, extraChargeIds}: BillOptions) => ({
+  discountType, discountValue, extraCharges: extraChargeIds.map(masterId => ({masterId})),
+});
 export type BranchPrintState = {
   paired: boolean;
   online: boolean;
@@ -142,6 +146,7 @@ export const api = {
   fixedTableQrs: (outletId: ID) => request<{ tables: { tableId: ID; name: string; section: string; url: string }[]; disabled: string[] }>('/qr/codes/fixed', 'POST', { outletId }),
   createQrCode: (outletId: ID, tableId: ID) => request<{ id: ID; tableId: ID; url: string }>('/qr/codes','POST',{ outletId,tableId }),
   disableQrCode: (id: ID) => request<{ ok: boolean }>(`/qr/codes/${id}`,'DELETE'),
+  enableQrCode: (id: ID) => request<{ ok: boolean }>(`/qr/codes/${id}/enable`,'POST'),
   qrRequests: (outletId: ID) => request<any[]>(`/qr/requests${query({ outletId })}`),
   handleQrRequest: (id: ID, action: 'ACCEPT'|'REJECT'|'COMPLETE', stewardId?: ID, reason?: string) => request<any>(`/qr/requests/${id}`,'POST',{action,stewardId,reason}),
   routes: (outletId: ID, routes: { categoryId: ID; printerId: ID }[]) => request<{ ok: boolean }>('/settings/routes', 'PUT', { outletId, routes }),
@@ -173,7 +178,10 @@ export const api = {
   billChargeMasters: (outletId: ID) => request<BillChargeMaster[]>(`/settings/bill-charges${query({ outletId })}`),
   saveBillChargeMaster: (outletId: ID, body: { name: string; rate: number; active: boolean }, id?: ID) => request<BillChargeMaster>(`/settings/bill-charges${id ? `/${id}` : ''}`, id ? 'PUT' : 'POST', { outletId, ...body }),
   deleteBillChargeMaster: (outletId: ID, id: ID) => request<{ status: 'DELETED' | 'DEACTIVATED' }>(`/settings/bill-charges/${id}${query({ outletId })}`, 'DELETE', {}),
-  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: { discountType: 'AMOUNT' | 'PERCENT'; discountValue: number; extraChargeIds: ID[] }) => request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? { discountType: billing.discountType, discountValue: billing.discountValue, extraCharges: billing.extraChargeIds.map(masterId => ({ masterId })) } : {}) }),
+  saveAndReprintBill: (id: ID, version: number, billing: BillOptions, expectedTotal: number) =>
+    request<Bill>(`/bills/${id}/save-and-reprint`, 'POST', { version, ...billOptions(billing), expectedTotal }),
+  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: BillOptions) =>
+    request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? billOptions(billing) : {}) }),
   correctBillPayment: (id: ID, version: number, payments: Payment[], reason: string, cashTendered?: number) =>
     request<Bill>(`/bills/${id}/correct-payment`, 'POST', { payment: { version, payments, cashTendered }, reason }),
   reverseBill: (id: ID, version: number, reason: string, refundReference: string, reopen: boolean) =>

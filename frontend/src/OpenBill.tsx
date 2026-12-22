@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { api } from './api';
-import { discountInputMaximum } from './discount';
+import { discountInputMaximum, discountShares } from './discount';
 import type { Bill } from './types';
 import { Button, LoadError, Loading, Modal, PageHeader, useAction, useLoad, useMoney, useWorkspace } from './ui';
 import './open-bill.css';
@@ -22,17 +22,6 @@ export function OpenBillPage() {
     <PageHeader eyebrow={outlet?.name} title="Open Bill" description="Enter a one-time sale. No table, kitchen ticket or stock deduction."/>
     <section className="card manual-card"><ManualForm/></section>
   </div>;
-}
-
-// Allocate discount paise by largest remainder, in the same order as OperationsMoney.
-function shares(bases: number[], subtotal: number, discount: number) {
-  if (!subtotal || !discount) return bases.map(() => 0);
-  const products = bases.map(base => BigInt(base) * BigInt(discount));
-  const values = products.map(p => Number(p / BigInt(subtotal)));
-  const left = discount - values.reduce((a,b) => a+b, 0);
-  products.map((p,i) => ({ i, remainder: Number(p % BigInt(subtotal)) }))
-    .sort((a,b) => b.remainder - a.remainder).slice(0,left).forEach(({i}) => values[i]++);
-  return values;
 }
 
 function ManualForm({ edit }: { edit?: EditProps }) {
@@ -62,7 +51,7 @@ function ManualForm({ edit }: { edit?: EditProps }) {
   const maximum = discountInputMaximum(session.user, subtotal/100, kind);
   const discount = Math.round(kind === 'AMOUNT' ? +value*100 : subtotal*Math.round(+value*100)/10000);
   const ready = valid && subtotal <= 9999999999 && discount <= subtotal && discount >= 0 && (edit ? !!reason.trim() : +value <= maximum);
-  const split = ready ? shares(bases, subtotal, discount) : bases.map(() => 0);
+  const split = ready ? discountShares(bases, subtotal, discount) : bases.map(() => 0);
   const percentage = (base: number, rate: unknown) => Math.round(base*Math.round(Number(rate)*100)/10000);
   const tax = lines.reduce((sum,l,i) => sum + percentage(bases[i]-split[i], taxes.find(t => t.id === l.taxId)?.rate || 0),0);
   const service = bill ? (bill.extra_charges || []).reduce((sum,c) => sum + (c.rate == null ? Math.round(+c.amount*100) : percentage(subtotal-discount,c.rate)),0)

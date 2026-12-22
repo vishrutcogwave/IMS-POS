@@ -128,6 +128,11 @@ public class OperationsController {
     public Object bills(@RequestParam UUID outletId) { Actor a=Actor.current(); a.require("BILL"); return db.tx(a,() -> bills.list(a,outletId)); }
     @GetMapping("/bills/{id}")
     public Object bill(@PathVariable UUID id) { Actor a=Actor.current(); a.require("BILL"); return db.tx(a,() -> bills.detail(a,id)); }
+    @PostMapping("/bills/{id}/save-and-reprint")
+    public Object saveAndReprint(@PathVariable UUID id,@Valid @RequestBody SaveAndReprint body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
+        Actor a=Actor.current(); a.require("BILL"); a.require("BILL_MODIFY"); a.require("PRINT_BILL");
+        return keys.execute(a,key,"POST /bills/"+id+"/save-and-reprint",body,true,() -> scope.bill(a,id,false),() -> bills.saveAndReprint(a,id,body));
+    }
     @PostMapping("/bills/{id}/settle")
     public Object settle(@PathVariable UUID id,@Valid @RequestBody Settle body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
         Actor a=Actor.current(); a.require("BILL");

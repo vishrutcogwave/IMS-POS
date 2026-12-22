@@ -1004,6 +1004,43 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     }
     denied(await request(b, '/qr/codes/fixed', { outletId: outlet.id }));
   });
+  await t.test('table QR enable restores the printed link without restoring replaced links', async () => {
+    const table = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'QR enable ' + suffix, section: 'Fixed QR', seats: 2 });
+    const findCode = async () => (await ok(a, '/qr/codes?outletId=' + outlet.id)).find(c => c.table_id === table.id);
+    const code = await findCode();
+    const original = (await ok(a, '/qr/codes/' + code.id + '/link')).url;
+    const replacement = (await ok(a, '/qr/codes', { outletId: outlet.id, tableId: table.id })).url;
+    const scan = url => request(null, '/qr/public/' + new URL(url).pathname.split('/').at(-1));
+    assert.equal((await scan(replacement)).status, 200);
+    denied(await scan(original), [404]);
+    await ok(a, '/qr/codes/' + code.id, undefined, 'DELETE');
+    assert.equal((await findCode()).link_active, false);
+    denied(await scan(replacement), [404]);
+    const pdf = await ok(a, '/qr/codes/fixed', { outletId: outlet.id });
+    assert.ok(pdf.disabled.includes(table.name));
+    denied(await request(b, '/qr/codes/' + code.id + '/enable', {}));
+    await ok(a, '/qr/codes/' + code.id + '/enable', {});
+    await ok(a, '/qr/codes/' + code.id + '/enable', {});
+    assert.equal((await findCode()).link_active, true);
+    assert.equal((await ok(a, '/qr/codes/' + code.id + '/link')).url, replacement);
+    assert.equal((await scan(replacement)).status, 200);
+    denied(await scan(original), [404]);
+    const enabledPdf = await ok(a, '/qr/codes/fixed', { outletId: outlet.id });
+    assert.equal(enabledPdf.tables.find(t => t.tableId === table.id).url, replacement);
+    // Simulate a table disabled by the older implementation.
+    await ok(a, '/qr/codes/' + code.id, undefined, 'DELETE');
+    const legacyDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
+    await legacyDb.connect();
+    try {
+      await legacyDb.query('begin');
+      await legacyDb.query("select set_config('app.tenant_id',$1,true)", [a.data.tenant.id]);
+      await legacyDb.query('update qr_public_links set active=false where tenant_id=$1 and qr_id=$2', [a.data.tenant.id, code.id]);
+      await legacyDb.query('commit');
+    } finally { await legacyDb.end(); }
+    await ok(a, '/qr/codes/' + code.id + '/enable', {});
+    assert.equal((await scan(replacement)).status, 200);
+    denied(await scan(original), [404]);
+  });
   await t.test('one item retains its selected category across POS, QR and group billing', async () => {
     const sharedItem = await ok(a, '/settings/items', {
       outletId: outlet.id, categoryId: categoryA.id, categoryIds: [categoryA.id, categoryB.id],
@@ -1223,6 +1260,13 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     const jobs = await ok(a, `/printing/jobs?outletId=${outlet.id}`);
     const preview = jobs.find(job => job.reference_id === bill.id && job.document_type === 'BILL_PREVIEW');
     assert.equal(Number(preview?.payload?.rounding), 0.01, 'bill preview print payload contains the saved adjustment');
+    const revise = { discountType: 'AMOUNT', extraCharges: [] };
+    bill = await ok(a, '/bills/' + bill.id + '/save-and-reprint', { ...revise, version: bill.version, discountValue: 10, expectedTotal: 94 });
+    assert.equal(Number(bill.round_off_amount), -0.49);
+    const revised = (await ok(a, '/printing/jobs?outletId=' + outlet.id)).find(job => bill.bill_preview_print_job_ids.includes(job.id));
+    assert.equal(revised.payload.paymentQrPayload, 'upi://pay?pa=qa@bank&am=94.00&cu=INR');
+    assert.equal(Number(revised.payload.rounding), -0.49);
+    bill = await ok(a, '/bills/' + bill.id + '/save-and-reprint', { ...revise, version: bill.version, discountValue: 0, expectedTotal: 105 });
     await ok(a, `/bills/${bill.id}/settle`, { version: bill.version, cashTendered: 105, payments: [{ method: 'CASH', amount: 105, reference: '' }] });
     bill = await ok(a, `/bills/${bill.id}`);
     assert.equal(Number(bill.receipt.rounding), 0.01, 'settlement receipt retains the saved adjustment');
@@ -1334,7 +1378,135 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       assert.equal(Number(preview?.payload?.total), Number(bill.total),
         'each group bill print preview carries its own total');
     }
+    const adjusted = await ok(a, '/bills/' + firstBill.id + '/save-and-reprint', {
+      version: firstBill.version, discountType: 'AMOUNT', discountValue: 0, extraCharges: [], expectedTotal: Number(firstBill.total) - 10 });
+    assert.deepEqual(adjusted.extra_charges, []);
+    assert.equal(Number(adjusted.tax), Number(firstBill.tax));
+    assert.deepEqual((await ok(a, '/bills/' + secondBill.id)).extra_charges, secondBill.extra_charges);
   });
+
+  await t.test('save and reprint reprices only the selected split, replaces old jobs and keeps the table open', async () => {
+    const charge = await ok(a, '/settings/bill-charges', { outletId: outlet.id, name: 'Reprint fee ' + suffix, rate: 7.5, active: true });
+    const extraCharges = [{ masterId: charge.id }];
+    const seat = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Reprint ' + suffix, section: 'Dining', seats: 2 });
+    const dish = await ok(a, '/settings/items', { outletId: outlet.id, categoryId: categoryA.id,
+      name: 'Reprint test ' + suffix, price: 100, taxRate: 5, description: '', available: true, variants: [], modifiers: [] });
+    let tab = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: seat.id, covers: 1 });
+    tab = await ok(a, '/orders/' + tab.id + '/items', { version: tab.version, menuItemId: dish.id, quantity: 2 });
+    tab = await ok(a, '/orders/' + tab.id + '/send', { version: tab.version });
+    const groups = [1, 1].map(quantity => ({ items: [{ itemId: tab.items[0].id, quantity }] }));
+    tab = await ok(a, '/orders/' + tab.id + '/bills', { version: tab.version, groups, extraCharges });
+    const [first, sibling] = tab.bills;
+    const path = '/bills/' + first.id;
+    const endpoint = path + '/save-and-reprint';
+    const jobs = async () => (await ok(a, '/printing/jobs?outletId=' + outlet.id)).filter(job =>
+      job.reference_id === first.id && job.document_type === 'BILL_PREVIEW');
+    const originals = await jobs();
+    assert.equal(originals.length, 2);
+    const change = { version: first.version, discountType: 'PERCENT', discountValue: 10, extraCharges: [], expectedTotal: 94.50 };
+    denied(await request(b, endpoint, change));
+    denied(await request(cashier, endpoint, change), [403]);
+    denied(await request(a, endpoint, { ...change, extraCharges: [{ masterId: crypto.randomUUID() }] }), [422]);
+    denied(await request(a, endpoint, { ...change, discountValue: 101 }), [422]);
+    denied(await request(a, endpoint, { ...change, expectedTotal: 1 }), [409]);
+    assert.equal((await ok(a, path)).version, first.version);
+    assert.deepEqual(await jobs(), originals);
+    const headers = { 'Idempotency-Key': crypto.randomUUID() };
+    const [saved, replay] = await Promise.all([1,2].map(() => ok(a, endpoint, change, 'POST', headers)));
+    assert.deepEqual(saved, replay);
+    assert.equal(saved.version, first.version + 1);
+    assert.equal(saved.status, 'OPEN');
+    assert.equal(saved.bill_number, first.number);
+    assert.equal(saved.order.status, 'BILL_PENDING');
+    assert.equal(saved.order.table_id, seat.id);
+    assert.deepEqual((await ok(a, '/orders/' + tab.id)).kots.map(kot => kot.id), tab.kots.map(kot => kot.id));
+    assert.deepEqual(saved.payments, []);
+    assert.equal(Number(saved.balance_due), 94.5);
+    assert.equal(Number(saved.items[0].discount), 10);
+    assert.equal(Number(saved.items[0].tax), 4.5);
+    assert.deepEqual(saved.extra_charges, []);
+    assert.equal((await ok(a, '/catalog?outletId=' + outlet.id)).tables.find(t => t.id === seat.id).active_order_id, tab.id);
+    assert.equal(Number((await ok(a, '/bills/' + sibling.id)).total), 112.5);
+    const after = await jobs();
+    assert.equal(after.length, 4);
+    assert.ok(after.filter(j => originals.some(o => o.id === j.id)).every(j => j.status === 'SUPPRESSED'));
+    assert.equal(saved.bill_preview_print_job_ids.length, 2);
+    const copies = after.filter(j => saved.bill_preview_print_job_ids.includes(j.id));
+    assert.deepEqual(copies.map(j => j.printer_id).sort(), [receipt.id,secondReceipt.id].sort());
+    for (const job of copies) {
+      assert.equal(job.status, 'PENDING');
+      assert.equal(job.payload.billVersion, saved.version);
+      assert.equal(job.payload.billStatus, 'UNPAID');
+      assert.deepEqual(job.payload.payments, []);
+      assert.deepEqual(job.payload.extraCharges, []);
+      assert.equal(Number(job.payload.taxBreakdown[0].cgst), 2.25);
+      assert.equal(Number(job.payload.taxBreakdown[0].sgst), 2.25);
+      assert.equal(Number(job.payload.total), 94.5);
+      assert.equal(job.payload.paymentQrPayload, 'upi://pay?pa=qa@bank&am=94.50&cu=INR');
+    }
+    denied(await request(a, '/printing/jobs/' + originals[0].id + '/retry', { reason: 'Possible duplicate acknowledged' }), [409]);
+    denied(await request(a, endpoint, change), [409]);
+    denied(await request(a, endpoint, { ...change, version: saved.version }), [422]);
+    denied(await request(a, path + '/settle', { version: first.version, payments: [{ method: 'CASH', amount: 112.50 }], cashTendered: 112.50 }), [409]);
+    const copy = await ok(a, path + '/print-preview', { reason: 'Guest requested another copy' });
+    assert.equal(Number(copy.payload.total), 94.5);
+    assert.equal(copy.payload.paymentQrPayload, copies[0].payload.paymentQrPayload);
+    const restored = await ok(a, endpoint, { version: saved.version, discountType: 'AMOUNT', discountValue: 0, extraCharges, expectedTotal: 112.5 });
+    assert.equal(Number(restored.discount), 0);
+    assert.equal(Number(restored.extra_charges[0].amount), 7.5);
+    assert.equal((await jobs()).filter(j => j.status === 'PENDING').length, 2);
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const audit = await ok(a, '/reports/bill-modifications?outletId=' + outlet.id + '&from=' + today + '&to=' + today + '&size=200');
+    const changes = audit.rows.filter(row => row.entity_id === first.id && row.details.phase === 'SETTLEMENT_REPRINT');
+    assert.equal(changes.length, 2);
+    assert.ok(changes.some(row => row.details.before.service_charges[0]?.name === charge.name &&
+      !row.details.after.service_charges.length && Number(row.details.after.discount) === 10));
+    const settle = bill => ok(a, '/bills/' + bill.id + '/settle', { version: bill.version,
+      payments: [{ method: 'CASH', amount: 112.5 }], cashTendered: 112.5 });
+    const paid = await settle(restored);
+    assert.equal(paid.status, 'PAID');
+    assert.equal(paid.order.status, 'BILL_PENDING');
+    assert.equal(Number(paid.receipt.total), 112.5);
+    assert.equal(paid.receipt.paymentQrPayload, undefined);
+    assert.equal((await jobs()).filter(j => j.status === 'PENDING').length, 0);
+    denied(await request(a, endpoint, { ...change, version: paid.version }), [409]);
+    assert.equal((await settle(sibling)).order.status, 'SETTLED');
+  });
+  await t.test('Open Bill reprint works with automatic preview off, discount permissions, zero totals and cancellation', async () => {
+    const policy = '/settings/branches/' + outlet.branch_id + '/print-policy';
+    const settings = { kotOnSend: true, ncKotOnSend: true, receiptAfterSettlement: true, billBeforePayment: false };
+    await ok(a, policy, settings, 'PUT');
+    try {
+      const bill = await ok(a, '/open-bills', { outletId: outlet.id, items: [{ name: 'Manual item', quantity: 2, rate: 50 }] });
+      const endpoint = '/bills/' + bill.id + '/save-and-reprint';
+      const body = { version: bill.version, discountType: 'AMOUNT', discountValue: 10, extraCharges: [], expectedTotal: 90 };
+      const editor = { name: 'Reprint editor', email: 'reprint-' + suffix + '@example.test', role: 'CASHIER',
+        outletIds: [outlet.id], discountLimitType: 'AMOUNT', discountLimitValue: 10, permissions: ['BILL','BILL_MODIFY','PRINT_BILL'] };
+      const staff = await ok(a, '/settings/users', { ...editor, password });
+      denied(await request(await login(testStore.slug, editor.email, password), endpoint, body),[403]);
+      await ok(a, '/settings/users/' + staff.id, { ...editor, active: true, permissions: [...editor.permissions,'DISCOUNT'] }, 'PUT');
+      const allowed = await login(testStore.slug, editor.email, password);
+      denied(await request(allowed, endpoint, { ...body, discountValue: 11, expectedTotal: 89 }), [422]);
+      const changed = await ok(allowed, endpoint, body);
+      assert.equal(changed.bill_number, bill.bill_number);
+      assert.equal(changed.items[0].name, 'Manual item');
+      assert.equal(Number(changed.total), 90);
+      const previews = async () => (await ok(a, '/printing/jobs?outletId=' + outlet.id)).filter(job => job.reference_id === bill.id && job.status === 'PENDING');
+      assert.equal((await previews()).length, 2);
+      const zero = await ok(a, endpoint, { ...body, version: changed.version, discountValue: 100, expectedTotal: 0 });
+      assert.equal(zero.status, 'OPEN');
+      assert.equal(Number(zero.total), 0);
+      assert.equal((await previews()).length, 2);
+      assert.ok((await previews()).every(job => !job.payload.paymentQrPayload && !Number(job.payload.total)));
+      await ok(a, '/bills/' + bill.id + '/cancel', { version: zero.version, reason: 'Local reprint test' });
+      assert.equal((await previews()).length, 0);
+      const cancelled = await ok(a, '/bills/' + bill.id);
+      denied(await request(a, endpoint, { ...body, version: cancelled.version }), [409]);
+    } finally {
+      await ok(a, policy, { ...settings, billBeforePayment: true }, 'PUT');
+    }
+  });
+
   await t.test('branch-wide printer settings use Windows default when assignments are empty', async () => {
     const pcId = '5'.repeat(32);
     const catalogBranch = (await ok(a, '/catalog?outletId=' + secondOutlet.id)).outlet.branch_id;
@@ -1528,9 +1700,19 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       assert.equal(previewJob.payload.title,'BILL PREVIEW');
       assert.equal(previewJob.payload.payments.length,0);
       assert.equal((Date.parse(previewJob.expires_at)-Date.parse(previewJob.created_at))/3600000,24);
-      await deviceCall('start',{jobId:previewJob.id,claimToken:previewJob.claim_token,plan});
-      await deviceCall('result',{jobId:previewJob.id,claimToken:previewJob.claim_token,status:'PRINTED',deliveries:{'test-delivery':'PRINTED'}});
-      await ok(a,'/bills/'+bill.id+'/settle',{version:bill.version,cashTendered:100,payments:[{method:'CASH',amount:100,reference:''}]},'POST',smokeIOS);
+      const updated = await ok(a,'/bills/'+bill.id+'/save-and-reprint',{
+        version:bill.version,discountType:'AMOUNT',discountValue:5,extraCharges:[],expectedTotal:95
+      },'POST',smokeIOS);
+      denied(await request(null,'/print-device/start',{jobId:previewJob.id,claimToken:previewJob.claim_token,plan},'POST',device),[409]);
+      const {jobs:[revised]} = await deviceCall('claim');
+      assert.equal(revised.id,updated.bill_preview_print_job_ids[0]);
+      assert.equal(revised.target_pc_id,pcId);
+      assert.equal(revised.document_type,'BILL_PREVIEW');
+      assert.equal(Number(revised.payload.total),95);
+      assert.equal(revised.payload.paymentQrPayload,'upi://pay?pa=qa@bank&am=95.00&cu=INR');
+      await deviceCall('start',{jobId:revised.id,claimToken:revised.claim_token,plan});
+      await deviceCall('result',{jobId:revised.id,claimToken:revised.claim_token,status:'PRINTED',deliveries:{'test-delivery':'PRINTED'}});
+      await ok(a,'/bills/'+bill.id+'/settle',{version:updated.version,cashTendered:95,payments:[{method:'CASH',amount:95,reference:''}]},'POST',smokeIOS);
       const {jobs:[billJob]} = await deviceCall('claim');
       assert.equal(billJob.document_type,'BILL');
       assert.equal(billJob.payload.title,'RECEIPT');

@@ -52,6 +52,31 @@ test('QR download is unavailable without settings permission', async ({ page }) 
   await expect(page.getByText('Table QR links · manage and print')).toHaveCount(0);
 });
 
+test('disabled table QR can be enabled and disabled from its row', async ({ page }) => {
+  let active = false;
+  const writes = [];
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const method = route.request().method();
+    if (path === '/api/catalog') return route.fulfill({ json: { tables: [{ id: 'table-1', name: 'VIP1', section: 'VIP' }] } });
+    if (path === '/api/qr/codes') return route.fulfill({ json: [{ id: 'code-1', table_id: 'table-1', table_name: 'VIP1', table_section: 'VIP', link_active: active, can_reprint: active }] });
+    if (path === '/api/qr/codes/code-1/enable' && method === 'POST') {
+      writes.push('enable'); active = true; return route.fulfill({ json: { ok: true } });
+    }
+    if (path === '/api/qr/codes/code-1' && method === 'DELETE') {
+      writes.push('disable'); active = false; return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await page.goto('/test-fixtures/table-qr.html');
+  await page.getByText('Table QR links · manage and print').click();
+  await page.getByRole('button', { name: 'Enable', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'View / print' })).toBeVisible();
+  await page.getByRole('button', { name: 'Disable', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Enable', exact: true })).toBeVisible();
+  expect(writes).toEqual(['enable', 'disable']);
+});
+
 test('replacing a fixed QR requires explicit confirmation', async ({ page }) => {
   const writes = [];
   await page.route('**/api/**', async route => {

@@ -74,8 +74,11 @@ function BillChangeRecord({ row, format }: { row: Record<string, unknown>; forma
   const amountFields = ['subtotal', 'discount', 'tax', 'total', 'round_off_amount'];
   const amountChanges = amountFields.filter(key => before[key] !== undefined && after[key] !== undefined && Number(before[key]) !== Number(after[key]));
   const itemsChanged = before.items !== undefined && after.items !== undefined && JSON.stringify(before.items) !== JSON.stringify(after.items);
-  const changeLabel = phase === 'EDIT_STARTED' ? 'Bill reopened for item edits' : action === 'BILL_PAYMENT_CORRECT' ? 'Payment method corrected' : itemsChanged ? 'Items or quantities changed' : amountChanges.length ? amountChanges.map(key => label(key)).join(', ') + ' changed' : 'Bill updated';
-  const formatValue = (key: string, value: unknown) => key === 'items' ? Array.isArray(value) ? value.map((item, index) => {
+  const changeLabel = phase === 'SETTLEMENT_REPRINT' ? 'Unpaid bill adjusted and queued for reprint' :
+    phase === 'EDIT_STARTED' ? 'Bill reopened for item edits' : action === 'BILL_PAYMENT_CORRECT' ? 'Payment method corrected' : itemsChanged ? 'Items or quantities changed' : amountChanges.length ? amountChanges.map(key => label(key)).join(', ') + ' changed' : 'Bill updated';
+  const formatValue = (key: string, value: unknown) => key === 'service_charges' && Array.isArray(value)
+    ? value.length ? value.map((charge, index) => <li key={index}>{charge.name}{charge.rate != null && ` (${charge.rate}%)`} · {format(charge.amount)}</li>) : <li>None</li>
+    : key === 'items' ? Array.isArray(value) ? value.map((item, index) => {
     const line = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     return <li key={`${String(line.id || line.name || index)}-${index}`}>{String(line.name || line.item_name || line.menu_item_name || 'Item')} × {String(line.quantity ?? '—')}{line.variant ? ` · ${String(line.variant)}` : ''}</li>;
   }) : String(value) : ['subtotal', 'discount', 'tax', 'total', 'round_off_amount'].includes(key) ? format(String(value)) : String(value ?? '—');

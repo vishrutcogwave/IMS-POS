@@ -98,7 +98,7 @@ public class QrOrderingController {
     @GetMapping("/codes")
     List<Map<String,Object>> codes(@RequestParam UUID outletId) {
         Actor a=Actor.current(); a.require("SETTINGS");
-        return db.tx(a,()->{ enabled(a.tenantId()); db.outlet(a,outletId); return db.list("select q.id,q.table_id,t.name as table_name,t.section as table_section,q.active,q.created_at,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active) as link_active,exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active and l.token_ciphertext is not null) as can_reprint from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id where q.tenant_id=? and q.outlet_id=? order by t.section_order,t.section,t.sort_order,regexp_replace(t.name, '[0-9]+$', ''),coalesce(nullif(substring(t.name from '([0-9]+)$'), '')::integer,0),t.name",a.tenantId(),outletId); });
+        return db.tx(a,()->{ enabled(a.tenantId()); db.outlet(a,outletId); return db.list("select q.id,q.table_id,t.name as table_name,t.section as table_section,q.active,q.created_at,q.active and exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active) as link_active,q.active and exists(select 1 from qr_public_links l where l.tenant_id=q.tenant_id and l.qr_id=q.id and l.active and l.token_ciphertext is not null) as can_reprint from table_qr_codes q join restaurant_tables t on t.tenant_id=q.tenant_id and t.outlet_id=q.outlet_id and t.id=q.table_id where q.tenant_id=? and q.outlet_id=? order by t.section_order,t.section,t.sort_order,regexp_replace(t.name, '[0-9]+$', ''),coalesce(nullif(substring(t.name from '([0-9]+)$'), '')::integer,0),t.name",a.tenantId(),outletId); });
     }
 
     @GetMapping("/codes/{id}/link")
@@ -118,7 +118,41 @@ public class QrOrderingController {
     @DeleteMapping("/codes/{id}")
     Map<String,Boolean> disableCode(@PathVariable UUID id) {
         Actor a=Actor.current(); a.require("SETTINGS");
-        return db.tx(a,()->{ Map<String,Object> q=db.one("select outlet_id from table_qr_codes where tenant_id=? and id=?",a.tenantId(),id); db.outlet(a,UUID.fromString(String.valueOf(q.get("outlet_id")))); db.update("update table_qr_codes set active=false where tenant_id=? and id=?",a.tenantId(),id); db.update("update qr_public_links set active=false where tenant_id=? and qr_id=?",a.tenantId(),id); return Map.of("ok",true); });
+        return setCodeEnabled(a,id,false);
+    }
+
+    @PostMapping("/codes/{id}/enable")
+    Map<String,Boolean> enableCode(@PathVariable UUID id) {
+        Actor a=Actor.current(); a.require("SETTINGS");
+        return setCodeEnabled(a,id,true);
+    }
+
+    private Map<String,Boolean> setCodeEnabled(Actor a, UUID id, boolean active) {
+        return db.tx(a,()->{
+            enabled(a.tenantId());
+            Map<String,Object> q=db.one("select outlet_id,table_id from table_qr_codes where tenant_id=? and id=?",a.tenantId(),id);
+            UUID outlet=UUID.fromString(String.valueOf(q.get("outlet_id")));
+            UUID table=UUID.fromString(String.valueOf(q.get("table_id")));
+            db.outlet(a,outlet);
+            db.one("select id from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",a.tenantId(),outlet,table);
+            boolean previous=Boolean.TRUE.equals(db.one("select active from table_qr_codes where tenant_id=? and id=?",a.tenantId(),id).get("active"));
+            if(previous==active) return Map.of("ok",true);
+            if(active) {
+                // Older versions disabled the link rows as well. Restore only the most recent
+                // link when no current link exists, leaving replaced links revoked.
+                List<Map<String,Object>> current=db.list("select token_hash from qr_public_links where tenant_id=? and qr_id=? and active",a.tenantId(),id);
+                if(current.isEmpty()) {
+                    List<Map<String,Object>> latest=db.list("select token_hash from qr_public_links where tenant_id=? and qr_id=? order by created_at desc,token_hash desc limit 1",a.tenantId(),id);
+                    if(!latest.isEmpty()) db.update("update qr_public_links set active=true where tenant_id=? and qr_id=? and token_hash=?",a.tenantId(),id,latest.get(0).get("token_hash"));
+                }
+            }
+            // Public resolution also checks this flag. Keeping the current link preserves
+            // the printed QR while replacement still revokes prior links.
+            db.update("update table_qr_codes set active=? where tenant_id=? and id=?",active,a.tenantId(),id);
+            if(active) fixedTableQr.ensure(a,outlet,table);
+            db.audit(a,outlet,active ? "QR_TABLE_ENABLE" : "QR_TABLE_DISABLE","TABLE_QR",id,"",Map.of("table_id",table));
+            return Map.of("ok",true);
+        });
     }
 
     @GetMapping("/public/{token}")

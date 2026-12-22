@@ -1,4 +1,22 @@
 /* Layout adjustments for long menus, wide records and small screens. */
+.settlement-adjustments .selected-bill-charges span { overflow-wrap: anywhere; }
+.modal .settlement-actions { flex-wrap: wrap; }
+.modal .settlement-actions > .button { min-width: 0; white-space: normal; }
+.settlement-feedback { flex: 1 1 100%; grid-column: 1 / -1; min-width: 0; max-height: 22dvh; overflow: auto; }
+.settlement-feedback:empty { display: none; }
+.settlement-feedback .notice { margin: 0; overflow-wrap: anywhere; }
+@media screen and (max-width: 600px) {
+  .modal .settlement-actions:has(.secondary) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: 6px;
+  }
+  .modal .settlement-actions .button { padding-inline: 6px; }
+  .modal .settlement-actions .button[type="submit"] { grid-column: 1 / -1; }
+}
+@media screen and (max-height: 500px) {
+  .modal .modal-actions.settlement-actions { position: static; }
+}
 .compact-section-picker { display: none; }
 .searchable-choice { display: grid; gap: 6px; min-width: 0; }
 .searchable-choice input, .searchable-choice select { min-width: 0; width: 100%; }

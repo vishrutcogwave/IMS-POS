@@ -52,6 +52,11 @@ public final class OperationsDtos {
     }
     public record Payment(@NotBlank @Size(max=30) String method, @NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=10,fraction=2) BigDecimal amount,
             @Size(max=160) String reference) {}
+    public record SaveAndReprint(@NotNull @Min(0) Integer version,
+            @NotNull @Pattern(regexp="AMOUNT|PERCENT") String discountType,
+            @NotNull @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
+            @NotNull @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges,
+            @NotNull @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal expectedTotal) {}
     public record Settle(@NotNull @Min(0) Integer version, @NotNull @Size(max=20) List<@NotNull @Valid Payment> payments,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal cashTendered,
             @Pattern(regexp="AMOUNT|PERCENT") String discountType,

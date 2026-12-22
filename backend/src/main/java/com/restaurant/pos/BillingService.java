@@ -216,20 +216,8 @@ public class BillingService {
                 db.audit(a,outlet,"BILL_CREATE","BILL",bill,"",Map.of("order_id",orderId,"number",number,"totals",totals));
             }
             for(Map<String,Object> line:group) db.update("insert into bill_items(id,tenant_id,bill_id,order_item_id,quantity,snapshot) values(?,?,?,?,?,?::jsonb)",UUID.randomUUID(),a.tenantId(),bill,manual==null?id(line):null,line.get("quantity"),db.json(line));
-            Map<String,Object> preview=printing.payload(a,order,nc?"NC BILL PREVIEW":"BILL PREVIEW",number,group);
-            for(String key:List.of("subtotal","discount","tax","total")) preview.put(key,totals.get(key));
-            preview.put("rounding",totals.get("round_off_amount"));
-            preview.put("extraCharges",charges);
-            preview.put("billId",bill); preview.put("billStatus","UNPAID"); preview.put("payments",List.of());
-            if (!nc && OperationsMoney.amount(totals.get("total")).signum() > 0) {
-                List<Map<String,Object>> upiRows=db.list(
-                        "select target from tenant_payment_qr_targets where tenant_id=? and method_code='UPI'",a.tenantId());
-                if (!upiRows.isEmpty()) {
-                    String upiId=text(upiRows.getFirst().get("target"));
-                    if (!upiId.isBlank()) preview.put("paymentQrPayload", "upi://pay?pa="+upiId+
-                            "&am="+OperationsMoney.amount(totals.get("total")).setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()+"&cu=INR");
-                }
-            }
+            int version=editingBill==null ? 0 : integer(editingBill.get("version"))+1;
+            var preview=unpaidPreview(a,order,bill,number,version,nc,group,totals,charges);
             for(Map<String,Object> printer:receiptPrinters)
                 previewJobIds.add(id(printing.enqueue(a,outlet,id(printer),"BILL_PREVIEW",bill,null,preview,printBeforePayment)));
         }
@@ -274,6 +262,103 @@ public class BillingService {
     private List<Map<String,Object>> siblings(Actor a,Map<String,Object> bill) {
         return db.list("select * from bills where tenant_id=? and outlet_id=? and order_id=? and status<>'CANCELLED' order by id for update",a.tenantId(),id(bill.get("outlet_id")),id(bill.get("order_id")));
     }
+    private Map<String,Object> unpaidPreview(Actor a,Map<String,Object> order,UUID bill,String number,int version,boolean nc,
+                                             List<Map<String,Object>> group,Map<String,Object> totals,List<Map<String,Object>> charges) {
+        Map<String,Object> preview=printing.payload(a,order,nc?"NC BILL PREVIEW":"BILL PREVIEW",number,group);
+        for(String key:List.of("subtotal","discount","tax","total")) preview.put(key,totals.get(key));
+        preview.put("rounding",totals.get("round_off_amount"));
+        preview.put("extraCharges",charges);
+        preview.put("billId",bill); preview.put("billStatus","UNPAID"); preview.put("payments",List.of());
+        if (!nc && OperationsMoney.amount(totals.get("total")).signum() > 0) {
+            List<Map<String,Object>> upiRows=db.list(
+                    "select target from tenant_payment_qr_targets where tenant_id=? and method_code='UPI'",a.tenantId());
+            if (!upiRows.isEmpty()) {
+                String upiId=text(upiRows.getFirst().get("target"));
+                if (!upiId.isBlank()) preview.put("paymentQrPayload", "upi://pay?pa="+upiId+
+                        "&am="+OperationsMoney.amount(totals.get("total")).setScale(2,java.math.RoundingMode.HALF_UP).toPlainString()+"&cu=INR");
+            }
+        }
+        preview.put("billVersion",version);
+        return preview;
+    }
+
+    private record BillPricing(List<Map<String,Object>> items,List<Map<String,Object>> lines,
+                               List<Map<String,Object>> charges,Map<String,Object> totals) {}
+
+    // Use the same immutable item snapshots, discount limits and charge rates for both settlement actions.
+    private BillPricing priceBill(Actor a,Map<String,Object> bill,String discountType,BigDecimal discountValue,
+                                  List<OperationsDtos.ExtraCharge> selected) {
+        var rows=items(a,bill);
+        var snapshots=rows.stream().map(row->object(row.get("snapshot"))).toList();
+        BigDecimal subtotal=snapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price"))
+                .multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
+        BigDecimal previous=OperationsMoney.amount(bill.get("discount"));
+        BigDecimal discount=discountValue==null ? previous : discountAmount(discountType,discountValue,subtotal);
+        if(discount.compareTo(previous)!=0) a.require("DISCOUNT");
+        support.assertDiscountIncrease(a,subtotal,previous,discount);
+        // A quantity split can own a remainder paise. Keep that allocation when only charges change.
+        var priced=discount.compareTo(previous)==0 ? snapshots : OperationsMoney.price(snapshots,discount);
+        var existing=objects(bill.get("extra_charges"));
+        var charges=selected==null ? repriceCharges(priced,existing)
+                : resolveCharges(a,id(bill.get("outlet_id")),selected,existing,subtotal.subtract(discount));
+        if(Boolean.TRUE.equals(bill.get("non_chargeable")) && !charges.isEmpty()) throw new ApiException(422,"NC bills cannot include service charges.");
+        return new BillPricing(rows,priced,charges,totalsWithCharges(priced,charges,Boolean.TRUE.equals(bill.get("rounding_enabled"))));
+    }
+
+    private void savePricing(Actor a,Map<String,Object> bill,BillPricing pricing,boolean incrementVersion) {
+        var totals=pricing.totals();
+        for(int i=0;i<pricing.items().size();i++) {
+            db.update("update bill_items set snapshot=?::jsonb where tenant_id=? and bill_id=? and id=?",
+                    db.json(pricing.lines().get(i)),a.tenantId(),id(bill),id(pricing.items().get(i).get("bill_item_id")));
+        }
+        db.update("update bills set subtotal=?,discount=?,tax=?,total=?,round_off_amount=?,extra_charges=?::jsonb,version=version+? where tenant_id=? and outlet_id=? and id=? and status='OPEN' and version=?",
+                totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),db.json(pricing.charges()),
+                incrementVersion?1:0,a.tenantId(),id(bill.get("outlet_id")),id(bill),bill.get("version"));
+    }
+
+    private static Map<String,Object> adjustmentSnapshot(Map<String,Object> values,List<Map<String,Object>> charges) {
+        return Map.of("subtotal",values.get("subtotal"),"discount",values.get("discount"),"tax",values.get("tax"),
+                "total",values.get("total"),"round_off_amount",values.get("round_off_amount"),"service_charges",charges);
+    }
+
+    public Map<String,Object> saveAndReprint(Actor a,UUID billId,OperationsDtos.SaveAndReprint request) {
+        var bill=support.bill(a,billId,true);
+        version(bill,request.version());
+        var order=support.order(a,id(bill.get("order_id")),false);
+        if(!"OPEN".equals(bill.get("status")) || !"BILL_PENDING".equals(order.get("status")) || Boolean.TRUE.equals(bill.get("non_chargeable")))
+            throw new ApiException(409,"Only an unpaid, chargeable bill awaiting payment can be adjusted.");
+        UUID outlet=id(bill.get("outlet_id"));
+        var pricing=priceBill(a,bill,request.discountType(),request.discountValue(),request.extraCharges());
+        var totals=pricing.totals();
+        if(OperationsMoney.amount(totals.get("total")).compareTo(request.expectedTotal())!=0)
+            throw new ApiException(409,"The bill total changed. Refresh and review the service charges before printing.");
+        var beforeCharges=objects(bill.get("extra_charges"));
+        boolean discountChanged=OperationsMoney.amount(bill.get("discount")).compareTo(OperationsMoney.amount(totals.get("discount")))!=0;
+        var beforeIds=beforeCharges.stream().map(charge->text(charge.get("masterId"))).collect(java.util.stream.Collectors.toSet());
+        if(!discountChanged && beforeIds.size()==request.extraCharges().size() &&
+                request.extraCharges().stream().allMatch(charge->beforeIds.contains(charge.masterId().toString())))
+            throw new ApiException(422,"Change the discount or service charges first. Use Print bill for an unchanged copy.");
+
+        var printers=printing.receiptPrinters(a,outlet);
+        savePricing(a,bill,pricing,true);
+        if(discountChanged) {
+            db.update("""
+                    update orders set discount=(select sum(discount) from bills where tenant_id=? and outlet_id=? and order_id=? and status<>'CANCELLED'),
+                        version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?
+                    """,a.tenantId(),outlet,id(order),a.tenantId(),outlet,id(order));
+        }
+        printing.supersedePendingBillPreviews(a,outlet,billId,"Superseded by revised unpaid bill");
+        var preview=unpaidPreview(a,order,billId,text(bill.get("number")),request.version()+1,false,pricing.lines(),totals,pricing.charges());
+        var jobIds=new ArrayList<UUID>();
+        for(var printer:printers) jobIds.add(id(printing.enqueue(a,outlet,id(printer),"BILL_PREVIEW",billId,null,preview)));
+        db.audit(a,outlet,"BILL_MODIFY","BILL",billId,"Saved adjustments and requested an unpaid bill reprint",
+                Map.of("number",bill.get("number"),"phase","SETTLEMENT_REPRINT","order_id",id(order),"print_job_ids",jobIds,
+                        "before",adjustmentSnapshot(bill,beforeCharges),"after",adjustmentSnapshot(totals,pricing.charges())));
+        var result=detail(a,billId);
+        result.put("bill_preview_print_job_ids",jobIds);
+        return result;
+    }
+
     public Map<String,Object> settle(Actor a,UUID billId,OperationsDtos.Settle request) {
         Map<String,Object> bill=support.bill(a,billId,true); version(bill,request.version());
         if(!"OPEN".equals(bill.get("status"))) throw new ApiException(409,"Only an unpaid bill can be settled, once");
@@ -281,16 +366,10 @@ public class BillingService {
         Map<String,Object> order=support.order(a,id(bill.get("order_id")),true);
         if(!"BILL_PENDING".equals(order.get("status"))) throw new ApiException(409,"Order is not awaiting payment");
         List<Map<String,Object>> beforeCharges=objects(bill.get("extra_charges"));
-        List<Map<String,Object>> existingItems=items(a,bill);
-        List<Map<String,Object>> lineSnapshots=existingItems.stream().map(row->object(row.get("snapshot"))).toList();
-        BigDecimal itemsSubtotal=lineSnapshots.stream().map(line->OperationsMoney.amount(line.get("unit_price")).multiply(BigDecimal.valueOf(integer(line.get("quantity"))))).reduce(OperationsMoney.ZERO,BigDecimal::add);
-        BigDecimal requestedDiscount=request.discountValue()==null?OperationsMoney.amount(bill.get("discount")):discountAmount(request.discountType(),request.discountValue(),itemsSubtotal);
-        support.assertDiscountIncrease(a,itemsSubtotal,OperationsMoney.amount(bill.get("discount")),requestedDiscount);
-        List<Map<String,Object>> priced=OperationsMoney.price(lineSnapshots,requestedDiscount);
-        BigDecimal chargeBase=OperationsMoney.amount(priced.stream().map(line->OperationsMoney.amount(line.get("subtotal")).subtract(OperationsMoney.amount(line.get("discount")))).reduce(OperationsMoney.ZERO,BigDecimal::add));
-        List<Map<String,Object>> charges=resolveCharges(a,outletId,request.extraCharges(),beforeCharges,chargeBase);
-        if(Boolean.TRUE.equals(bill.get("non_chargeable")) && !charges.isEmpty()) throw new ApiException(422,"NC bills cannot include service charges.");
-        Map<String,Object> totals=totalsWithCharges(priced,charges,Boolean.TRUE.equals(bill.get("rounding_enabled")));
+        var pricing=priceBill(a,bill,request.discountType(),request.discountValue(),request.extraCharges());
+        var priced=pricing.lines();
+        var charges=pricing.charges();
+        var totals=pricing.totals();
         Map<String,Object> settledBill=new LinkedHashMap<>(bill);
         for(String key:List.of("subtotal","discount","tax","total")) settledBill.put(key,totals.get(key));
         settledBill.put("extra_charges",charges);
@@ -305,13 +384,8 @@ public class BillingService {
         receipt.put("extraCharges",charges);
         receipt.put("rounding",totals.get("round_off_amount"));
         receipt.put("payments",printablePayments(request.payments(),outlet)); receipt.put("cashTendered",tender); receipt.put("change",change); receipt.put("billId",billId);
-        for(int i=0;i<priced.size();i++) {
-            Map<String,Object> snapshot=object(existingItems.get(i).get("snapshot"));
-            for(String key:List.of("subtotal","discount","tax","total")) snapshot.put(key,priced.get(i).get(key));
-            db.update("update bill_items set snapshot=?::jsonb where tenant_id=? and bill_id=? and id=?",db.json(snapshot),a.tenantId(),billId,id(existingItems.get(i).get("bill_item_id")));
-        }
-        db.update("update bills set subtotal=?,discount=?,tax=?,total=?,round_off_amount=?,extra_charges=?::jsonb where tenant_id=? and outlet_id=? and id=? and status='OPEN' and version=?",
-                totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),db.json(charges),a.tenantId(),outletId,billId,request.version());
+        savePricing(a,bill,pricing,false);
+        printing.supersedePendingBillPreviews(a,outletId,billId,"Superseded by settled receipt");
         for(OperationsDtos.Payment payment:request.payments()) db.update("insert into payments(id,tenant_id,bill_id,method,amount,reference) values(?,?,?,?,?,?)",UUID.randomUUID(),a.tenantId(),billId,payment.method(),OperationsMoney.money(payment.amount()),text(payment.reference()));
         db.update("update bills set status='PAID',version=version+1,settled_at=now() where tenant_id=? and outlet_id=? and order_id=? and id=?",a.tenantId(),outletId,id(order),billId);
         var printJobs = new ArrayList<UUID>();
@@ -461,6 +535,7 @@ public class BillingService {
         for(int i=0;i<rows.size();i++) db.update("update bill_items set snapshot=?::jsonb where tenant_id=? and bill_id=? and id=?",db.json(priced.get(i)),a.tenantId(),billId,id(rows.get(i)));
         db.update("update bills set subtotal=?,discount=?,tax=?,total=?,round_off_amount=?,extra_charges=?::jsonb,reason=?,version=version+1 where tenant_id=? and outlet_id=? and id=?",totals.get("subtotal"),totals.get("discount"),totals.get("tax"),totals.get("total"),totals.get("round_off_amount"),db.json(charges),request.reason(),a.tenantId(),outlet,billId);
         db.update("update orders set discount=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.discount(),a.tenantId(),outlet,id(bill.get("order_id")));
+        printing.supersedePendingBillPreviews(a,outlet,billId,"Superseded by modified bill discount");
         db.audit(a,outlet,"BILL_MODIFY","BILL",billId,request.reason(),Map.of("number",bill.get("number"),"before",Map.of("subtotal",bill.get("subtotal"),"discount",bill.get("discount"),"tax",bill.get("tax"),"total",bill.get("total")),"after",totals));
         return detail(a,billId);
     }
@@ -618,6 +693,10 @@ public class BillingService {
         a.require("PRINT_BILL");
         Map<String,Object> bill=support.bill(a,billId,true);
         if(!"OPEN".equals(bill.get("status"))) throw new ApiException(409,"Only an unpaid bill can be printed as a bill preview");
-        return printing.reprint(a,id(bill.get("outlet_id")),"BILL_PREVIEW",billId,reason);
+        var order=support.order(a,id(bill.get("order_id")),false);
+        var lines=items(a,bill).stream().map(row->object(row.get("snapshot"))).toList();
+        var preview=unpaidPreview(a,order,billId,text(bill.get("number")),integer(bill.get("version")),
+                Boolean.TRUE.equals(bill.get("non_chargeable")),lines,bill,objects(bill.get("extra_charges")));
+        return printing.reprint(a,id(bill.get("outlet_id")),"BILL_PREVIEW",billId,reason,preview);
     }
 }

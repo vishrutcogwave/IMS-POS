@@ -167,6 +167,22 @@ export function QrRequestsPage() {
       setBusy(false);
     }
   };
+  const setQrEnabled = async (code: Code, enabled: boolean) => {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      if (enabled) await api.enableQrCode(code.id);
+      else await api.disableQrCode(code.id);
+      if (selectedTable === tableKey(code.outlet_id, code.table_id)) setNewUrl('');
+      await refreshCodes();
+      setNotice(`${code.table_name} QR ${enabled ? 'enabled' : 'disabled'}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not update the QR link.');
+    } finally {
+      setBusy(false);
+    }
+  };
   const downloadAllQrs = async () => {
     setBusy(true);
     setError('');
@@ -328,8 +344,8 @@ export function QrRequestsPage() {
         {outletFilter === ALL_OUTLETS && <td data-label="Outlet">{code.outlet_name}</td>}<td data-label="Table">{code.table_name}</td><td data-label="Section">{code.table_section || 'Tables'}</td><td data-label="Link">{code.link_active ? 'Active' : 'Disabled'}</td>
         <td data-label="Actions">{code.link_active && <div className="heading-actions">
           {code.can_reprint ? <Button className="secondary" disabled={busy} onClick={() => void showQrLink(code)}><Printer size={15} />View / print</Button> : <span className="muted">Download all QRs to prepare a fixed link. Existing printed QRs stay active.</span>}
-          <Button className="subtle" disabled={busy} onClick={async () => { setBusy(true); try { await api.disableQrCode(code.id); await refreshCodes(); } catch (e) { setError(e instanceof Error ? e.message : 'Could not disable the link.'); } finally { setBusy(false); } }}><X size={15} />Disable</Button>
-        </div>}</td>
+          <Button className="subtle" disabled={busy} onClick={() => void setQrEnabled(code, false)}><X size={15} />Disable</Button>
+        </div>}{!code.link_active && <Button className="secondary" disabled={busy} onClick={() => void setQrEnabled(code, true)}><Check size={15} />Enable</Button>}</td>
       </tr>} /></tbody></table></div>}
     </details>}
   </div>;

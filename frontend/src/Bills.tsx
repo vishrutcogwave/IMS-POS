@@ -3,7 +3,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { ArrowRight, Banknote, Check, CreditCard, FilePenLine, Plus, Printer, ReceiptText, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from './api';
 import { categoryGroupIds, itemCategoryIds } from './types';
-import { discountInputMaximum, discountLimitAmount, discountLimitText } from './discount';
+import { discountInputMaximum, discountLimitAmount, discountLimitText, discountShares } from './discount';
 import { qrSvgData } from './qrCode';
 import { brandTitle } from './Brand';
 import type { Bill, BillChargeMaster, BillExtraCharge, Outlet, Payment } from './types';
@@ -48,7 +48,8 @@ function BillDialog({ id, initialSettle = false, onClose, onChanged }: { id: str
   }, [orderId, loadingPrinting, reloadPrinting]);
   useEffect(() => { if (initialSettle && bill?.status === 'PAID' && number(bill.balance_due) > 0 && mode === 'settle') setMode('adjustment'); }, [initialSettle, bill?.status, bill?.balance_due, mode]);
   useEffect(() => { if (bill?.status === 'EDITING' && mode === 'view') setMode('edit-items'); }, [bill?.status, mode]);
-  if (bill && mode === 'settle') return <SettlementDialog bill={bill} onClose={closeAction} onSaved={value => { update(value); setMode('view'); setNotice(value.receipt_auto_printed ? bill.non_chargeable ? 'NC bill completed. A zero-amount receipt was queued; physical printing is not confirmed.' : 'Payment recorded. A receipt print job was queued; physical printing is not confirmed.' : 'Payment recorded. Automatic receipt printing is off; an authorized staff member can queue a reprint.'); }} onConflict={closeAction} />;
+  if (bill && mode === 'settle') return <SettlementDialog bill={bill} onClose={closeAction} onReprinted={value => { update(value); reloadPrinting(); setNotice(''); }}
+    onSaved={value => { update(value); setMode('view'); setNotice(value.receipt_auto_printed ? bill.non_chargeable ? 'NC bill completed. A zero-amount receipt was queued; physical printing is not confirmed.' : 'Payment recorded. A receipt print job was queued; physical printing is not confirmed.' : 'Payment recorded. Automatic receipt printing is off; an authorized staff member can queue a reprint.'); }} onConflict={closeAction} />;
   if (bill && mode === 'correct-payment') return <SettlementDialog bill={bill} correction onClose={closeAction}
     onSaved={value => { update(value); setMode('view'); setNotice(value.receipt_auto_printed ? 'Payment correction saved. A corrected receipt was queued; physical printing is not confirmed.' : 'Payment correction saved. Automatic receipt printing is off; an authorized staff member can queue a reprint.'); }} onConflict={closeAction} />;
   if (bill && mode === 'reverse') return <PaidReversalDialog bill={bill} reopen={false}
@@ -207,41 +208,50 @@ function BillAdjustmentDialog({ bill, onClose, onSaved }: { bill: Bill; onClose:
     {action.feedback}<div className="modal-actions"><Button className="subtle" onClick={onClose}>Back to bill</Button><Button busy={action.busy} disabled={action.blocked || !valid} onClick={() => void action.run(async () => { const value = await api.adjustBillBalance(bill.id, bill.version, reason.trim(), method, reference.trim(), confirmed); onSaved(value); })}>{collecting ? 'Record collection' : 'Record refund'}</Button></div>
   </Modal>;
 }
-function SettlementDialog({ bill, onClose, onSaved, onConflict, correction = false }: {
-  bill: Bill; onClose: () => void; onSaved: (bill: Bill) => void; onConflict: () => void; correction?: boolean;
+function SettlementDialog({ bill, onClose, onSaved, onReprinted, onConflict, correction = false }: {
+  bill: Bill; onClose: () => void; onSaved: (bill: Bill) => void; onReprinted?: (bill: Bill) => void;
+  onConflict: () => void; correction?: boolean;
 }) {
   const { outlet, outletId, session, can } = useWorkspace(); const format = useMoney(); const methods = bill.outlet?.payment_methods || outlet?.payment_methods || [];
   const chargeState = useLoad(() => api.billChargeMasters(outletId), [outletId]);
   const canDiscount = !correction && !bill.non_chargeable && can('DISCOUNT');
-  const itemSubtotal = (bill.items || []).reduce((sum, line) => sum + Math.round(number(line.unit_price) * 100) * line.quantity, 0) / 100;
+  const baseCents = (bill.items || []).map(line => cents(line.unit_price) * line.quantity);
+  const totalBaseCents = baseCents.reduce((sum, amount) => sum + amount, 0);
+  const itemSubtotal = totalBaseCents / 100;
   const discountCapAmount = discountLimitAmount(session.user, itemSubtotal);
   const [discountType, setDiscountType] = useState<'AMOUNT' | 'PERCENT'>('AMOUNT');
   const [discountValue, setDiscountValue] = useState(String(number(bill.discount)));
   const [charges, setCharges] = useState<BillExtraCharge[]>(() => bill.extra_charges || []);
   const [chargeToAdd, setChargeToAdd] = useState('');
   const chargeMasters = (chargeState.data || []).filter((master: BillChargeMaster) => master.active && master.rate != null);
-  const discountAmount = discountType === 'PERCENT' ? Math.round(itemSubtotal * 100 * Number(discountValue || 0) / 100) / 100 : Number(discountValue || 0);
-  const chargeBase = Math.max(0, itemSubtotal - discountAmount);
-  const calculatedCharges = charges.map(charge => charge.rate == null ? charge : { ...charge, amount: Math.round(chargeBase * number(charge.rate)) / 100 });
-  const chargeTotal = calculatedCharges.reduce((sum, charge) => sum + number(charge.amount), 0);
-  // Apply the same per-line percentage tax calculation as the backend after allocating discount by line value.
-  const baseCents = (bill.items || []).map(line => Math.round(number(line.unit_price) * 100) * line.quantity);
-  const totalBaseCents = baseCents.reduce((sum, amount) => sum + amount, 0);
-  const discountCents = Math.round(discountAmount * 100);
-  const shares = baseCents.map(base => totalBaseCents ? Math.floor(discountCents * base / totalBaseCents) : 0);
-  let leftover = discountCents - shares.reduce((sum, amount) => sum + amount, 0);
-  const remainderOrder = baseCents.map((base, index) => ({ index, remainder: totalBaseCents ? (discountCents * base) % totalBaseCents : 0 })).sort((a, b) => b.remainder - a.remainder || a.index - b.index);
-  for (let i = 0; i < leftover; i++) if (remainderOrder[i]) shares[remainderOrder[i].index]++;
-  const recalculatedTax = (bill.items || []).reduce((sum, line, index) => sum + Math.round((baseCents[index] - shares[index]) * number(line.tax_rate) / 100), 0) / 100;
-  const exactDue = correction ? number(bill.total) : bill.non_chargeable ? 0 : Math.max(0, itemSubtotal - discountAmount + recalculatedTax + chargeTotal);
-  const exactDueCents = cents(exactDue);
-  // Match BillingService.totalsWithCharges: settlement uses the rounded grand
-  // total saved on the bill, not the pre-round subtotal + tax amount.
-  const currentDueCents = !correction && bill.rounding_enabled
-    ? Math.floor((exactDueCents + 50) / 100) * 100
-    : exactDueCents;
+  const rawDiscount = Number(discountValue || 0);
+  const maximum = discountInputMaximum(session.user, itemSubtotal, discountType, number(bill.discount));
+  const validDiscount = Number.isFinite(rawDiscount) && rawDiscount >= 0 && rawDiscount <= maximum &&
+    Math.abs(cents(rawDiscount) / 100 - rawDiscount) < 1e-8;
+  const percentOf = (base: number, rate: number) => Math.floor((base * cents(rate) + 5000) / 10000);
+  const discountCents = !validDiscount ? cents(bill.discount) :
+    discountType === 'PERCENT' ? percentOf(totalBaseCents, rawDiscount) : cents(rawDiscount);
+  const discountChanged = discountCents !== cents(bill.discount);
+  const discountWithinLimit = validDiscount && discountCents <= Math.max(cents(discountCapAmount), cents(bill.discount));
+  const chargeBase = Math.max(0, totalBaseCents - discountCents);
+  const calculatedCharges = charges.map(charge => charge.rate == null ? charge :
+    { ...charge, amount: percentOf(chargeBase, number(charge.rate)) / 100 });
+  const chargeCents = calculatedCharges.reduce((sum, charge) => sum + cents(charge.amount), 0);
+  const savedCharges = bill.extra_charges || [];
+  const changed = discountChanged || charges.length !== savedCharges.length ||
+    charges.some(charge => !savedCharges.some(saved => saved.masterId === charge.masterId));
+  // Preserve the tax assigned to each split until the discount actually changes.
+  let taxCents = cents(bill.tax);
+  if (discountChanged && totalBaseCents) {
+    const shares = discountShares(baseCents, totalBaseCents, discountCents);
+    taxCents = (bill.items || []).reduce((sum, line, i) => sum + percentOf(baseCents[i] - shares[i], number(line.tax_rate)), 0);
+  }
+  const exactDueCents = totalBaseCents - discountCents + taxCents + chargeCents;
+  const currentDueCents = correction ? cents(bill.total) : bill.non_chargeable ? 0 :
+    bill.rounding_enabled ? Math.floor((exactDueCents + 50) / 100) * 100 : exactDueCents;
   const currentDue = currentDueCents / 100;
-  const discountWithinLimit = discountAmount <= Math.max(discountCapAmount, number(bill.discount)) + 0.005;
+  const zeroBill = !correction && currentDueCents === 0;
+  const billing = { discountType, discountValue: rawDiscount, extraChargeIds: charges.map(charge => charge.masterId) };
   const first = methods.includes('CASH') ? 'CASH' : methods[0] || '';
   const originalPayments = correction && !!bill.payments?.length ? bill.payments : undefined;
   const [rows, setRows] = useState<Payment[]>(originalPayments ?? [{ method: first, amount: number(bill.total), reference: '' }]);
@@ -257,22 +267,103 @@ function SettlementDialog({ bill, onClose, onSaved, onConflict, correction = fal
   const allocated = rows.reduce((sum, r) => sum + cents(r.amount), 0); const cash = rows.filter(r => r.method === 'CASH').reduce((sum, r) => sum + cents(r.amount), 0); const remaining = cents(currentDue) - allocated; const hasCard = rows.some(r => r.method === 'CARD'); const tenderedCents = tendered === '' ? 0 : cents(tendered);
   const valid = rows.length > 0 && remaining === 0 && rows.every(r => methods.includes(r.method) && Number.isFinite(number(r.amount)) && (cents(currentDue) === 0 ? number(r.amount) >= 0 : number(r.amount) > 0) && (r.method !== 'CARD' || !!r.reference?.trim())) && (!cash || tendered !== '' && tenderedCents >= cash) && (!hasCard || confirmed) && discountWithinLimit;
   const edit = (index: number, patch: Partial<Payment>) => { setRows(list => list.map((p, i) => i === index ? { ...p, ...patch } : p)); setConfirmed(false); };
-  if (!correction && cents(currentDue) === 0) return <Modal title={bill.non_chargeable ? 'Complete NC bill' : 'Complete zero-amount bill'} onClose={onClose} noClose={action.busy}>
-    <p>Total {format(currentDue)}. Complete the bill to close the order and queue the receipt.</p>
-    {action.feedback}
-    <div className="modal-actions"><Button className="secondary" onClick={onClose}>Back to bill</Button>
-      <Button busy={action.busy} onClick={() => void action.run(async () => onSaved(await api.settle(bill.id, bill.version, [], undefined, { discountType, discountValue: discountType === 'PERCENT' ? Number(discountValue) : discountAmount, extraChargeIds: charges.map(charge => charge.masterId) })))}>Complete bill</Button></div>
-  </Modal>;
-  async function submit() {
-    const payments = rows.map(r => ({ method: r.method, amount: number(r.amount), reference: r.reference?.trim() || '' }));
-    const cashTendered = cash ? number(tendered) : undefined;
-    onSaved(await (correction ? api.correctBillPayment(bill.id, bill.version, payments, reason.trim(), cashTendered)
-      : api.settle(bill.id, bill.version, payments, cashTendered, { discountType, discountValue: discountType === 'PERCENT' ? Number(discountValue) : discountAmount, extraChargeIds: charges.map(charge => charge.masterId) })));
+  const canReprint = !!onReprinted && bill.status === 'OPEN' && !bill.non_chargeable && !correction &&
+    can('BILL') && can('BILL_MODIFY') && can('PRINT_BILL');
+  const canSubmit = !action.blocked && discountWithinLimit && (zeroBill || valid) && (!correction || reason.trim().length >= 3);
+  const [printing, setPrinting] = useState(false);
+  function adjustmentChanged() {
+    action.clear();
+    setConfirmed(false);
   }
-  return <Modal title={correction ? 'Correct recorded payment' : 'Settle bill'} subtitle={`Bill #${bill.bill_number}`} onClose={onClose} wide noClose={action.busy}><div className="settlement-total"><span>{correction ? 'Recorded bill total' : 'Amount to settle'}</span><strong>{format(currentDue)}</strong><Badge status={correction ? 'PAID' : 'BILL_PENDING'} /></div><form onSubmit={e => { e.preventDefault(); if (!valid || correction && reason.trim().length < 3) return; void action.run(submit); }}><fieldset disabled={action.blocked}>{!correction && !bill.non_chargeable && <section className="bill-options-panel settlement-adjustments"><h3>Bill adjustments</h3>{canDiscount ? <div className="form-grid"><Field label="Discount type"><select value={discountType} onChange={e => setDiscountType(e.target.value as 'AMOUNT' | 'PERCENT')}><option value="AMOUNT">Amount</option><option value="PERCENT">Percentage</option></select></Field><Field label={discountType === 'PERCENT' ? `Discount (%) · max ${discountInputMaximum(session.user, itemSubtotal, 'PERCENT', number(bill.discount))}%` : `Discount amount · max ₹${Math.max(discountCapAmount, number(bill.discount)).toFixed(2)}`}><input type="number" min={0} max={discountInputMaximum(session.user, itemSubtotal, discountType, number(bill.discount))} step="0.01" value={discountValue} onChange={e => setDiscountValue(e.target.value)} /></Field></div> : <p>Discount: {format(bill.discount)}. This login cannot increase the discount.</p>}
-      <div className="charge-picker"><Field label="Add service charge"><select value={chargeToAdd} onChange={e => setChargeToAdd(e.target.value)}><option value="">{chargeState.loading ? 'Loading service charges…' : 'Select a service charge…'}</option>{chargeMasters.filter(master => !charges.some(charge => charge.masterId === master.id)).map(master => <option key={master.id} value={master.id}>{master.name} · {master.rate}%</option>)}</select></Field><Button type="button" className="secondary" disabled={!chargeToAdd} onClick={() => { const selected = chargeMasters.find(master => master.id === chargeToAdd); if (selected) setCharges(current => [...current, { masterId: selected.id, name: selected.name, rate: selected.rate, amount: Math.round(chargeBase * number(selected.rate)) / 100 }]); setChargeToAdd(''); }}>Add service charge</Button></div>
-      {chargeState.error && <LoadError error={chargeState.error} retry={chargeState.reload} />}{!chargeState.loading && !chargeState.error && chargeMasters.length === 0 && <p className="small-text muted">No active service charges are configured for this outlet. Add them in Masters → Service charges.</p>}{calculatedCharges.length > 0 && <div className="selected-bill-charges">{calculatedCharges.map(charge => <div key={charge.masterId}><span>{charge.name}{charge.rate != null ? ` · ${charge.rate}%` : ''}</span><strong>{format(charge.amount)}</strong><button type="button" className="text-button danger-text" onClick={() => setCharges(current => current.filter(row => row.masterId !== charge.masterId))}>Remove</button></div>)}</div>}{!discountWithinLimit && <div className="notice error">This discount is above this login’s limit of {discountLimitText(session.user)}.</div>}</section>}
-      <div className="section-heading"><h3>Payment allocation</h3><button className="text-button" type="button" disabled={!methods.length} onClick={() => { setRows(r => [...r, { method: methods[0], amount: Math.max(0, remaining / 100), reference: '' }]); setConfirmed(false); }}><Plus size={15} />Add payment</button></div>{!methods.length && <div className="notice error">No payment methods are configured for this outlet.</div>}{rows.map((row, i) => <div className="payment-allocation" key={i}><div className="payment-row"><Field label={`Payment ${i + 1}`}><select value={row.method} onChange={e => edit(i, { method: e.target.value, reference: '' })} required><option value="" disabled>Select method</option>{methods.map(m => <option key={m} value={m}>{paymentLabel(m, bill.outlet || outlet)}</option>)}</select></Field><Field label="Amount"><input type="number" min={cents(currentDue) === 0 ? 0 : 0.01} step="0.01" required value={row.amount} onChange={e => edit(i, { amount: e.target.value })} /></Field><Field label={row.method === 'CARD' ? 'Card confirmation reference *' : row.method === 'UPI' ? 'UPI reference (optional)' : 'Reference (optional)'}><input value={row.reference || ''} onChange={e => edit(i, { reference: e.target.value })} required={row.method === 'CARD'} placeholder={row.method === 'UPI' ? 'UTR / transaction reference (optional)' : row.method === 'CARD' ? 'Terminal approval reference' : 'Reference (optional)'} /></Field><button className="icon-button" type="button" disabled={rows.length === 1} aria-label={`Remove payment ${i + 1}`} onClick={() => { setRows(r => r.filter((_, n) => n !== i)); setConfirmed(false); }}><Trash2 size={17} /></button></div></div>)}<div className={`allocation-balance ${remaining === 0 ? 'balanced' : ''}`}><span>{remaining < 0 ? 'Over-allocated' : 'Remaining to allocate'}</span><strong>{format(Math.abs(remaining) / 100)}</strong></div>{cash > 0 && <div className="cash-panel"><Field label="Cash tendered by guest"><input type="number" min={cash / 100} step="0.01" required value={tendered} onChange={e => setTendered(e.target.value)} /></Field><div><small>Expected cash change</small><strong>{format(Math.max(0, tenderedCents - cash) / 100)}</strong><small>Final change is confirmed by the server.</small></div></div>}{hasCard && <div className="manual-confirmation"><div><ShieldCheck size={21} /><div><strong>Card payment confirmation required</strong><p>Verify each Card payment on the terminal. Card references and this checkbox are required. UPI and Cash references are optional.</p></div></div><CheckField label="I have verified that every Card payment above was successfully received outside the POS." checked={confirmed} onChange={setConfirmed} /></div>}{correction && <Field label="Required audit reason"><textarea value={reason} onChange={e => setReason(e.target.value)} minLength={3} maxLength={500} required /></Field>}</fieldset>{action.feedback}{correction && <div className="notice info small-text">Enter how the payment was actually received. The correction updates the recorded payment and queues a corrected receipt.</div>}<div className="modal-actions"><Button type="button" className="subtle" onClick={onClose} disabled={action.busy}>Back to bill</Button><Button busy={action.busy} disabled={action.blocked || !valid || correction && reason.trim().length < 3}><Check size={17} />{correction ? 'Save payment correction' : `Record ${format(currentDue)} payment`}</Button></div></form></Modal>;
+  function addCharge() {
+    const selected = chargeMasters.find(master => master.id === chargeToAdd);
+    if (!selected) return;
+    const saved = savedCharges.find(charge => charge.masterId === selected.id);
+    setCharges(current => [...current, saved ?? { masterId: selected.id, name: selected.name, rate: selected.rate, amount: 0 }]);
+    setChargeToAdd('');
+    adjustmentChanged();
+  }
+  async function saveAndReprint() {
+    if (!canReprint || !changed || !discountWithinLimit || !onReprinted) return;
+    setPrinting(true);
+    try {
+      const saved = await api.saveAndReprintBill(bill.id, bill.version, billing, currentDue);
+      setCharges(saved.extra_charges || []);
+      setChargeToAdd('');
+      setConfirmed(false);
+      onReprinted(saved);
+    } finally { setPrinting(false); }
+  }
+  async function submit() {
+    const payments = zeroBill ? [] : rows.map(r => ({ method: r.method, amount: number(r.amount), reference: r.reference?.trim() || '' }));
+    const cashTendered = !zeroBill && cash ? number(tendered) : undefined;
+    onSaved(await (correction ? api.correctBillPayment(bill.id, bill.version, payments, reason.trim(), cashTendered)
+      : api.settle(bill.id, bill.version, payments, cashTendered, billing)));
+  }
+  const title = correction ? 'Correct recorded payment' : bill.non_chargeable ? 'Complete NC bill' : 'Settle bill';
+  return <Modal title={title} subtitle={`Bill #${bill.bill_number}`} onClose={onClose} wide noClose={action.busy}>
+    <div className="settlement-total"><span>{correction ? 'Recorded bill total' : 'Amount to settle'}</span><strong>{format(currentDue)}</strong><Badge status={correction ? 'PAID' : 'BILL_PENDING'} /></div>
+    <form id="settle-bill" onSubmit={e => { e.preventDefault(); if (canSubmit) void action.run(submit); }}>
+      <fieldset disabled={action.blocked}>
+      {!correction && !bill.non_chargeable && <section className="bill-options-panel settlement-adjustments" onChange={adjustmentChanged}>
+        <h3>Bill adjustments</h3>
+        {canDiscount ? <div className="form-grid">
+          <Field label="Discount type">
+            <select value={discountType} onChange={e => setDiscountType(e.target.value as 'AMOUNT' | 'PERCENT')}>
+              <option value="AMOUNT">Amount</option>
+              <option value="PERCENT">Percentage</option>
+            </select>
+          </Field>
+          <Field label={discountType === 'PERCENT' ? `Discount (%) · max ${maximum}%` : `Discount amount · max ₹${maximum.toFixed(2)}`}>
+            <input type="number" min={0} max={maximum} step="0.01" value={discountValue}
+              onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
+              onChange={e => setDiscountValue(e.target.value)} />
+          </Field>
+        </div> : <p>Discount {format(bill.discount)}. This login cannot change the discount.</p>}
+        <div className="charge-picker">
+          <Field label="Add service charge">
+            <select value={chargeToAdd} onChange={e => setChargeToAdd(e.target.value)}>
+              <option value="">{chargeState.loading ? 'Loading service charges…' : 'Select a service charge…'}</option>
+              {chargeMasters.filter(master => !charges.some(charge => charge.masterId === master.id)).map(master =>
+                <option key={master.id} value={master.id}>{master.name} · {master.rate}%</option>)}
+            </select>
+          </Field>
+          <Button type="button" className="secondary" disabled={!chargeToAdd} onClick={addCharge}>Add service charge</Button>
+        </div>
+        {chargeState.error && <LoadError error={chargeState.error} retry={chargeState.reload} />}
+        {!chargeState.loading && !chargeState.error && chargeMasters.length === 0 &&
+          <p className="small-text muted">No active service charges are configured for this outlet. Add them in Masters → Service charges.</p>}
+        {calculatedCharges.length > 0 && <div className="selected-bill-charges">
+          {calculatedCharges.map(charge => <div key={charge.masterId}>
+            <span>{charge.name}{charge.rate != null ? ` · ${charge.rate}%` : ''}</span>
+            <strong>{format(charge.amount)}</strong>
+            <button type="button" className="text-button danger-text" onClick={() => {
+              adjustmentChanged();
+              setCharges(current => current.filter(row => row.masterId !== charge.masterId));
+            }}>Remove</button>
+          </div>)}
+        </div>}
+        {!discountWithinLimit && <div className="notice error">Enter a discount between 0 and {discountType === 'PERCENT' ? maximum + '%' : format(maximum)} with up to two decimal places.</div>}
+      </section>}
+      {zeroBill ? <p>Complete this zero-amount bill to close it without collecting payment.</p> : <>
+              <div className="section-heading"><h3>Payment allocation</h3><button className="text-button" type="button" disabled={!methods.length} onClick={() => { setRows(r => [...r, { method: methods[0], amount: Math.max(0, remaining / 100), reference: '' }]); setConfirmed(false); }}><Plus size={15} />Add payment</button></div>{!methods.length && <div className="notice error">No payment methods are configured for this outlet.</div>}{rows.map((row, i) => <div className="payment-allocation" key={i}><div className="payment-row"><Field label={`Payment ${i + 1}`}><select value={row.method} onChange={e => edit(i, { method: e.target.value, reference: '' })} required><option value="" disabled>Select method</option>{methods.map(m => <option key={m} value={m}>{paymentLabel(m, bill.outlet || outlet)}</option>)}</select></Field><Field label="Amount"><input type="number" min={cents(currentDue) === 0 ? 0 : 0.01} step="0.01" required value={row.amount} onChange={e => edit(i, { amount: e.target.value })} /></Field><Field label={row.method === 'CARD' ? 'Card confirmation reference *' : row.method === 'UPI' ? 'UPI reference (optional)' : 'Reference (optional)'}><input value={row.reference || ''} onChange={e => edit(i, { reference: e.target.value })} required={row.method === 'CARD'} placeholder={row.method === 'UPI' ? 'UTR / transaction reference (optional)' : row.method === 'CARD' ? 'Terminal approval reference' : 'Reference (optional)'} /></Field><button className="icon-button" type="button" disabled={rows.length === 1} aria-label={`Remove payment ${i + 1}`} onClick={() => { setRows(r => r.filter((_, n) => n !== i)); setConfirmed(false); }}><Trash2 size={17} /></button></div></div>)}<div className={`allocation-balance ${remaining === 0 ? 'balanced' : ''}`}><span>{remaining < 0 ? 'Over-allocated' : 'Remaining to allocate'}</span><strong>{format(Math.abs(remaining) / 100)}</strong></div>{cash > 0 && <div className="cash-panel"><Field label="Cash tendered by guest"><input type="number" min={cash / 100} step="0.01" required value={tendered} onChange={e => setTendered(e.target.value)} /></Field><div><small>Expected cash change</small><strong>{format(Math.max(0, tenderedCents - cash) / 100)}</strong><small>Final change is confirmed by the server.</small></div></div>}{hasCard && <div className="manual-confirmation"><div><ShieldCheck size={21} /><div><strong>Card payment confirmation required</strong><p>Verify each Card payment on the terminal. Card references and this checkbox are required. UPI and Cash references are optional.</p></div></div><CheckField label="I have verified that every Card payment above was successfully received outside the POS." checked={confirmed} onChange={setConfirmed} /></div>}{correction && <Field label="Required audit reason"><textarea value={reason} onChange={e => setReason(e.target.value)} minLength={3} maxLength={500} required /></Field>}
+      </>}
+      </fieldset>
+    </form>
+    {correction && <div className="notice info small-text">Enter how the payment was actually received. The correction updates the recorded payment and queues a corrected receipt.</div>}
+    <div className="modal-actions settlement-actions">
+      <div className="settlement-feedback">{action.feedback}</div>
+      <Button type="button" className="subtle" onClick={onClose} disabled={action.busy}>Back to bill</Button>
+      {canReprint && <Button type="button" className="secondary" busy={printing} disabled={action.blocked || !discountWithinLimit || !changed}
+        title={changed ? 'Save changes and print the unpaid bill' : 'Change the discount or service charges to print a revised bill'}
+        onClick={() => void action.run(saveAndReprint, `Saved ${format(currentDue)} and queued for printing. Bill remains open.`)}>
+        <Printer size={17} />Save &amp; Bill Reprint
+      </Button>}
+      <Button type="submit" form="settle-bill" busy={action.busy && !printing} disabled={!canSubmit}>
+        <Check size={17} />{correction ? 'Save payment correction' : zeroBill ? 'Complete bill' : `Record ${format(currentDue)} payment`}
+      </Button>
+    </div>
+  </Modal>;
 }
 function PaidReversalDialog({ bill, reopen, onClose, onSaved }: {
   bill: Bill; reopen: boolean; onClose: () => void; onSaved: (bill: Bill) => void;

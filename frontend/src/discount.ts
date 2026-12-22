@@ -2,6 +2,17 @@ import type { Amount, User } from './types';
 
 export type DiscountEntryType = 'AMOUNT' | 'PERCENT';
 
+// Allocate discount paise by largest remainder, in the same order as OperationsMoney.
+export function discountShares(bases: number[], subtotal: number, discount: number) {
+  if (!subtotal || !discount) return bases.map(() => 0);
+  const products = bases.map(base => BigInt(base) * BigInt(discount));
+  const values = products.map(p => Number(p / BigInt(subtotal)));
+  const left = discount - values.reduce((a,b) => a+b, 0);
+  products.map((p,i) => ({ i, remainder: Number(p % BigInt(subtotal)) }))
+    .sort((a,b) => b.remainder - a.remainder).slice(0,left).forEach(({i}) => values[i]++);
+  return values;
+}
+
 export function discountLimitAmount(user: Pick<User, 'role' | 'discount_limit_type' | 'discount_limit_value' | 'discount_limit_percent'>, subtotal: number): number {
   if (user.role === 'OWNER') return Math.max(0, subtotal);
   const value = Number(user.discount_limit_value ?? user.discount_limit_percent ?? 0);
