@@ -21,7 +21,9 @@ Set-Location D:\POS\restaurant-pos-new
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\waiter-apk\Deploy-Waiter.ps1
 ~~~
 
-The script checks the project and Android package, uploads over SSH to root@pos.hiremathwebstudio.in, verifies SHA-256, and places the private configuration under /etc/restaurant-pos/waiter with root ownership and POS group read access. The service reads WAITER_FIREBASE_CONFIG and WAITER_FIREBASE_CREDENTIALS from its systemd override. Flyway applies migration 70 on startup. Expect HTTP 401 for both unsigned health requests, migration 70, and the Firebase configuration loaded message. These checks do not prove delivery. Confirm the phone test below before relying on alerts.
+The script checks the project and Android package, uploads over SSH to root@pos.hiremathwebstudio.in, verifies SHA-256, and places the root-only configuration under /etc/restaurant-pos/waiter. It checks that the POS user can read both files through [systemd credentials](https://systemd.io/CREDENTIALS/) before restarting the service. The systemd override sets WAITER_FIREBASE_CONFIG and WAITER_FIREBASE_CREDENTIALS to the paths of the service copies. Flyway applies migration 70 on startup. Expect HTTP 401 for both unsigned health requests, migration 70, and the Firebase configuration loaded message. Confirm the phone test below before relying on alerts.
+
+If a deployment stops, check the failed step in the terminal. To reuse its private upload directory, add `-RetryStage '/root/waiter-…'` to the PowerShell command with the full directory name printed for that run. This uploads all three files again. The installer removes the two staged JSON files on exit. Keep the local originals private.
 
 ## Set up each phone
 
