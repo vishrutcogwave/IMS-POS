@@ -27,7 +27,9 @@ public class QrOrderingController {
     private static final String GUEST_COOKIE = "pos_qr_guest";
     private final AuthService.LoginThrottle throttle = new AuthService.LoginThrottle();
 
-    public QrOrderingController(TenantJdbc db, OrderService orders, QrTokenCipher qrTokens, MenuImageService menuImages, CustomerPageService customerPages, FixedTableQrService fixedTableQr, @Value("${app.origin}") String origin) {
+    private final WaiterAlerts alerts;
+    public QrOrderingController(TenantJdbc db, OrderService orders, QrTokenCipher qrTokens, MenuImageService menuImages, CustomerPageService customerPages, FixedTableQrService fixedTableQr, WaiterAlerts alerts, @Value("${app.origin}") String origin) {
+        this.alerts=alerts;
         this.db=db; this.orders=orders; this.qrTokens=qrTokens; this.menuImages=menuImages; this.customerPages=customerPages; this.fixedTableQr=fixedTableQr; this.origin=origin.replaceAll("/$", "");
     }
 
@@ -217,7 +219,7 @@ public class QrOrderingController {
     Map<String,Object> submit(@Valid @RequestBody GuestRequest input,HttpServletRequest request) {
         throttle.take("qr-request:"+AuthService.sha256(request.getRemoteAddr()),60);
         Map<String,Object> g=guest(request); UUID tenant=UUID.fromString(String.valueOf(g.get("tenant_id"))), outlet=UUID.fromString(String.valueOf(g.get("outlet_id"))), table=UUID.fromString(String.valueOf(g.get("table_id")));
-        return db.asTenant(tenant,()->{
+        Map<String,Object> saved=db.asTenant(tenant,()->{
             enabled(tenant); UUID id=UUID.randomUUID(); boolean bill="BILL".equals(input.type());
             if(!bill && (input.items()==null || input.items().isEmpty())) throw new ApiException(422,"Add at least one menu item before requesting an order.");
             if(bill && input.items()!=null && !input.items().isEmpty()) throw new ApiException(422,"A bill request cannot include menu items.");
@@ -250,6 +252,8 @@ public class QrOrderingController {
             }
             return Map.of("id",id,"status","PENDING","type",input.type());
         });
+        alerts.wake(tenant,outlet);
+        return saved;
     }
 
     private BigDecimal optionPrice(Object raw,String name,String type) {
@@ -290,11 +294,11 @@ public class QrOrderingController {
     }
 
     @GetMapping("/requests")
-    List<Map<String,Object>> queue(@RequestParam UUID outletId) {
+    List<Map<String,Object>> queue(@RequestParam UUID outletId, @RequestParam(defaultValue="false") boolean pendingOnly) {
         Actor a=Actor.current(); a.require("QR_REQUESTS");
         return db.tx(a,()->{ enabled(a.tenantId()); db.outlet(a,outletId);
             // Surface cancellation details for older linked requests as well as new ones.
-            db.update("""
+            if (!pendingOnly) db.update("""
                     update qr_service_requests r set status='REJECTED',
                       reason=coalesce((select nullif(l.reason,'') from audit_log l
                         where l.tenant_id=r.tenant_id and l.action='ORDER_CANCEL' and l.entity_type='ORDER' and l.entity_id=r.order_id
@@ -330,11 +334,11 @@ public class QrOrderingController {
                 from qr_service_requests r
                 join restaurant_tables t on t.tenant_id=r.tenant_id and t.outlet_id=r.outlet_id and t.id=r.table_id
                 join qr_guest_sessions g on g.tenant_id=r.tenant_id and g.id=r.guest_session_id
-                where r.tenant_id=? and r.outlet_id=?
+                where r.tenant_id=? and r.outlet_id=? and (not ? or r.status='PENDING')
                 order by case r.status when 'PENDING' then 0 when 'ACCEPTED' then 1 else 2 end,
                   has_unsent_kot desc,r.updated_at desc,r.created_at desc
-                limit 100
-                """,a.tenantId(),outletId); for(Map<String,Object> r:rows) r.put("items",db.list("select id,menu_item_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes,declined_quantity,decline_reason from qr_request_lines where tenant_id=? and request_id=? order by id",a.tenantId(),UUID.fromString(String.valueOf(r.get("id"))))); return rows; });
+                limit case when ? then null else 100 end
+                """,a.tenantId(),outletId,pendingOnly,pendingOnly); for(Map<String,Object> r:rows) r.put("items",db.list("select id,menu_item_id,name,quantity,unit_price,tax_rate,variant,modifiers,notes,declined_quantity,decline_reason from qr_request_lines where tenant_id=? and request_id=? order by id",a.tenantId(),UUID.fromString(String.valueOf(r.get("id"))))); return rows; });
     }
 
     @PostMapping("/requests/{id}")

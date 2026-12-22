@@ -1,5 +1,10 @@
 .env
 .env.local
+google-services.json
+waiter-service.json
+*firebase-adminsdk*.json
+*.jks
+*.p12
 .tools/
 .local/
 node_modules/

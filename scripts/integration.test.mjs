@@ -907,11 +907,28 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       { menuItemId: itemB.id, quantity: 2, variant: '', modifiers: [], notes: '' },
     ] }, 'POST', { Cookie: guestB.cookie });
     assert.equal(secondRequest.status, 200, JSON.stringify(secondRequest.data));
+    const alerts = '/waiter/alerts?outletId=' + outlet.id;
+    const phone = await login(testStore.slug, testStore.email, password);
+    assert.equal((await request(null, alerts)).status, 401);
+    denied(await request(b, alerts));
+    denied(await request(cashier, alerts));
+    assert.deepEqual(await ok(phone, '/waiter/device', { outletId: outlet.id, token: null }), { registered: false });
+    assert.equal((await ok(phone, '/waiter/alerts?outletId=' + secondOutlet.id)).length, 0);
+    assert.equal((await ok(phone, '/qr/requests?outletId=' + outlet.id + '&pendingOnly=true')).length, 2);
+    assert.deepEqual((await ok(phone, alerts)).map(r => r.id).sort(), [firstRequest.data.id, secondRequest.data.id].sort());
+    // Race two staff sessions on the same request and preserve separate alerts.
+    const raceRequest = await request(null, '/qr/public/requests', { type:'ORDER', items:[{ menuItemId:itemA.id, quantity:1 }] }, 'POST', {Cookie:guestB.cookie});
+    assert.equal(raceRequest.status, 200);
+    const race = await Promise.all([phone, a].map(s => request(s, '/qr/requests/' + raceRequest.data.id, {action:'REJECT',reason:'Test duplicate handling'})));
+    assert.deepEqual(race.map(r => r.status).sort(), [200,409]);
+    assert.equal((await ok(phone, alerts)).length, 2);
     const [acceptedA, acceptedB] = await Promise.all([
       ok(a, `/qr/requests/${firstRequest.data.id}`, { action: 'ACCEPT', stewardId: steward.id }),
       ok(a, `/qr/requests/${secondRequest.data.id}`, { action: 'ACCEPT', stewardId: steward.id }),
     ]);
     assert.equal(acceptedB.orderId, acceptedA.orderId, 'a second guest at the same QR table joins the active order');
+    assert.deepEqual(await ok(phone, alerts), []);
+    assert.equal((await request(phone, '/qr/requests/' + firstRequest.data.id, {action:'ACCEPT',stewardId:steward.id})).status,409);
 
     let shared = await ok(a, `/orders/${acceptedA.orderId}`);
     assert.deepEqual(shared.items.map(line => line.menu_item_id).sort(), [itemA.id, itemB.id].sort());
@@ -926,10 +943,15 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
 
     const billRequest = await request(null, '/qr/public/requests', { type: 'BILL', items: [] }, 'POST', { Cookie: guestB.cookie });
     assert.equal(billRequest.status, 200, JSON.stringify(billRequest.data));
+    assert.deepEqual((await ok(phone, alerts)).map(row => row.request_type), ['BILL']);
     const acceptedBillRequest = await ok(a, `/qr/requests/${billRequest.data.id}`, { action: 'ACCEPT' });
     assert.equal(acceptedBillRequest.orderId, acceptedA.orderId, 'a guest who joined the order can request the shared table bill');
 
     shared = await ok(a, `/orders/${acceptedA.orderId}/send`, { version: shared.version });
+    assert.deepEqual(await ok(phone, alerts), []);
+    assert.ok((await ok(phone, '/waiter/tickets?outletId=' + outlet.id)).some(k => k.order_id===shared.id && k.printing));
+    await ok(phone, '/auth/logout', {});
+    assert.equal((await request(phone, alerts)).status,401);
     const foodLine = shared.items.find(line => line.menu_item_id === itemA.id);
     const drinksLine = shared.items.find(line => line.menu_item_id === itemB.id);
     shared = await ok(a, `/orders/${acceptedA.orderId}/bills`, { version: shared.version, groups: [
