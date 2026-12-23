@@ -1,0 +1,29 @@
+.floor-table.table-state-billed,
+.floor-table.table-state-billed:hover,
+.owner-live-table.table-state-billed {
+  background: #ffeb86;
+  border-color: #c38b00;
+  color: #503900;
+}
+.floor-table.table-state-billed .floor-table-main,
+.floor-table.table-state-billed .floor-table-actions,
+.floor-table.table-state-billed .floor-pending-bills {
+  background: transparent;
+  color: #503900;
+}
+.floor-table.table-state-billed .table-card-top,
+.floor-table.table-state-billed .table-card-bottom,
+.floor-table.table-state-billed .table-action,
+.floor-table.table-state-billed .floor-pending-heading {
+  color: #674800;
+}
+.floor-table.table-state-billed .table-diagram .table-surface,
+.floor-table.table-state-billed .seat {
+  background: #f6ce45;
+  border-color: #b78100;
+}
+.floor-table.table-state-billed .floor-bill-chip {
+  background: #fff5c4;
+  color: #503900;
+  border-color: #c38b00;
+}
