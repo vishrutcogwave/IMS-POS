@@ -276,3 +276,12 @@
 .customer-social-links a.whatsapp-social-link:hover{border-color:#5dbd82;background:#e7f9ee}
 
 .table-bill-filters{display:grid;grid-template-columns:minmax(220px,2fr) repeat(2,minmax(130px,1fr));gap:12px;width:100%;padding-top:14px;border-top:1px solid var(--line,#ead5c3)}.table-bill-filters .field{min-width:0;margin:0}.table-bill-filters input,.table-bill-filters select{width:100%}.report-item-detail>small{display:block;margin-top:3px;color:var(--muted,#8d796b)}@media(max-width:680px){.table-bill-filters{grid-template-columns:minmax(0,1fr);gap:10px}.table-bill-filters .field{width:100%}}
+.qr-cart-instructions{display:grid;gap:6px;min-width:0;width:100%;font-size:13px;color:#61412e}
+.qr-cart-instructions textarea{box-sizing:border-box;width:100%;min-height:58px;resize:vertical;padding:9px 11px;border:1px solid #e4c9ac;border-radius:9px;font:inherit;background:#fffaf4;color:#3f2a1f}
+.status-dot.occupied,.owner-live-dot.occupied{background:#c84438!important}
+.status-dot.billed,.owner-live-dot.billed{background:#e5aa16!important}
+.floor-table.table-state-occupied,.owner-live-table.table-state-occupied{background:#fff2ef;border-color:#e4a39a}
+.floor-table.table-state-billed,.owner-live-table.table-state-billed{background:#fff8dc;border-color:#dfbd56}
+.table-state-occupied .table-diagram .table-surface,.table-state-occupied .seat{background:#f8d2ca;border-color:#dc8f83}
+.table-state-billed .table-diagram .table-surface,.table-state-billed .seat{background:#f9e6a3;border-color:#d9b64d}
+.owner-live-state.billed{background:#ffeaa2;color:#725000}

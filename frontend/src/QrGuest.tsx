@@ -23,7 +23,7 @@ type Item = {
 };
 type CustomerPage = { instagramUrl?: string; facebookUrl?: string; whatsappUrl?: string; images?: { id: string; sort_order: number }[] };
 type TableInfo = { ordering_closed?: boolean; table_name: string; table_section?: string; outlet_name: string; restaurant_name: string; currency: string; items: Item[]; customer_page?: CustomerPage };
-type CartLine = { key: string; menuItemId: string; categoryId: string; groupId: string; quantity: number; variant: string; modifiers: string[] };
+type CartLine = { key: string; menuItemId: string; categoryId: string; groupId: string; quantity: number; variant: string; modifiers: string[]; notes?: string };
 type Cart = Record<string, CartLine>;
 type GuestRequest = { id: string; type: 'ORDER' | 'BILL'; status: string; reason: string; created_at: string; items: { name: string; quantity: number; variant?: string; modifiers?: { name: string }[]; declined_quantity?: number; decline_reason?: string }[] };
 type MenuCategory = { id: string; name: string; sortOrder: number; imageId?: string | null; items: Item[] };
@@ -262,7 +262,10 @@ export default function QrGuestPage({ token }: { token: string }) {
   const lineKey = (itemId: string, variant: string, modifiers: string[], categoryId: string, groupId: string) => JSON.stringify([itemId, categoryId, groupId, variant, [...modifiers].sort()]);
   const addToCart = (item: Item, variant = '', modifiers: string[] = [], count = 1) => {
     const key = lineKey(item.id, variant, modifiers, item.category_id, item.group_id);
-    setCart(current => ({ ...current, [key]: { key, menuItemId: item.id, categoryId: item.category_id, groupId: item.group_id, quantity: (current[key]?.quantity || 0) + count, variant, modifiers: [...modifiers] } }));
+    setCart(current => {
+      const target = current[key]?.notes?.trim() ? key + ':plain' : key;
+      return { ...current, [target]: { key: target, menuItemId: item.id, categoryId: item.category_id, groupId: item.group_id, quantity: (current[target]?.quantity || 0) + count, variant, modifiers: [...modifiers] } };
+    });
   };
   const changeQuantity = (key: string, delta: number) => setCart(current => {
     const next = { ...current }; const line = next[key]; if (!line) return current;
@@ -271,6 +274,11 @@ export default function QrGuestPage({ token }: { token: string }) {
     return next;
   });
   const removeCartItem = (key: string) => setCart(current => { const next = { ...current }; delete next[key]; return next; });
+  const updateNotes = (key: string, notes: string) => setCart(current => {
+    const line = current[key];
+    if (!line) return current;
+    return { ...current, [key]: { ...line, notes } };
+  });
   const chooseItem = (item: Item) => {
     if (item.variants?.length || item.modifiers?.length) {
       setSelectedItem(item); setSelectedVariant(item.variants?.[0]?.name || ''); setSelectedModifiers([]); setSelectedQuantity(1);
@@ -283,7 +291,7 @@ export default function QrGuestPage({ token }: { token: string }) {
     setError('');
     setNotice('');
     try {
-      await call<{ id: string }>('requests', 'POST', { type: 'ORDER', items: cartLines.map(line => ({ menuItemId: line.menuItemId, categoryId: line.categoryId, groupId: line.groupId, quantity: line.quantity, variant: line.variant, modifiers: line.modifiers, notes: '' })) });
+      await call<{ id: string }>('requests', 'POST', { type: 'ORDER', items: cartLines.map(line => ({ menuItemId: line.menuItemId, categoryId: line.categoryId, groupId: line.groupId, quantity: line.quantity, variant: line.variant, modifiers: line.modifiers, notes: (line.notes || '').trim() })) });
       setCart({});
       setNotice('Order sent to staff for acceptance. The kitchen will receive it after staff accepts and sends the KOT.');
       await refreshRequests();
@@ -356,6 +364,13 @@ export default function QrGuestPage({ token }: { token: string }) {
         <div className="qr-cart-heading"><div><span className="eyebrow">YOUR ORDER</span><strong><MealIcon />{quantity} {quantity === 1 ? 'item' : 'items'}</strong></div><span>{cartMinimized ? money(total, table?.currency || 'INR') : 'Review before sending'}</span><button type="button" className="qr-cart-toggle" aria-label={cartMinimized ? 'Expand cart' : 'Close cart'} onClick={() => setCartMinimized(value => !value)}>{cartMinimized ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button></div>
         {!cartMinimized && <><div className="qr-cart-lines">{cartItems.map(({ item, line }) => <article className="qr-cart-item" key={line.key}>
           <div className="qr-cart-item-copy"><strong>{item.name}</strong><span>{item.group_name} · {item.category_name}</span>{line.variant && <span>{line.variant}</span>}{line.modifiers.length > 0 && <span>+ {line.modifiers.join(', ')}</span>}<span>{money(priceFor(item, line.variant, line.modifiers), table?.currency || 'INR')} each</span></div>
+          <label className="qr-cart-instructions">Special instructions (optional)<textarea maxLength={2000} placeholder="e.g. No onions, less spicy" value={line.notes || ''} onChange={event => updateNotes(line.key, event.target.value)} /></label>
+          {line.quantity > 1 && <button type="button" className="text-button" onClick={() => setCart(current => {
+            const source = current[line.key];
+            if (!source || source.quantity < 2) return current;
+            const key = line.key + ':' + crypto.randomUUID();
+            return { ...current, [line.key]: { ...source, quantity: source.quantity - 1 }, [key]: { ...source, key, quantity: 1 } };
+          })}>Separate one portion</button>}
           <div className="qr-cart-item-actions"><div className="qr-quantity"><button type="button" aria-label={`Remove one ${item.name}`} onClick={() => changeQuantity(line.key, -1)}><Minus size={15} /></button><span>{line.quantity}</span><button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(line.key, 1)}><Plus size={15} /></button></div>
             <strong>{money(priceFor(item, line.variant, line.modifiers) * line.quantity, table?.currency || 'INR')}</strong><button type="button" className="qr-remove-item" aria-label={`Remove ${item.name} from cart`} title={`Remove ${item.name}`} onClick={() => removeCartItem(line.key)}><Trash2 size={17} /></button></div>
         </article>)}</div>

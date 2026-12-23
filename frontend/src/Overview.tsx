@@ -131,6 +131,7 @@ function OwnerLiveFloor({ branchId, outlets }: { branchId: string; outlets: Outl
         <div><span>Unpaid bills</span><strong>{unpaidBillCount}</strong></div>
       </div>
       <div className="review-filter-bar"><label className="field"><span>Section</span><select value={liveSection} onChange={event => setLiveSection(event.target.value)}><option value="">All sections</option>{[...new Set(snapshots.flatMap(snapshot => snapshot.tables.map(table => table.section?.trim() || 'Tables')))].map(section => <option key={section}>{section}</option>)}</select></label><label className="check-field"><input type="checkbox" checked={liveOnly} onChange={event => setLiveOnly(event.target.checked)} /> Show tables in service only</label><a className="text-button" href="#owner-audit-title">Jump to bill changes ↓</a></div>
+      <div className="floor-summary" aria-label="Table map color guide">{(['available','occupied','billed'] as const).map(status => <div key={status}><span className={`status-dot ${status}`} />{status}</div>)}</div>
       {snapshots.map(({ outlet, tables, orders }) => {
         const ordersByTable = new Map<string, Order[]>();
         for (const order of orders) if (order.table_id) ordersByTable.set(order.table_id, [...(ordersByTable.get(order.table_id) || []), order]);
@@ -148,8 +149,9 @@ function OwnerLiveFloor({ branchId, outlets }: { branchId: string; outlets: Outl
               const tableOrders = ordersByTable.get(table.id) || [];
               const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
               const active = tableOrders.length > 0;
-              return <article className={`owner-live-table${active ? ' active' : ''}`} key={table.id}>
-                <div className="owner-live-table-heading"><div><span className={`owner-live-dot${active ? ' occupied' : ''}`} /><strong>{table.name}</strong></div><span className={`owner-live-state${active ? ' occupied' : ''}`}>{active ? `${tableOrders.length} ${tableOrders.length === 1 ? 'order' : 'orders'}` : 'Available'}</span></div>
+              const colorStatus = tableColorStatus(table);
+              return <article className={`owner-live-table table-state-${colorStatus}${active ? ' active' : ''}`} key={table.id}>
+                <div className="owner-live-table-heading"><div><span className={`owner-live-dot ${colorStatus}`} /><strong>{table.name}</strong></div><span className={`owner-live-state ${colorStatus}`}>{colorStatus === 'billed' ? 'Billed · Awaiting payment' : active ? 'Occupied' : 'Available'}</span></div>
                 {active ? <div className="owner-live-orders">{tableOrders.map(order => {
                   const waiting = (order.items || []).reduce((sum, item) => sum + Math.max(0, Number(item.quantity) - Number(item.sent_quantity || 0) - Number(item.cancelled_quantity || 0)), 0);
                   return <div className="owner-live-order" key={order.id}>
@@ -175,6 +177,10 @@ function OwnerLiveFloor({ branchId, outlets }: { branchId: string; outlets: Outl
   </section>;
 }
 
+const tableColorStatus = (table: RestaurantTable) =>
+  (table.pending_bills || []).some(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005) || table.order_status === 'BILL_PENDING'
+    ? 'billed' : table.active_order_id ? 'occupied' : 'available';
+
 export function TablesPage() {
   const { session, branchId, branchName, selectOutlet, navigate, can } = useWorkspace(); const format = useMoney();
   const branchOutlets = branchId === 'ALL'
@@ -189,7 +195,7 @@ export function TablesPage() {
   useEffect(() => { setSectionFilter(''); setActiveOutletId('ALL'); }, [branchId]);
   const outletTables = (state.data ?? []).map(({ outlet, catalog }) => ({
     outlet,
-    tables: catalog.tables.filter(table => `${table.name} ${table.section || ''}`.toLowerCase().includes(search.toLowerCase()) && (!sectionFilter || (table.section?.trim() || 'Tables') === sectionFilter) && (statusFilter === 'ALL' || (statusFilter === 'BUSY' ? !!table.active_order_id : !table.active_order_id))),
+    tables: catalog.tables.filter(table => `${table.name} ${table.section || ''}`.toLowerCase().includes(search.toLowerCase()) && (!sectionFilter || (table.section?.trim() || 'Tables') === sectionFilter) && (statusFilter === 'ALL' || tableColorStatus(table) === statusFilter)),
   }));
   const allTables = outletTables.flatMap(group => group.tables);
   const { loading, reload } = state;
@@ -210,9 +216,10 @@ export function TablesPage() {
     const runningOrders = table.active_order_count ?? (table.active_order_id ? 1 : 0);
     const resume = () => { selectOutlet(outletId); navigate({ page: 'pos', ...(table.active_order_id ? { orderId: table.active_order_id } : { tableId: table.id }) }); };
     const pendingBills = (table.pending_bills || []).filter(bill => bill.status === 'OPEN' || Number(bill.balance_due) > 0.005);
-    return <article key={table.id} className={`floor-table ${runningOrders ? 'in-service' : ''}`}>
+    const colorStatus = tableColorStatus(table);
+    return <article key={table.id} className={`floor-table ${runningOrders ? 'in-service' : ''} table-state-${colorStatus}`}>
       <button type="button" className="floor-table-main" onClick={resume} aria-label={runningOrders ? `Resume latest order at ${table.name}` : `Seat guests at ${table.name}`}>
-        <div className="table-card-top"><span className={`status-dot ${runningOrders ? 'occupied' : 'available'}`} /></div>
+        <div className="table-card-top"><span className={`status-dot ${colorStatus}`} /><strong>{colorStatus === 'billed' ? 'Billed · Awaiting payment' : colorStatus === 'occupied' ? 'Occupied' : 'Available'}</strong></div>
         <div className="table-diagram" aria-hidden="true"><span className="seat top" /><span className="seat left" /><span className="table-surface" /><span className="seat right" /><span className="seat bottom" /></div>
         <strong className="table-name">{table.name}</strong>
         <div className="table-card-bottom"><span><Users size={14} /> {table.seats} seats</span><Badge status={runningOrders ? table.order_status || 'OPEN' : 'AVAILABLE'}>{runningOrders > 0 ? `${runningOrders} ${runningOrders === 1 ? 'order' : 'orders'} running` : undefined}</Badge></div>
@@ -236,8 +243,8 @@ export function TablesPage() {
 
   return <div className="page"><PageHeader title="Tables" description={`Outlets and tables in ${branchName}.`} actions={<Refresh onClick={state.reload} busy={state.loading} />} />
     {!branchOutlets.length && !state.loading && !state.error ? <Empty title="No outlets in this branch" text="This branch has no service outlets assigned to your login. Ask the owner to add an outlet or update your outlet access in Masters." action={can('SETTINGS') ? <Button onClick={() => navigate({ page: 'settings' })}>Open Masters <ArrowRight size={17} /></Button> : undefined} /> : <>
-      <div className="floor-summary"><div><span className="status-dot available" /><strong>{displayedTables.filter(table => !table.active_order_id).length}</strong> available</div><div><span className="status-dot occupied" /><strong>{displayedTables.filter(table => table.active_order_id).length}</strong> in service</div><div><Users size={16} /><strong>{displayedTables.reduce((sum, table) => sum + table.seats, 0)}</strong> configured seats</div></div>
-      <div className="toolbar review-filter-bar"><div className="search-box"><Search size={17} /><input aria-label="Find a table" placeholder="Find a table…" value={search} onChange={event => setSearch(event.target.value)} /></div><label className="field"><span>Section</span><select value={sectionFilter} onChange={event => setSectionFilter(event.target.value)}><option value="">All sections</option>{[...new Set((state.data || []).flatMap(group => group.catalog.tables.map(table => table.section?.trim() || 'Tables')))].map(section => <option key={section}>{section}</option>)}</select></label><label className="field"><span>Table status</span><select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="FREE">Available</option><option value="BUSY">In service</option></select></label></div>
+      <div className="floor-summary" aria-label="Table map color guide">{(['available','occupied','billed'] as const).map(status => <div key={status}><span className={`status-dot ${status}`} /><strong>{displayedTables.filter(table => tableColorStatus(table) === status).length}</strong> {status}</div>)}<div><Users size={16} /><strong>{displayedTables.reduce((sum, table) => sum + table.seats, 0)}</strong> configured seats</div></div>
+      <div className="toolbar review-filter-bar"><div className="search-box"><Search size={17} /><input aria-label="Find a table" placeholder="Find a table…" value={search} onChange={event => setSearch(event.target.value)} /></div><label className="field"><span>Section</span><select value={sectionFilter} onChange={event => setSectionFilter(event.target.value)}><option value="">All sections</option>{[...new Set((state.data || []).flatMap(group => group.catalog.tables.map(table => table.section?.trim() || 'Tables')))].map(section => <option key={section}>{section}</option>)}</select></label><label className="field"><span>Table status</span><select value={statusFilter} onChange={event => setStatusFilter(event.target.value)}><option value="ALL">All statuses</option><option value="available">Available</option><option value="occupied">Occupied</option><option value="billed">Billed</option></select></label></div>
       {branchOutlets.length > 1 && <div className="tabs floor-outlet-tabs" aria-label="Filter by outlet">
         <button type="button" className={activeOutletId === 'ALL' ? 'active' : ''} onClick={() => setActiveOutletId('ALL')}>
           All outlets <span>{allTables.length}</span>
