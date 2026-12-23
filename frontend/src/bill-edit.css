@@ -1,0 +1,80 @@
+.bill-edit-lines .bill-edit-line {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  position: relative;
+}
+.bill-item-picker {
+  grid-column: 1 / -1;
+  position: relative;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.bill-item-picker > label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.bill-item-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.bill-item-search > svg {
+  position: absolute;
+  left: 12px;
+  color: #806650;
+  pointer-events: none;
+}
+.bill-item-search input {
+  width: 100%;
+  min-width: 0;
+  padding-left: 36px;
+}
+.bill-item-options {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  max-height: 220px;
+  overflow-y: auto;
+  background: #fffaf4;
+  border: 1px solid #d8b99d;
+  border-radius: 9px;
+  box-shadow: 0 8px 24px #38200f26;
+}
+.bill-item-options button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  background: transparent;
+  color: #352419;
+  text-align: left;
+  cursor: pointer;
+}
+.bill-item-options button:hover,
+.bill-item-options button.highlighted {
+  background: #f1e1d1;
+}
+.bill-item-options small, .bill-item-options p {
+  color: #745d4b;
+  font-size: 12px;
+}
+.bill-item-options p { padding: 8px 12px; margin: 0; }
+.bill-edit-price {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  align-self: center;
+  font-size: 12px;
+  color: #745d4b;
+}
+.bill-edit-price span { display: grid; gap: 3px; }
+.bill-edit-price strong { font-size: 14px; color: #352419; }
+@media (max-width: 760px) {
+  .bill-edit-lines .bill-edit-line { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bill-edit-line > .bill-edit-price { grid-column: 1 / -1; }
+  .bill-edit-line > .icon-button { justify-self: end; }
+}

@@ -1,12 +1,13 @@
 import { ManualBillDialog } from './OpenBill';
-import { Fragment, useEffect, useRef, useState } from 'react';
+import './bill-edit.css';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import { ArrowRight, Banknote, Check, CreditCard, FilePenLine, Plus, Printer, ReceiptText, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from './api';
 import { categoryGroupIds, itemCategoryIds } from './types';
 import { discountInputMaximum, discountLimitAmount, discountLimitText, discountShares } from './discount';
 import { qrSvgData } from './qrCode';
 import { brandTitle } from './Brand';
-import type { Bill, BillChargeMaster, BillExtraCharge, Outlet, Payment } from './types';
+import type { Bill, BillChargeMaster, BillExtraCharge, MenuItem, Outlet, Payment } from './types';
 import { activeLine, Badge, Button, cents, CheckField, dateTime, Empty, Field, itemName, label, LoadError, Loading, Modal, number, PageHeader, PaginatedRows, ReasonDialog, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
 const paymentLabel = (method: string, outlet?: Pick<Outlet, 'payment_method_labels'>) => outlet?.payment_method_labels?.[method] || label(method);
@@ -167,11 +168,53 @@ function Receipt({ bill }: { bill: Bill }) {
     <footer>{tenant.receipt_footer || bill.receipt_footer || 'Thank you for dining with us.'}<small>{brandTitle}</small></footer>
   </article>;
 }
-type BillEditLine = { billItemId?: string; menuItemId: string; categoryId?: string; groupId?: string; quantity: number; variant: string; modifiers: string[] };
+type BillEditLine = { uiKey: string; billItemId?: string; menuItemId: string; categoryId?: string; groupId?: string; quantity: number; variant: string; modifiers: string[] };
+
+export function BillItemPicker({ items, value, fallbackName, label, onChange }: {
+  items: MenuItem[]; value: string; fallbackName?: string; label: string; onChange: (item: MenuItem) => void;
+}) {
+  const id = useId(); const [open, setOpen] = useState(false); const [query, setQuery] = useState(''); const [active, setActive] = useState(0);
+  const selected = items.find(item => item.id === value);
+  const matches = items.filter(item => `${item.name} ${(item.variants || []).map(v => v.name).join(' ')}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const shown = matches.slice(0, 50);
+  useEffect(() => {
+    if (open) document.getElementById(`${id}-option-${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [open, active, id]);
+  function choose(item: MenuItem) { onChange(item); setQuery(''); setOpen(false); setActive(0); }
+  return <div className="bill-item-picker" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setOpen(false); setQuery(''); }
+  }}>
+    <label htmlFor={id}>{label}</label>
+    <div className="bill-item-search"><Search size={16} aria-hidden="true" />
+      <input id={id} role="combobox" aria-expanded={open} aria-controls={`${id}-options`} aria-autocomplete="list"
+        aria-activedescendant={open && shown[active] ? `${id}-option-${active}` : undefined}
+        placeholder="Search menu items…" value={open ? query : selected?.name || fallbackName || ''}
+        onFocus={() => { setOpen(true); setQuery(''); setActive(0); }}
+        onClick={() => { if (!open) { setOpen(true); setQuery(''); setActive(0); } }}
+        onChange={event => { setQuery(event.target.value); setOpen(true); setActive(0); }}
+        onKeyDown={event => {
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); setQuery(''); }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault(); setOpen(true); setActive(i => Math.max(0, Math.min(shown.length - 1, i + (event.key === 'ArrowDown' ? 1 : -1))));
+          }
+          if (event.key === 'Enter' && open) { event.preventDefault(); if (shown[active]) choose(shown[active]); }
+        }} />
+    </div>
+    {open && <div className="bill-item-options" id={`${id}-options`} role="listbox" aria-label={label}>
+      {shown.map((item, index) => <button type="button" role="option" aria-selected={item.id === value} id={`${id}-option-${index}`} tabIndex={-1}
+        className={index === active ? 'highlighted' : ''} key={item.id} onMouseDown={event => event.preventDefault()} onClick={() => choose(item)}>
+        <span>{item.name}</span>{!!item.variants?.length && <small>{item.variants.map(v => v.name).join(' · ')}</small>}
+      </button>)}
+      {!shown.length && <p>No matching items. Try another name.</p>}
+      {matches.length > shown.length && <p>Type more to narrow the results.</p>}
+    </div>}
+  </div>;
+}
 function BillItemsDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () => void; onSaved: (bill: Bill) => void }) {
-  const { outletId } = useWorkspace(); const catalog = useLoad(() => api.catalog(outletId), [outletId]); const action = useAction(onClose);
+  const { outletId } = useWorkspace(); const format = useMoney(); const catalog = useLoad(() => api.catalog(outletId), [outletId]); const action = useAction(onClose); const nextKey = useRef(0);
   const [reason, setReason] = useState('');
-  const [lines, setLines] = useState<BillEditLine[]>(() => (bill.items || []).map(line => ({
+  const [lines, setLines] = useState<BillEditLine[]>(() => (bill.items || []).map((line, index) => ({
+    uiKey: `existing-${index}`,
     billItemId: line.bill_item_id, menuItemId: line.menu_item_id, categoryId: line.category_id, quantity: line.quantity,
     variant: line.variant || '', modifiers: (line.modifiers || []).map(m => typeof m === 'string' ? m : m.name),
   })));
@@ -179,7 +222,7 @@ function BillItemsDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () =
   const availableCategories = new Set(catalog.data?.categories.filter(category => category.available).map(category => category.id));
   const changeLine = (index: number, patch: Partial<BillEditLine>) => setLines(rows => rows.map((line, i) => i === index ? { ...line, ...patch } : line));
   async function save() {
-    const result = await api.modifyBillItems(bill.id, bill.version, reason.trim(), lines);
+    const result = await api.modifyBillItems(bill.id, bill.version, reason.trim(), lines.map(({ uiKey, ...line }) => line));
     if (result) onSaved(result);
   }
   return <Modal title={`Edit bill #${bill.bill_number}`} subtitle="Changes apply to this bill only. The order and kitchen tickets will not be changed or reprinted." onClose={onClose} wide noClose={action.busy}>
@@ -187,11 +230,16 @@ function BillItemsDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () =
       <div className="notice info">Add, remove, or change billed items here. No new KOT is created. The bill number stays #{bill.bill_number}.</div>
       <div className="bill-edit-lines">{lines.map((line, index) => {
         const item = menu.find(row => row.id === line.menuItemId);
-        return <section className="bill-edit-line" key={line.billItemId || `new-${index}`}>
-          <Field label={`Item ${index + 1}`}><select required value={line.menuItemId} onChange={e => {
-            const selected = menu.find(row => row.id === e.target.value);
-            changeLine(index, { menuItemId: e.target.value, billItemId: undefined, categoryId: selected && itemCategoryIds(selected).find(id => availableCategories.has(id)), groupId: undefined, variant: '', modifiers: [] });
-          }}><option value="">Select menu item</option>{menu.filter(row => (row.available && itemCategoryIds(row).some(id => availableCategories.has(id))) || row.id === line.menuItemId).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
+        const original = bill.items?.find(row => row.bill_item_id === line.billItemId && !!line.billItemId);
+        const sameSelection = original && original.menu_item_id === line.menuItemId && (original.variant || '') === line.variant &&
+          JSON.stringify((original.modifiers || []).map(m => typeof m === 'string' ? m : m.name).sort()) === JSON.stringify([...line.modifiers].sort());
+        const unitPrice = sameSelection ? number(original.unit_price) : number(item?.variants?.find(v => v.name === line.variant)?.price ?? item?.price) +
+          (item?.modifiers || []).filter(m => line.modifiers.includes(m.name)).reduce((sum, m) => sum + number(m.price), 0);
+        const choices = menu.filter(row => (row.available && itemCategoryIds(row).some(id => availableCategories.has(id))) || row.id === line.menuItemId);
+        return <section className="bill-edit-line" key={line.uiKey}>
+          <BillItemPicker label={`Item ${index + 1}`} items={choices} value={line.menuItemId} fallbackName={original?.name || original?.item_name} onChange={selected => {
+            if (selected.id !== line.menuItemId) changeLine(index, { menuItemId: selected.id, billItemId: undefined, categoryId: itemCategoryIds(selected).find(id => availableCategories.has(id)), groupId: undefined, variant: '', modifiers: [] });
+          }} />
           {!line.billItemId && item && itemCategoryIds(item).filter(id => availableCategories.has(id)).length > 1 && <Field label="Order category"><select value={line.categoryId || itemCategoryIds(item).find(id => availableCategories.has(id))} onChange={e => changeLine(index, { categoryId: e.target.value, groupId: undefined })}>{itemCategoryIds(item).filter(id => availableCategories.has(id)).map(id => <option key={id} value={id}>{catalog.data?.categories.find(category => category.id === id)?.name}</option>)}</select></Field>}
           {!line.billItemId && item && (() => {
             const category = catalog.data?.categories.find(row => row.id === (line.categoryId || itemCategoryIds(item).find(id => availableCategories.has(id))));
@@ -199,12 +247,13 @@ function BillItemsDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () =
             return groups.length > 1 && <Field label="Order group"><select value={line.groupId || groups[0]} onChange={e => changeLine(index, { groupId: e.target.value })}>{groups.map(id => <option key={id} value={id}>{catalog.data?.groups?.find(group => group.id === id)?.name}</option>)}</select></Field>;
           })()}
           <Field label="Quantity"><input type="number" required min={1} max={999} value={line.quantity} onChange={e => changeLine(index, { quantity: Number(e.target.value) })} /></Field>
-          {!!item?.variants?.length && <Field label="Variant"><select value={line.variant} onChange={e => changeLine(index, { variant: e.target.value })}><option value="">Default</option>{item.variants.map(option => <option key={option.name} value={option.name}>{option.name} · {String(option.price)}</option>)}</select></Field>}
+          {(!!item?.variants?.length || !!line.variant) && <Field label="Variant"><select value={line.variant} onChange={e => changeLine(index, { variant: e.target.value })}><option value="">Default{item ? ` · ${format(item.price)}` : ''}</option>{line.variant && !item?.variants?.some(v => v.name === line.variant) && <option value={line.variant}>{line.variant} · previously billed</option>}{item?.variants?.map(option => <option key={option.name} value={option.name}>{option.name} · {format(option.price)}</option>)}</select></Field>}
           {!!item?.modifiers?.length && <Field label="Modifiers"><select multiple value={line.modifiers} onChange={e => changeLine(index, { modifiers: Array.from(e.currentTarget.selectedOptions, option => option.value) })}>{item.modifiers.map(option => <option key={option.name} value={option.name}>{option.name} · {String(option.price)}</option>)}</select></Field>}
+          {line.menuItemId && <div className="bill-edit-price"><span>Unit rate <strong>{format(unitPrice)}</strong></span><span>Line amount <strong>{format(unitPrice * line.quantity)}</strong></span></div>}
           <button className="icon-button danger-text" type="button" aria-label={`Remove item ${index + 1}`} onClick={() => setLines(rows => rows.filter((_, i) => i !== index))}><Trash2 size={18} /></button>
         </section>;
       })}</div>
-      <Button type="button" className="secondary" onClick={() => setLines(rows => [...rows, { menuItemId: '', quantity: 1, variant: '', modifiers: [] }])}><Plus size={16} />Add item</Button>
+      <Button type="button" className="secondary" onClick={() => setLines(rows => [...rows, { uiKey: `new-${nextKey.current++}`, menuItemId: '', quantity: 1, variant: '', modifiers: [] }])}><Plus size={16} />Add item</Button>
       <Field label="Reason for bill change"><textarea required minLength={3} maxLength={500} value={reason} onChange={e => setReason(e.target.value)} placeholder="For example: customer requested one more item" /></Field>
       {action.feedback}<div className="modal-actions"><Button type="button" className="subtle" onClick={onClose}>Cancel</Button><Button busy={action.busy} disabled={action.blocked || !lines.length || lines.some(line => !line.menuItemId) || reason.trim().length < 3}><Check size={17} />Save bill changes</Button></div>
     </form>}

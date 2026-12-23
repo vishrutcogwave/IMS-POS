@@ -566,27 +566,30 @@ public class BillingService {
             BigDecimal unit=OperationsMoney.amount(menu.get("price"));
             List<Map<String,Object>> variants=options(menu.get("variants"));
             String variant=text(edit.variant()).strip();
-            if(!variant.isBlank()) {
-                Map<String,Object> option=variants.stream().filter(o -> variant.equals(text(o.get("name")))).findFirst().orElseThrow(() -> new ApiException(422,"The selected item variant is no longer available."));
-                unit=OperationsMoney.amount(option.get("price"));
-            }
-            List<Map<String,Object>> selectedModifiers=new ArrayList<>();
-            List<Map<String,Object>> availableModifiers=options(menu.get("modifiers"));
             List<String> requestedModifiers=edit.modifiers()==null?List.of():edit.modifiers();
             if(new HashSet<>(requestedModifiers).size()!=requestedModifiers.size()) throw new ApiException(422,"Duplicate modifiers are not allowed.");
-            for(String name:requestedModifiers) {
-                Map<String,Object> option=availableModifiers.stream().filter(o -> name.equals(text(o.get("name")))).findFirst().orElseThrow(() -> new ApiException(422,"A selected modifier is no longer available."));
-                selectedModifiers.add(Map.of("name",text(option.get("name")),"price",option.get("price")));
-                unit=unit.add(OperationsMoney.amount(option.get("price")));
+            boolean unchangedSelection=sameItem && Objects.equals(text(old.get("variant")),variant)
+                    && Objects.equals(normalizedModifiers(old.get("modifiers")),normalizedModifiers(requestedModifiers));
+            List<Map<String,Object>> selectedModifiers=new ArrayList<>();
+            if(unchangedSelection) {
+                unit=OperationsMoney.amount(old.get("unit_price"));
+                selectedModifiers.addAll(options(old.get("modifiers")));
+            } else {
+                if(!variant.isBlank()) {
+                    Map<String,Object> option=variants.stream().filter(o -> variant.equals(text(o.get("name")))).findFirst().orElseThrow(() -> new ApiException(422,"The selected item variant is no longer available."));
+                    unit=OperationsMoney.amount(option.get("price"));
+                }
+                List<Map<String,Object>> availableModifiers=options(menu.get("modifiers"));
+                for(String name:requestedModifiers) {
+                    Map<String,Object> option=availableModifiers.stream().filter(o -> name.equals(text(o.get("name")))).findFirst().orElseThrow(() -> new ApiException(422,"A selected modifier is no longer available."));
+                    selectedModifiers.add(Map.of("name",text(option.get("name")),"price",option.get("price")));
+                    unit=unit.add(OperationsMoney.amount(option.get("price")));
+                }
             }
             UUID rowId=edit.billItemId()==null?UUID.randomUUID():edit.billItemId();
             UUID orderItem=null;
             if(prior!=null) {
-                if(Objects.equals(old.get("menu_item_id")==null?null:id(old.get("menu_item_id")),edit.menuItemId()) && Objects.equals(text(old.get("variant")),variant)
-                        && Objects.equals(normalizedModifiers(old.get("modifiers")),normalizedModifiers(selectedModifiers))) {
-                    unit=OperationsMoney.amount(old.get("unit_price"));
-                }
-                if(Objects.equals(old.get("menu_item_id")==null?null:id(old.get("menu_item_id")),edit.menuItemId()) && prior.get("order_item_id")!=null) orderItem=id(prior.get("order_item_id"));
+                if(sameItem && prior.get("order_item_id")!=null) orderItem=id(prior.get("order_item_id"));
                 snapshot.put("non_chargeable",old.getOrDefault("non_chargeable",false));
                 snapshot.put("notes",old.getOrDefault("notes",""));
             }
@@ -598,7 +601,7 @@ public class BillingService {
                 var group=support.menuGroup(a,outlet,id(menu.get("category_id")),edit.groupId());
                 snapshot.put("menu_group_id",group.get("id")); snapshot.put("menu_group_name",group.get("name"));
             }
-            snapshot.put("quantity",edit.quantity()); snapshot.put("unit_price",unit); snapshot.put("tax_rate",menu.get("tax_rate"));
+            snapshot.put("quantity",edit.quantity()); snapshot.put("unit_price",unit); snapshot.put("tax_rate",unchangedSelection?old.getOrDefault("tax_rate",menu.get("tax_rate")):menu.get("tax_rate"));
             snapshot.put("variant",variant); snapshot.put("modifiers",selectedModifiers);
             snapshots.add(snapshot); rowIds.add(rowId); orderItemIds.add(orderItem);
         }

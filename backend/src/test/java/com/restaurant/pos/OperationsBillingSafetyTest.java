@@ -54,6 +54,43 @@ class OperationsBillingSafetyTest {
         verify(db,never()).update(anyString(),any(Object[].class));
     }
 
+    @Test void editingQuantityKeepsBilledVariantPriceAndTaxWhenMenuChanges() {
+        UUID lineId=UUID.randomUUID(), itemId=UUID.randomUUID();
+        bill.put("subtotal",new BigDecimal("275.00")); bill.put("discount",BigDecimal.ZERO); bill.put("tax",BigDecimal.ZERO);
+        var old=new LinkedHashMap<String,Object>(Map.of("menu_item_id",itemId.toString(),"name","Whisky",
+                "variant","30ML","unit_price",new BigDecimal("275.00"),"tax_rate",new BigDecimal("0.00"),
+                "modifiers",List.of()));
+        when(db.list(startsWith("select i.* from bill_items"),any(Object[].class)))
+                .thenReturn(List.of(new LinkedHashMap<>(Map.of("id",lineId,"quantity",1,"snapshot",old))));
+        when(support.order(actor,orderId,false)).thenReturn(Map.of("service_mode","DINE_IN"));
+        when(support.menu(actor,outlet,itemId,null)).thenReturn(Map.of("name","Whisky","price",new BigDecimal("400.00"),
+                "tax_rate",new BigDecimal("5.00"),"variants",List.of(),"modifiers",List.of()));
+        // Stop after the calculated snapshot is passed for persistence.
+        when(db.json(any())).thenThrow(new IllegalStateException("snapshot captured"));
+        var request=new OperationsDtos.ModifyBillItems(0,"Quantity correction",
+                List.of(new OperationsDtos.BillLineEdit(lineId,itemId,2,"30ML",List.of())),null);
+        assertThrows(IllegalStateException.class,()->service.modifyItems(actor,billId,request));
+        var snapshot=org.mockito.ArgumentCaptor.forClass(Object.class);
+        verify(db).json(snapshot.capture());
+        @SuppressWarnings("unchecked") var line=(Map<String,Object>)snapshot.getValue();
+        assertEquals(new BigDecimal("275.00"),line.get("unit_price"));
+        assertEquals(new BigDecimal("0.00"),line.get("tax_rate"));
+        assertEquals(new BigDecimal("550.00"),line.get("subtotal"));
+        assertEquals("30ML",line.get("variant"));
+    }
+
+    @Test void newBillLineRejectsUnknownVariant() {
+        UUID itemId=UUID.randomUUID(), category=UUID.randomUUID();
+        when(db.list(startsWith("select i.* from bill_items"),any(Object[].class))).thenReturn(List.of());
+        when(support.order(actor,orderId,false)).thenReturn(Map.of("service_mode","DINE_IN"));
+        when(support.menu(actor,outlet,itemId,category)).thenReturn(Map.of("name","Whisky","price",100,
+                "available",true,"category_available",true,"variants",List.of(),"modifiers",List.of()));
+        var request=new OperationsDtos.ModifyBillItems(0,"Add item",
+                List.of(new OperationsDtos.BillLineEdit(null,itemId,1,"Unknown",List.of(),category)),null);
+        assertEquals(422,assertThrows(ApiException.class,()->service.modifyItems(actor,billId,request)).status());
+        verify(db,never()).update(anyString(),any(Object[].class));
+    }
+
     @Test void additionalCollectionUsesPositiveBalanceAdjustment() {
         paidBill(new BigDecimal("100.00"));
         when(db.one(contains("as received"),any(Object[].class)))
