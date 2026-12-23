@@ -9,6 +9,12 @@ import java.util.UUID;
 public final class OperationsDtos {
     private OperationsDtos() {}
 
+    public record OpenCategoryItem(@NotNull @Min(0) Integer version,
+            @NotNull UUID groupId, @NotNull UUID categoryId,
+            @NotBlank @Size(max=160) @Pattern(regexp="[^\\p{Cc}]+") String name,
+            @NotNull @DecimalMin("0.01") @Digits(integer=7,fraction=2) BigDecimal rate,
+            UUID taxId, @NotNull @Min(1) @Max(999) Integer quantity, @Size(max=2000) String notes) {}
+
     public record CreateOrder(@NotNull UUID outletId, @NotBlank @Pattern(regexp="DINE_IN|TAKEAWAY|DELIVERY|ROOM_SERVICE") String serviceMode,
             UUID tableId, @NotNull @Min(1) @Max(100) Integer covers, @Size(max=2000) String notes, @Size(max=120) String customerName, @Size(max=120) String waiterName, UUID stewardId, Boolean newTableOrder) {}
     public record AddItem(@NotNull @Min(0) Integer version, @NotNull UUID menuItemId, @NotNull @Min(1) @Max(999) Integer quantity,

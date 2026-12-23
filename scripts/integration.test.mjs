@@ -1841,6 +1841,53 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       assert.equal(Number(result.totals.total), 0);
     }
   });
+  await t.test('open category items retain group, price and notes through KOT and billing', async () => {
+    const tax = await ok(a, '/settings/menu-masters/taxes', { outletId: outlet.id, name: 'Open category GST ' + suffix, rate: 5 });
+    const table = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Open category ' + suffix, section: 'QA', seats: 2 });
+    let order = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: table.id, covers: 2 });
+    order = await ok(a, '/orders/' + order.id + '/open-category-items', {
+      version: order.version, groupId: categoryA.group_id, categoryId: categoryA.id,
+      name: 'Custom platter', rate: 125, quantity: 2, notes: 'Less spicy', taxId: tax.id
+    });
+    const line = order.items.find(item => item.name === 'Custom platter');
+    assert.ok(line);
+    assert.equal(line.menu_item_id, null);
+    assert.equal(Number(line.unit_price), 125);
+    order = await ok(a, '/orders/' + order.id + '/send', { version: order.version });
+    order = await ok(a, '/orders/' + order.id + '/bills', { version: order.version,
+      groups: [{ items: [{ itemId: line.id, quantity: 1 }] }, { items: [{ itemId: line.id, quantity: 1 }] }] });
+    for (const entry of order.bills.filter(b => b.status === 'OPEN')) {
+      const bill = await ok(a, '/bills/' + entry.id);
+      assert.ok(bill.items.some(item => (item.snapshot || item).name === 'Custom platter'));
+      assert.equal(Number(bill.tax), 6.25);
+      assert.equal(Number(bill.total), 131.25);
+      await ok(a, '/bills/' + bill.id + '/settle', { version: bill.version, cashTendered: 131.25, payments: [{ method: 'CASH', amount: 131.25 }] });
+    }
+    const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+    const report = await ok(a, '/reports/item-sales?outletId=' + outlet.id + '&from=' + today + '&to=' + today + '&size=200');
+    assert.ok(report.rows.some(row => row.name === 'Custom platter'));
+    const item = report.rows.find(row => row.name === 'Custom platter');
+    assert.equal(Number(item.quantity), 2);
+    assert.equal(Number(item.tax), 12.50);
+    for (const type of ['item-sales', 'tax-settlement', 'group-sales', 'daily-sales']) {
+      const exported = await request(a, '/reports/' + type + '/export?outletId=' + outlet.id + '&from=' + today + '&to=' + today);
+      assert.equal(exported.status, 200, type);
+      assert.ok(typeof exported.data === 'string' && exported.data.length > 0, type);
+      if (type === 'item-sales') assert.match(exported.data, /Custom platter/);
+    }
+  });
+  await t.test('open category NC ticket requires a department and reason', async () => {
+    const table = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'Open NC ' + suffix, section: 'QA', seats: 2 });
+    const department = await ok(a, '/settings/nc-departments', { outletId: outlet.id, name: 'Open NC ' + suffix, active: true });
+    let order = await ok(a, '/orders', { outletId: outlet.id, serviceMode: 'DINE_IN', tableId: table.id, covers: 1 });
+    order = await ok(a, '/orders/' + order.id + '/open-category-items', { version: order.version,
+      groupId: categoryA.group_id, categoryId: categoryA.id, name: 'NC custom', rate: 100, quantity: 1, notes: 'Staff meal' });
+    const send = '/orders/' + order.id + '/send';
+    denied(await request(a, send, { version: order.version, ncDepartmentId: department.id }), [422]);
+    order = await ok(a, send, { version: order.version, ncDepartmentId: department.id, ncReason: 'Staff meal' });
+    assert.equal(Number(order.total), 0);
+    await ok(a, '/orders/' + order.id + '/cancel', { version: order.version, reason: 'QA cleanup' });
+  });
   await t.test('logout revokes server session', async () => {
     await ok(cashier, '/auth/logout', {});
     assert.equal((await request(cashier, '/auth/me')).status, 401);

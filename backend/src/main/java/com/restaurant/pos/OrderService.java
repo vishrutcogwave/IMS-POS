@@ -94,6 +94,25 @@ public class OrderService {
     public Map<String,Object> add(Actor a,UUID orderId,OperationsDtos.AddItem request) {
         return add(a,orderId,request,null);
     }
+    public Map<String,Object> addOpenCategoryItem(Actor a,UUID orderId,OperationsDtos.OpenCategoryItem request) {
+        a.require("ORDER"); a.require("OPEN_BILL");
+        Map<String,Object> order=support.order(a,orderId,true);
+        open(order); version(order,request.version());
+        UUID outlet=id(order.get("outlet_id"));
+        var group=support.menuGroup(a,outlet,request.categoryId(),request.groupId());
+        var category=db.one("select name,available from categories where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,request.categoryId());
+        if(!Boolean.TRUE.equals(category.get("available"))) throw new ApiException(422,"Category is unavailable.");
+        if(support.lines(a,order,false).size()>=500) throw new ApiException(422,"An order can contain at most 500 lines.");
+        BigDecimal tax=BigDecimal.ZERO;
+        if(request.taxId()!=null) tax=OperationsMoney.amount(db.one("select rate from menu_taxes where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,request.taxId()).get("rate"));
+        UUID line=UUID.randomUUID();
+        db.update("insert into order_items(id,tenant_id,order_id,menu_item_id,category_id,name,quantity,unit_price,tax_rate,notes,menu_group_id,menu_group_name) values(?,?,?,null,?,?,?,?,?,?,?,?)",
+                line,a.tenantId(),orderId,request.categoryId(),request.name().strip(),request.quantity(),request.rate(),tax,text(request.notes()),id(group),group.get("name"));
+        if("DRAFT".equals(order.get("status"))) db.update("update orders set status='OPEN' where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,orderId);
+        support.assertDiscount(a,order); support.bump(a,order);
+        db.audit(a,outlet,"OPEN_CATEGORY_ADD","ORDER_ITEM",line,"",Map.of("order_id",orderId,"group_id",request.groupId(),"rate",request.rate(),"tax_rate",tax));
+        return detail(a,orderId);
+    }
     Map<String,Object> addQrItem(Actor a,UUID orderId,OperationsDtos.AddItem request,UUID qrRequestLineId) {
         return add(a,orderId,request,qrRequestLineId);
     }
@@ -233,7 +252,7 @@ public class OrderService {
         // Resolve every route and every snapshot before allocating document numbers or writing anything.
         for(Map<String,Object> line:unsent) {
             if(integer(line.get("sent_quantity"))!=0) throw new ApiException(409,"Partial previously sent lines require operator reconciliation");
-            Map<String,Object> menu=support.menu(a,outlet,id(line.get("menu_item_id")),id(line.get("category_id")));
+            Map<String,Object> menu=line.get("menu_item_id")==null ? Map.of("available",true,"category_available",true) : support.menu(a,outlet,id(line.get("menu_item_id")),id(line.get("category_id")));
             support.menuGroup(a,outlet,id(line.get("category_id")),line.get("menu_group_id")==null?null:id(line.get("menu_group_id")));
             if(!Boolean.TRUE.equals(menu.get("available")) || !Boolean.TRUE.equals(menu.get("category_available")))
                 throw new ApiException(409,"Item or category is no longer available: "+line.get("name")+". Remove it before sending the KOT.");

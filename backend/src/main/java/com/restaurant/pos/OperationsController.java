@@ -31,6 +31,11 @@ public class OperationsController {
         Actor a=Actor.current(); a.require("ORDER");
         return keys.execute(a,key,"POST /orders",body,false,() -> db.outlet(a,body.outletId()),() -> orders.create(a,body));
     }
+    @PostMapping("/orders/{id}/open-category-items")
+    public Object addOpenCategory(@PathVariable UUID id,@Valid @RequestBody OperationsDtos.OpenCategoryItem body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
+        Actor a=Actor.current(); a.require("ORDER"); a.require("OPEN_BILL");
+        return keys.execute(a,key,"POST /orders/"+id+"/open-category-items",body,false,() -> scope.order(a,id,false),() -> orders.addOpenCategoryItem(a,id,body));
+    }
     @PostMapping("/orders/{id}/items")
     public Object add(@PathVariable UUID id,@Valid @RequestBody AddItem body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
         Actor a=Actor.current(); a.require("ORDER");

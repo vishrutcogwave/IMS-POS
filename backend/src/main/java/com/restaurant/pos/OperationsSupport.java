@@ -152,7 +152,7 @@ public class OperationsSupport {
         Map<String,Object> copy=new LinkedHashMap<>(line);
         // Category names are captured before billing and never joined to the live menu in reports.
         Map<String,Object> category=db.one("select name from categories where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,id(line.get("category_id")));
-        copy.put("category_name",category.get("name"));
+        copy.put("category_name",line.get("menu_item_id")==null ? "Open " + line.get("menu_group_name") : category.get("name"));
         copy.remove("tenant_id"); return copy;
     }
 }

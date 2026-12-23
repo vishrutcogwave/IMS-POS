@@ -38,6 +38,14 @@ export function POSPage({ initialOrderId, initialTableId }: { initialOrderId?: s
   const [dialog, setDialog] = useState<OrderDialog>(initialTableId ? { type: 'create' } : null);
   const [group, setGroup] = useState('all');
   const [ncKot, setNcKot] = useState(false);
+  const [openCategory, setOpenCategory] = useState(false);
+  const [openGroup, setOpenGroup] = useState('');
+  const [openRoute, setOpenRoute] = useState('');
+  const [openName, setOpenName] = useState('');
+  const [openRate, setOpenRate] = useState('');
+  const [openTax, setOpenTax] = useState('');
+  const [openQty, setOpenQty] = useState(1);
+  const [openNotes, setOpenNotes] = useState('');
   const [ncDepartmentId, setNcDepartmentId] = useState('');
   const [ncReason, setNcReason] = useState('');
   const [category, setCategory] = useState('all'); const [search, setSearch] = useState('');
@@ -105,7 +113,25 @@ export function POSPage({ initialOrderId, initialTableId }: { initialOrderId?: s
   });
   const groupItems = itemsIn(categoryIds);
   const menu = itemsIn(category === 'all' ? categoryIds : new Set([category])).filter(item => `${item.name} ${item.description || ''}`.toLowerCase().includes(search.toLowerCase()));
-  return <div className="pos-page"><PageHeader eyebrow="LET’S MAKE IT A GREAT SERVICE" title={order?.table_name ? (order.table_section ? order.table_section + ' · ' : '') + 'Table ' + order.table_name : 'Table order'} actions={<><Refresh onClick={() => { resources.reload(); detail.reload(); }} busy={resources.loading || detail.loading} /><Button className="secondary" onClick={() => navigate({ page: 'floor' })}>Back to tables</Button></>} />{resources.error && <LoadError error={resources.error} retry={resources.reload} />}{resources.loading && !catalog ? <Loading text="Bringing your menu to the table…" /> : catalog && <><div ref={menuAnchor} className="menu-controls-anchor" /><div ref={controls} className="pos-menu-controls"><ScrollTabs className="tabs pos-group-tabs" label="Menu groups">
+  return <div className="pos-page">{can('OPEN_BILL') && order && editable && <div className="open-category-tools">
+  {groups.map(g => <button type="button" className="button secondary" key={g.id} onClick={() => { setOpenGroup(g.id); setOpenRoute(catalog?.categories.find(c => c.available && categoryGroupIds(c).includes(g.id))?.id || ''); setOpenName(''); setOpenRate(''); setOpenTax(''); setOpenQty(1); setOpenNotes(''); setOpenCategory(true); }}>+ Open {g.name}</button>)}
+  </div>}
+  {openCategory && order && catalog && <Modal title={'Open ' + (groups.find(g => g.id === openGroup)?.name || 'category')} onClose={() => setOpenCategory(false)}>
+    <form className="manual-form" onSubmit={e => { e.preventDefault(); void action.run(async () => {
+      update(await api.addOpenCategory(order.id, { version: order.version, groupId: openGroup, categoryId: openRoute, name: openName.trim(), rate: Number(openRate), taxId: openTax || null, quantity: openQty, notes: openNotes }));
+      setOpenCategory(false);
+    }); }}>
+      <label className="field">Item name<input required maxLength={160} value={openName} onChange={e => setOpenName(e.target.value)} /></label>
+      <label className="field">Rate<input required type="number" min="0.01" max="9999999" step="0.01" value={openRate} onChange={e => setOpenRate(e.target.value)} /></label>
+      <label className="field">Tax<select value={openTax} onChange={e => setOpenTax(e.target.value)}><option value="">No tax</option>{catalog.taxes.map(t => <option key={t.id} value={t.id}>{t.name} · {t.rate}%</option>)}</select></label>
+      <label className="field">Category for KOT routing<select required value={openRoute} onChange={e => setOpenRoute(e.target.value)}>{catalog.categories.filter(c => c.available && categoryGroupIds(c).includes(openGroup)).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+      <label className="field">Quantity<input required type="number" min="1" max="999" value={openQty} onChange={e => setOpenQty(Number(e.target.value))} /></label>
+      <label className="field">Special instructions<textarea maxLength={2000} value={openNotes} onChange={e => setOpenNotes(e.target.value)} /></label>
+      <p>Total including tax {format(Number(openRate || 0) * openQty * (1 + Number(catalog.taxes.find(t => t.id === openTax)?.rate || 0) / 100))}</p>
+      {action.feedback}<Button disabled={action.blocked || !openRoute}>Add to order</Button>
+    </form>
+  </Modal>}
+  <PageHeader eyebrow="LET’S MAKE IT A GREAT SERVICE" title={order?.table_name ? (order.table_section ? order.table_section + ' · ' : '') + 'Table ' + order.table_name : 'Table order'} actions={<><Refresh onClick={() => { resources.reload(); detail.reload(); }} busy={resources.loading || detail.loading} /><Button className="secondary" onClick={() => navigate({ page: 'floor' })}>Back to tables</Button></>} />{resources.error && <LoadError error={resources.error} retry={resources.reload} />}{resources.loading && !catalog ? <Loading text="Bringing your menu to the table…" /> : catalog && <><div ref={menuAnchor} className="menu-controls-anchor" /><div ref={controls} className="pos-menu-controls"><ScrollTabs className="tabs pos-group-tabs" label="Menu groups">
       <button type="button" className={activeGroup === 'all' ? 'active' : ''} aria-pressed={activeGroup === 'all'} onClick={() => { setGroup('all'); setCategory('all'); returnToMenu(menuAnchor.current); }}>All</button>
       {groups.map(row => <button type="button" key={row.id} className={row.id === activeGroup ? 'active' : ''}
         aria-pressed={row.id === activeGroup} onClick={() => { setGroup(row.id); setCategory('all'); returnToMenu(menuAnchor.current); }}>{row.name}</button>)}

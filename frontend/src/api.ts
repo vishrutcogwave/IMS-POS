@@ -154,6 +154,7 @@ export const api = {
   order: (id: ID) => request<Order>(`/orders/${id}`),
   createOrder: (body: CreateOrder) => request<Order>('/orders', 'POST', body),
   addItem: (id: ID, body: AddItem) => request<Order>(`/orders/${id}/items`, 'POST', body),
+  addOpenCategory: (id: ID, body: { version: number; groupId: ID; categoryId: ID; name: string; rate: number; taxId: ID | null; quantity: number; notes: string }) => request<Order>(`/orders/${id}/open-category-items`, 'POST', body),
   editOrder: (id: ID, body: { version: number; notes?: string; customerName?: string; discount?: number }) => request<Order>(`/orders/${id}`, 'PATCH', body),
   editItem: (id: ID, itemId: ID, body: { version: number; quantity: number; notes?: string }) => request<Order>(`/orders/${id}/items/${itemId}`, 'PATCH', body),
   cancelItem: (id: ID, itemId: ID, version: number, reason?: string, quantity?: number) => request<Order>(`/orders/${id}/items/${itemId}/cancel`, 'POST', { version, reason, quantity }),
