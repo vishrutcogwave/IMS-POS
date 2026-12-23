@@ -17,7 +17,8 @@ async function boot(page, { closed=false, transfer=false, cancel=false }={}) {
     let accepted=false, active=true;
     window.writes=[];
     window.Waiter={
-      session:()=>true,outlet:()=>'one',monitor:id=>window.listening=id,status:()=>'Connected',
+      session:()=>true,outlet:()=>'one',monitor:id=>window.listening=id,status:()=>'Connected · Firebase registered',
+      soundIssue:()=>window.soundBlock||'',settings:()=>window.settingsOpened=true,testRing:()=>window.testPlayed=true,
       request(id,method,url,raw){
         const data=JSON.parse(raw);
         if(method!=='GET')window.writes.push([url,data]);
@@ -51,6 +52,27 @@ async function checkWidth(page){
     const el=document.querySelector(s);return el&&el.scrollWidth>el.clientWidth+1;
   }))).toBe(false);
 }
+test('Sound diagnostics and local ring test stay separate from order handling',async({page})=>{
+  await page.setViewportSize({width:320,height:568});
+  const errors=await boot(page);
+  const reason='Raise the notification volume above zero.';
+  await page.evaluate(text=>{window.soundBlock=text;window.resumeApp()},reason);
+  await expect(page.getByRole('button',{name:'Sound off · '+reason})).toBeVisible();
+  await checkWidth(page);
+  await click(page,'More');
+  await expect(page.getByText(/Firebase registered/)).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText(reason);
+  await expect(page.getByRole('button',{name:'Test ring'})).toHaveCount(0);
+  await click(page,'Fix sound');
+  expect(await page.evaluate(()=>window.settingsOpened)).toBe(true);
+  await page.evaluate(()=>{window.soundBlock='';window.resumeApp()});
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await click(page,'Test ring');
+  expect(await page.evaluate(()=>window.testPlayed)).toBe(true);
+  expect(await page.evaluate(()=>window.writes)).toEqual([]);
+  await checkWidth(page);
+  expect(errors).toEqual([]);
+});
 for (const width of [320,390,768]) {
   test('Waiter QR review, KOT, reprint and navigation at '+width,async({page})=>{
     await page.setViewportSize({width,height:width===320?568:820});

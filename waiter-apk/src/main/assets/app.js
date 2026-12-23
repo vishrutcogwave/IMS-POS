@@ -151,13 +151,13 @@ function chrome(){
   const counts={Inbox:requests.length,KOT:unsent().length}
   const sub=['Menu','Cart'].includes(screen)
   const name=sub?pick(catalog.tables,tableId)?.name||current?.order_number:outlet.name
-  const sound=hasQR()&&Waiter.status().startsWith('Sound off')
+  const sound=hasQR()&&Waiter.soundIssue()
   topbar.innerHTML=`<div class="row">${sub?btn(icon('back'),'back','','quiet'):''}
     <div class="grow"><div class="eyebrow">${esc(sub?screen:auth.tenant.name)}</div><strong>${esc(name)}</strong></div>
     ${btn(icon('refresh')+'<span hidden>Refresh</span>','refresh','','quiet')}</div>
     ${offline?'<div class="warn">'+esc(offline)+'</div>':''}
     ${closed()?'<div class="warn">Business day closed. Ask the manager to start it.</div>':''}
-    ${sound?btn('Sound off · check alerts','settings','','quiet'):''}`
+    ${sound&&screen!=='More'?btn('Sound off · '+esc(sound),'settings','','warn wide'):''}`
   nav.innerHTML=sub?'':['Inbox','Tables','KOT','More'].filter(k=>k!=='Inbox'||hasQR()).map(k=>
     btn(icon(k)+k+(counts[k]?'<b>'+counts[k]+'</b>':''),'nav',k,k===screen?'active':'')).join('')
   const qty=pending(current).reduce((n,l)=>n+l.quantity-l.sent_quantity,0)
@@ -348,11 +348,18 @@ function kot(){
     <h2>Active orders</h2>${tickets.map(k=>ticket(k,false)).join('')||empty('No tickets yet','Sent KOTs for active orders appear here.')}`
 }
 function more(){
+  const issue=hasQR()&&Waiter.soundIssue()
   return `<h1>Shift</h1><section><h2>${esc(auth.user.name)}</h2>
     <p>${esc(auth.user.role)} · ${esc(outlet.name)}</p>
     <small>Business date · ${esc(day.business_date)}</small></section>
     <section><h2>Order alerts</h2><p>${hasQR()?esc(Waiter.status()):'QR requests are disabled or unavailable for this login.'}</p>
-    ${hasQR()?btn('Notification settings','settings')+btn('Reconnect','listen','','quiet'):''}</section>
+    ${hasQR()?`<div class="alert-check">
+      ${issue?`<p class="warn" role="alert"><strong>Sound off</strong><br>${esc(issue)}</p>`:
+        '<p>Order chime · every 2 seconds</p>'}
+      <div class="actions">
+        ${issue?btn('Fix sound','settings','','primary'):btn('Test ring','test-ring','','primary')+btn('Sound settings','settings')}
+        ${btn('Reconnect','listen','','quiet')}
+      </div></div>`:''}</section>
     <div class="stack">${auth.outlets.length>1?btn('Switch outlet','switch'):''}${btn('Sign out','logout','','danger')}</div>`
 }
 
@@ -378,6 +385,7 @@ async function action(a,id){
     case 'back': return back()
     case 'dismiss': return dismiss()
     case 'settings': return Waiter.settings()
+    case 'test-ring': return Waiter.testRing()
     case 'listen': Waiter.monitor(outlet.id); return refresh(true)
     case 'logout': return sheet('Sign out?','<p>Order alerts on this phone will stop.</p>','Sign out',()=>signout())
     case 'accept': case 'decline': return handleRequest(id,a==='accept')
@@ -423,7 +431,13 @@ document.addEventListener('error',e=>{if (e.target.tagName==='IMG') e.target.hid
 dialog.addEventListener('cancel',e=>{e.preventDefault();if(!locked)dismiss()})
 window.goBack=()=>{if(locked)return true;const r=back();if(r?.then)work(()=>r);return r!==false}
 window.requestsPage=()=>{if(outlet&&hasQR()&&!locked&&!dialog.open)work(()=>navigate('Inbox'))}
-window.resumeApp=()=>refresh()
+window.resumeApp=()=>{
+  if(outlet&&catalog&&!dialog.open) {
+    chrome()
+    if(screen==='More') draw(false)
+  }
+  return refresh()
+}
 setInterval(()=>refresh(),5000)
 async function boot(){
   if(!Waiter.session())return renderLogin()

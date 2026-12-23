@@ -23,9 +23,12 @@ public final class MainActivity extends Activity {
         "/(send|transfer|cancel|items|items/"+ID+"/cancel)|/kots/"+ID+"/(cancel|reprint)";
     private final ExecutorService calls=Executors.newFixedThreadPool(4);
     private WebView page;
+    private OrderChime preview;
+    private final Runnable repeatPreview=()->playPreview(false);
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        preview=new OrderChime(this);
         page=new WebView(this);
         page.setBackgroundColor(Color.rgb(249,247,242));
         android.widget.FrameLayout frame=new android.widget.FrameLayout(this);
@@ -82,6 +85,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         WaiterApp.visible=false;
+        page.removeCallbacks(repeatPreview);
+        preview.stop();
         super.onPause();
     }
     @Override protected void onNewIntent(Intent intent) {
@@ -94,21 +99,42 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         calls.shutdownNow();
+        preview.release();
         page.destroy();
         super.onDestroy();
+    }
+
+    private void playPreview(boolean first) {
+        if (!WaiterApp.visible || !PosApi.listening() || isDestroyed()) return;
+        page.removeCallbacks(repeatPreview);
+        String message=preview.play(this);
+        if (message.isEmpty() && first) {
+            message="Testing two chimes, two seconds apart.";
+            page.postDelayed(repeatPreview,OrderChime.INTERVAL_MS);
+        }
+        if (!message.isEmpty()) js("toast("+JSONObject.quote(message)+")");
+    }
+
+    private void openAlertSettings() {
+        String action=OrderChime.check(this).settings;
+        Intent settings=new Intent(action);
+        if (!Settings.ACTION_SOUND_SETTINGS.equals(action))
+            settings.putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName());
+        if (Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS.equals(action))
+            settings.putExtra(Settings.EXTRA_CHANNEL_ID,OrderMonitor.ORDERS);
+        try { startActivity(settings); }
+        catch (ActivityNotFoundException e) {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
+        }
     }
 
     private final class Bridge {
         @JavascriptInterface public boolean session() { return PosApi.signedIn(); }
         @JavascriptInterface public String outlet() { return PosApi.outlet; }
-        @JavascriptInterface public String status() {
-            return (OrderMonitor.audible(MainActivity.this)?"":"Sound off · ")+
-                OrderMonitor.health+" · "+WaiterApp.pushStatus;
-        }
-        @JavascriptInterface public void settings() {
-            runOnUiThread(() -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                .putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName())));
-        }
+        @JavascriptInterface public String status() { return OrderMonitor.health+" · "+WaiterApp.pushStatus; }
+        @JavascriptInterface public String soundIssue() { return OrderChime.check(MainActivity.this).reason; }
+        @JavascriptInterface public void testRing() { runOnUiThread(()->playPreview(true)); }
+        @JavascriptInterface public void settings() { runOnUiThread(MainActivity.this::openAlertSettings); }
         @JavascriptInterface public void monitor(String id) {
             if (!id.isEmpty() && !id.matches(ID)) return;
             boolean changed=!PosApi.outlet.equals(id);

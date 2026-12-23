@@ -16,10 +16,13 @@ public final class OrderMonitor extends Service {
     private ScheduledFuture<?> scheduled;
     private volatile boolean stopped;
     private NotificationManager manager;
-    private Ringtone tone;
+    private final Handler timer=new Handler(Looper.getMainLooper());
+    private final Runnable chime=this::repeatSound;
+    private OrderChime sound;
+    private int ringingGeneration;
+    private long nextChime, renewLockAt;
     private Vibrator vibrator;
     private PowerManager.WakeLock pendingLock;
-    private long lastRing;
     private String lastOrders="", lastBills="";
     private int failures;
     private int startId;
@@ -29,15 +32,9 @@ public final class OrderMonitor extends Service {
         nm.createNotificationChannel(new NotificationChannel(SERVICE,"Waiter connection",NotificationManager.IMPORTANCE_LOW));
         NotificationChannel orders = new NotificationChannel(ORDERS,"New orders",NotificationManager.IMPORTANCE_HIGH);
         orders.enableVibration(true);
+        orders.setSound(android.net.Uri.parse("android.resource://"+context.getPackageName()+"/raw/order_chime"),OrderChime.AUDIO);
         nm.createNotificationChannel(orders);
         nm.createNotificationChannel(new NotificationChannel(BILLS,"Bill requests",NotificationManager.IMPORTANCE_HIGH));
-    }
-    static boolean audible(Context c) {
-        NotificationManager nm=c.getSystemService(NotificationManager.class);
-        NotificationChannel channel=nm.getNotificationChannel(ORDERS);
-        return nm.areNotificationsEnabled() && channel.getImportance()>=NotificationManager.IMPORTANCE_DEFAULT
-            && channel.getSound()!=null && c.getSystemService(AudioManager.class).getRingerMode()==AudioManager.RINGER_MODE_NORMAL
-            && nm.getCurrentInterruptionFilter()==NotificationManager.INTERRUPTION_FILTER_ALL;
     }
     static Notification notice(Context c,String channel,String title,String subtitle,boolean persistent) {
         PendingIntent open=PendingIntent.getActivity(c,channel.hashCode(),
@@ -67,6 +64,7 @@ public final class OrderMonitor extends Service {
         pendingLock.setReferenceCounted(false);
         startForeground(MONITOR,notice(this,SERVICE,"POS Waiter","Checking for requests",true));
         manager.cancel(WARNING);
+        sound=new OrderChime(this);
     }
     @Override public synchronized int onStartCommand(Intent intent,int flags,int id) {
         startId=id;
@@ -78,13 +76,14 @@ public final class OrderMonitor extends Service {
     private void tick(int id) {
         int gen=PosApi.generation;
         String outlet=PosApi.outlet;
+        if (!PosApi.listening()) { stopSelf(id); return; }
         int delay=2;
         boolean idle=false;
         try {
             WaiterApp.register(this,false);
             JSONArray requests=new JSONArray(PosApi.get("/waiter/alerts?outletId="+outlet));
             synchronized(this) {
-                if (stopped || gen!=PosApi.generation || startId!=id) return;
+                if (stopped || gen!=PosApi.generation || startId!=id || !PosApi.listening()) return;
                 StringBuilder orders=new StringBuilder(),bills=new StringBuilder();
                 String first="",bill="";
                 int count=0;
@@ -98,15 +97,22 @@ public final class OrderMonitor extends Service {
                         bills.append(r.getString("id"));
                     }
                 }
-                if (count==0) silence();
-                else if (!lastOrders.contentEquals(orders) || SystemClock.elapsedRealtime()-lastRing>=5000) {
-                    // Renew only while the server confirms an outstanding order.
-                    pendingLock.acquire(30000);
-                    boolean changed=!lastOrders.contentEquals(orders);
-                    if (changed) manager.notify(ORDER,notice(this,ORDERS,"Table "+first+" · "+count+" waiting",
+                if (count==0 || (nextChime!=0 && ringingGeneration!=gen)) silence();
+                if (count>0) {
+                    // Only a confirmed pending order renews the wake lock.
+                    long now=SystemClock.elapsedRealtime();
+                    if (now>=renewLockAt || !pendingLock.isHeld()) {
+                        pendingLock.acquire(30000);
+                        renewLockAt=now+15000;
+                    }
+                    if (!lastOrders.contentEquals(orders)) manager.notify(ORDER,notice(this,ORDERS,"Table "+first+" · "+count+" waiting",
                             "Review and accept the order",true));
-                    else repeatSound();
-                    lastRing=SystemClock.elapsedRealtime();
+                    // Android plays the initial notification. Queue changes must not reset the cadence.
+                    if (nextChime==0) {
+                        ringingGeneration=gen;
+                        nextChime=SystemClock.uptimeMillis()+OrderChime.INTERVAL_MS;
+                        timer.postAtTime(chime,nextChime);
+                    }
                 }
                 if (bills.length()==0) manager.cancel(BILL);
                 else if (!lastBills.contentEquals(bills))
@@ -135,7 +141,6 @@ public final class OrderMonitor extends Service {
                 health="Connection lost · retrying";
                 if (failures++==0) manager.notify(MONITOR,notice(this,SERVICE,"POS Waiter",health,true));
                 delay=Math.min(15,2*failures);
-                if (!lastOrders.isEmpty()) repeatSound();
             }
         }
         synchronized(this) {
@@ -148,28 +153,34 @@ public final class OrderMonitor extends Service {
         }
     }
 
-    private void repeatSound() {
-        NotificationChannel channel=manager.getNotificationChannel(ORDERS);
-        if (!manager.areNotificationsEnabled() || channel.getImportance()<NotificationManager.IMPORTANCE_DEFAULT ||
-            manager.getCurrentInterruptionFilter()!=NotificationManager.INTERRUPTION_FILTER_ALL) return;
+    private synchronized void repeatSound() {
+        if (stopped || nextChime==0 || SystemClock.uptimeMillis()<nextChime) return;
+        if (!PosApi.listening() || ringingGeneration!=PosApi.generation) {
+            silence();
+            return;
+        }
+        // Network polling may block. Keep one clock for the outlet and skip missed beats after sleep.
+        nextChime+=OrderChime.INTERVAL_MS;
+        long now=SystemClock.uptimeMillis();
+        if (nextChime<=now) nextChime=now+OrderChime.INTERVAL_MS;
+        timer.postAtTime(chime,nextChime);
         try {
-            if (audible(this)) {
-                if (tone!=null) tone.stop();
-                tone=RingtoneManager.getRingtone(this,channel.getSound());
-                if (tone!=null) {
-                    tone.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
-                    tone.play();
-                }
-            }
+            NotificationChannel channel=manager.getNotificationChannel(ORDERS);
+            if (!manager.areNotificationsEnabled() || channel==null || channel.getImportance()<NotificationManager.IMPORTANCE_DEFAULT ||
+                manager.getCurrentInterruptionFilter()!=NotificationManager.INTERRUPTION_FILTER_ALL) return;
+            sound.play(this);
             if (channel.shouldVibrate() && getSystemService(AudioManager.class).getRingerMode()!=AudioManager.RINGER_MODE_SILENT)
-                vibrator.vibrate(VibrationEffect.createWaveform(new long[]{0,250,130,250},-1));
+                vibrator.vibrate(VibrationEffect.createOneShot(140,VibrationEffect.DEFAULT_AMPLITUDE));
         } catch (RuntimeException ignored) { health="Check phone sound settings"; }
     }
     private void silence() {
+        timer.removeCallbacks(chime);
+        nextChime=0;
         if (pendingLock.isHeld()) pendingLock.release();
         manager.cancel(ORDER);
-        if (tone!=null) { tone.stop(); tone=null; }
+        sound.stop();
         if (!lastOrders.isEmpty()) vibrator.cancel();
+        lastOrders="";
     }
     @Override public void onTimeout(int id,int type) {
         manager.notify(WARNING,notice(this,ORDERS,"Monitoring paused","Reopen POS Waiter to resume checks",false));
@@ -179,6 +190,7 @@ public final class OrderMonitor extends Service {
         stopped=true;
         worker.shutdownNow();
         silence();
+        sound.release();
         manager.cancel(BILL);
         super.onDestroy();
     }
