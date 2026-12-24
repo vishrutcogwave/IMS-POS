@@ -78,3 +78,7 @@
   .bill-edit-line > .bill-edit-price { grid-column: 1 / -1; }
   .bill-edit-line > .icon-button { justify-self: end; }
 }
+
+.cover-pass-row { display:flex; gap:8px; align-items:center; min-width:0 }
+.cover-pass-row input { min-width:0; flex:1 }
+.cover-pass-integration .notice { grid-column:1/-1; overflow-wrap:anywhere }

@@ -127,13 +127,56 @@ function pdfBlob(images: Uint8Array[]) {
   return new Blob(chunks, { type: 'application/pdf' });
 }
 
+function coverPages(input: { title: string; scope: string; range: string; rows: ReportRow[]; totals: ChanceTotals }) {
+  const pages: HTMLCanvasElement[] = [];
+  let y = 0;
+  function nextPage() {
+    const { canvas, context } = drawPage(input.title, input.scope, input.range);
+    pages.push(canvas);
+    context.fillStyle = '#214d46';
+    context.font = 'bold 23px Arial';
+    context.fillText(`Collected  ${amount(input.totals.collected)}      Redeemed  ${amount(input.totals.redeemed)}      Balance  ${amount(input.totals.balance)}`, 60, 185);
+    y = 210;
+    return context;
+  }
+  let ctx = nextPage();
+  for (const row of input.rows) {
+    const heading = `${safe(row.customer_name)}   ·   ${safe(row.mobile)}   ·   Pass ending ${safe(row.pass_suffix)}   ·   ${safe(row.status)}`;
+    function header() {
+      ctx.fillStyle = '#214d46';
+      ctx.fillRect(58, y, pageWidth - 116, 42);
+      ctx.fillStyle = 'white';
+      ctx.font = 'bold 21px Arial';
+      ctx.fillText(heading, 72, y + 28, pageWidth - 144);
+      ctx.fillStyle = '#1f2a25';
+      ctx.font = '20px Arial';
+      y += 70;
+    }
+    if (y + 210 > pageHeight - 40) ctx = nextPage();
+    header();
+    const lines = [
+      `Collected ${amount(row.collected)} (${safe(row.method)})     Redeemed ${amount(row.redeemed)}     Balance ${amount(row.balance)}`,
+      `Issued by ${safe(row.issued_by)} on ${safe(row.issued_at)}     Expires ${safe(row.expires_at)}     Email ${safe(row.email)}`,
+      `${safe(row.branch)}   ·   ${safe(row.outlet)}`,
+      ...String(row.bill_history || 'No redemptions').split('\n')
+    ];
+    for (const line of lines) {
+      if (y > pageHeight - 40) { ctx = nextPage(); header(); }
+      ctx.fillText(line, 72, y, pageWidth - 144);
+      y += 30;
+    }
+    y += 10;
+  }
+  return pages;
+}
+
 export async function downloadReportPdf(input: {
   title: string; scope: string; range: string; rows: ReportRow[]; columns: string[]; totals: ChanceTotals;
   chanceSheet?: boolean; outletSummary?: ReportRow[]; paymentSummary?: ReportRow[];
 }) {
-  const pages: HTMLCanvasElement[] = [];
+  const pages = input.columns.includes('pass_suffix') && input.rows.length ? coverPages(input) : [];
   const pageRows = 24;
-  for (let offset = 0; offset < input.rows.length; offset += pageRows) {
+  for (let offset = pages.length ? input.rows.length : 0; offset < input.rows.length; offset += pageRows) {
     const page = drawPage(input.title, input.scope, input.range);
     const chunk = input.rows.slice(offset, offset + pageRows);
     drawTable(page.context, input.columns, chunk, 160, input.chanceSheet);

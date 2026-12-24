@@ -263,12 +263,12 @@ export function TablesPage() {
 }
 
 const paymentNames: Record<string, string> = { CASH: 'Cash', CARD: 'Card', UPI: 'UPI' };
-const moneyColumns = new Set(['amount', 'average_bill', 'subtotal', 'discount', 'sale', 'tax', 'cgst', 'sgst', 'taxable', 'total', 'before_rounding', 'rounding', 'round_off', 'grand', 'unit_price', 'unitPrice', 'cashTendered', 'change', 'subtotal_before_nc', 'tax_before_nc', 'total_value_before_nc']);
+const moneyColumns = new Set(['collected', 'redeemed', 'balance', 'amount', 'average_bill', 'subtotal', 'discount', 'sale', 'tax', 'cgst', 'sgst', 'taxable', 'total', 'before_rounding', 'rounding', 'round_off', 'grand', 'unit_price', 'unitPrice', 'cashTendered', 'change', 'subtotal_before_nc', 'tax_before_nc', 'total_value_before_nc']);
 const hiddenReportField = (key: string) => key === 'id' || /(?:_id|_ids|Id|Ids|Job)$/.test(key);
 const reportLabel = (type: ReportType) =>
   type === 'branch-sales' ? 'Branch sales' : type === 'outlet-sales' ? 'Outlet sales' : type === 'chance-sheet' ? 'Cash Sheet' : type === 'round-off' ? 'Round-off report' : type === 'service-charges' ? 'Service charges' :
     type === 'nc-kots' ? 'NC KOTs by department' : type === 'nc-department-totals' ? 'NC bills by department' : type === 'kot-cancellations' ? 'KOT voids and cancellations' :
-    type === 'payment-details' ? 'Payment Details' : type === 'table-bills' ? 'Table-wise bills' : type === 'open-bills' ? 'Open Bill Report' : ['open-bills','bill-reprints'].includes(type) ? 'All bills' : label(type);
+    type === 'cover-charges' ? 'Cover Charges' : type === 'payment-details' ? 'Payment Details' : type === 'table-bills' ? 'Table-wise bills' : type === 'open-bills' ? 'Open Bill Report' : ['open-bills','bill-reprints'].includes(type) ? 'All bills' : label(type);
 
 function PaymentModeChart({ payments, methodLabels }: { payments: PaymentModeTotal[]; methodLabels?: Record<string,string> }) {
   const format = useMoney();
@@ -365,6 +365,7 @@ function reportValue(field: string, value: unknown, timezone: string | undefined
 }
 export function ReportsPage() {
   const { session, branchId, branchName, outlet, can } = useWorkspace();
+  const visibleReports = reportTypes.filter(t => t !== 'cover-charges' || session.tenant.cover_charges_enabled);
   const [reportQuery, setReportQuery] = useState('');
   const [type, setType] = useState<ReportType>('chance-sheet');
   const [range, setRange] = useDateRange(); const [page, setPage] = useState(0); const [outletFilter, setOutletFilter] = useState('ALL');
@@ -437,6 +438,14 @@ export function ReportsPage() {
     const fullRows = type === 'chance-sheet' ? full.rows.map(row => {
       const modes = row.payment_modes && typeof row.payment_modes === 'object' ? row.payment_modes as Record<string, unknown> : {};
       return { ...row, ...Object.fromEntries(allMethods.map(method => [method, modes[method] ?? 0])) };
+    }) : type === 'cover-charges' ? full.rows.map(row => {
+      const stamp = (value: unknown) => value ? new Intl.DateTimeFormat('en-IN', {
+        dateStyle: 'medium', timeStyle: 'short', timeZone: selectedOutlet?.timezone ?? outlet?.timezone
+      }).format(new Date(String(value))) : '';
+      const history = Array.isArray(row.bill_history) ? row.bill_history.map(entry =>
+        `${entry.bill_number} · ₹${Number(entry.amount).toFixed(2)} · ${stamp(entry.applied_at)}` +
+        (entry.reversed_at ? ' · Reversed ' + stamp(entry.reversed_at) : '')).join('\n') : '';
+      return { ...row, issued_at: stamp(row.issued_at), expires_at: stamp(row.expires_at), bill_history: history };
     }) : full.rows;
     const exportColumns = type === 'chance-sheet'
       ? ['outlet','bill_number','date','time','sale','tax','cgst','sgst','total','rounding','grand',...allMethods,'status']
@@ -456,7 +465,7 @@ export function ReportsPage() {
       </Modal>}
     <div className="report-page-body">
       <div className="search-box report-type-search"><Search size={16} /><input type="search" aria-label="Find a report" placeholder="Find a report…" value={reportQuery} onChange={event => setReportQuery(event.target.value)} /></div>
-      <SectionPicker label="Report" value={type} choices={reportTypes.filter(t => t === type || reportLabel(t).toLowerCase().includes(reportQuery.trim().toLowerCase())).map(t => ({ value: t, label: reportLabel(t) }))} onChange={value => { results.clear(); setReportQuery(''); setType(value as ReportType); setPage(0); }} /><nav className="inventory-tabs report-type-tabs" role="tablist" aria-label="POS reports">{reportTypes.map(t => <button key={t} hidden={!!reportQuery && !reportLabel(t).toLowerCase().includes(reportQuery.trim().toLowerCase())} id={`pos-report-tab-${t}`} type="button" role="tab" aria-selected={t === type} aria-controls="pos-report-panel" className={t === type ? 'active' : ''} onClick={() => { results.clear(); setReportQuery(''); setType(t); setPage(0); }}><ReceiptText size={16} />{reportLabel(t)}</button>)}</nav>
+      <SectionPicker label="Report" value={type} choices={visibleReports.filter(t => t === type || reportLabel(t).toLowerCase().includes(reportQuery.trim().toLowerCase())).map(t => ({ value: t, label: reportLabel(t) }))} onChange={value => { results.clear(); setReportQuery(''); setType(value as ReportType); setPage(0); }} /><nav className="inventory-tabs report-type-tabs" role="tablist" aria-label="POS reports">{visibleReports.map(t => <button key={t} hidden={!!reportQuery && !reportLabel(t).toLowerCase().includes(reportQuery.trim().toLowerCase())} id={`pos-report-tab-${t}`} type="button" role="tab" aria-selected={t === type} aria-controls="pos-report-panel" className={t === type ? 'active' : ''} onClick={() => { results.clear(); setReportQuery(''); setType(t); setPage(0); }}><ReceiptText size={16} />{reportLabel(t)}</button>)}</nav>
       <section className="report-content" id="pos-report-panel" role="tabpanel" aria-labelledby={`pos-report-tab-${type}`}><ReturnToFilters target="pos-report-filters" /><div id="pos-report-filters" tabIndex={-1} className="card report-filters"><div><h2>{reportLabel(type)}</h2><p>{scopeName} · {range.from} — {range.to}{type === 'table-bills' ? ` · ${fromTime}–${toTime}` : ''}</p></div><label className="field report-outlet-filter"><span>Outlet</span><select aria-label="Report outlet" value={outletFilter} onChange={event => { setOutletFilter(event.target.value); setPage(0); }}><option value="ALL">All outlets</option>{availableOutlets.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><DateFilters value={range} onChange={value => { setRange(value); setPage(0); }} />
         {type === 'table-bills' && <div className="table-bill-filters"><label className="field"><span>Table</span><select aria-label="Table for bill report" value={tableId} onChange={event => { setTableId(event.target.value); setPage(0); }}><option value="">Choose a table</option>{tableOptions.map(item => <option key={item.table_id} value={item.table_id}>{item.table_section} · {item.table_name}{outletFilter === 'ALL' ? ` — ${item.outlet_name}` : ''}</option>)}</select></label><label className="field"><span>From time</span><input aria-label="From time" type="time" value={fromTime} onChange={event => { setFromTime(event.target.value); setPage(0); }} /></label><label className="field"><span>To time</span><input aria-label="To time" type="time" value={toTime} onChange={event => { setToTime(event.target.value); setPage(0); }} /></label></div>}
         <ResultSearch search={results} />
@@ -464,6 +473,7 @@ export function ReportsPage() {
       </div>
         {type === 'table-bills' && tablesState.error && <LoadError error={tablesState.error} retry={tablesState.reload} />}
         {action.feedback}{state.error ? <LoadError error={state.error} retry={state.reload} /> : state.loading ? <Loading text="Preparing your report…" /> : data && <>
+          {type === 'cover-charges' && <p className="muted">Dates filter by pass issue date. Redeemed and balance show current amounts after reversals. Expired balances cannot be used. Only the last six characters of each pass are shown.</p>}
           {type === 'payment-details' && <div className="card report-payment-card"><h3>Totals by payment mode</h3><PaymentModeChart payments={data.paymentModes ?? []} /></div>}
           {type === 'table-bills' && !tableId ? <Empty title="Choose a table" text="Select a table and date and time range to view its bills." /> : <>
           <div className="report-totals">{Object.entries(data.totals).map(([key, value]) => <div key={key}><span>{label(key)}</span><strong><ReportValue field={key} value={value} /></strong></div>)}</div>

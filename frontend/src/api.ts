@@ -1,5 +1,5 @@
 import { pcPrinting, type ClaimedJob, type PrintResult } from './pcPrinting';
-import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CreateOrder, CustomerPageContent, Dashboard, DateRange, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, TableBillOption, TableImportPreview, Tenant } from './types';
+import type { AddItem, Bill, BillChargeMaster, BillGroup, Branch, Catalog, CoverPass, CreateOrder, CustomerPageContent, Dashboard, DateRange, ID, Kot, MenuImportPreview, MenuImportRow, Order, Payment, PaymentQrTargets, PrintJob, PrintPolicy, Report, ReportType, RoutingPreview, Session, Settings, SetupInputs, SetupKind, Steward, TableBillOption, TableImportPreview, Tenant } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, public status = 0, public code = 'NETWORK_ERROR', public requestId?: string,
@@ -181,8 +181,11 @@ export const api = {
   deleteBillChargeMaster: (outletId: ID, id: ID) => request<{ status: 'DELETED' | 'DEACTIVATED' }>(`/settings/bill-charges/${id}${query({ outletId })}`, 'DELETE', {}),
   saveAndReprintBill: (id: ID, version: number, billing: BillOptions, expectedTotal: number) =>
     request<Bill>(`/bills/${id}/save-and-reprint`, 'POST', { version, ...billOptions(billing), expectedTotal }),
-  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: BillOptions) =>
-    request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? billOptions(billing) : {}) }),
+  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: BillOptions, coverPassCode?: string, coverPassAmount?: number) =>
+    request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? billOptions(billing) : {}), ...(coverPassCode ? { coverPassCode } : {}), ...(coverPassAmount !== undefined ? { coverPassAmount } : {}) }),
+  verifyCoverPass: (outletId: ID, code: string) => request<CoverPass>('/cover-passes/verify', 'POST', { outletId, code }),
+  coverPasses: (outletId: ID) => request<CoverPass[]>(`/cover-passes${query({ outletId })}`),
+  createCoverPass: (body: { outletId: ID; customerName: string; mobile: string; email?: string; amount: number; paymentMethod: string; expiresAt?: string }) => request<CoverPass>('/cover-passes', 'POST', body),
   correctBillPayment: (id: ID, version: number, payments: Payment[], reason: string, cashTendered?: number) =>
     request<Bill>(`/bills/${id}/correct-payment`, 'POST', { payment: { version, payments, cashTendered }, reason }),
   reverseBill: (id: ID, version: number, reason: string, refundReference: string, reopen: boolean) =>

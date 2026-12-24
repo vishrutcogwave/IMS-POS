@@ -67,8 +67,10 @@ public final class OperationsDtos {
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal cashTendered,
             @Pattern(regexp="AMOUNT|PERCENT") String discountType,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
-            @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges) {
-        public Settle(Integer version,List<Payment> payments,BigDecimal cashTendered) { this(version,payments,cashTendered,null,null,null); }
+            @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @Size(max=32) String coverPassCode,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal coverPassAmount) {
+        public Settle(Integer version,List<Payment> payments,BigDecimal cashTendered) { this(version,payments,cashTendered,null,null,null,null,null); }
     }
     public record CorrectPayment(@NotNull @Valid Settle payment, @NotBlank @Size(max=500) String reason) {}
     public record ReverseBill(@NotNull @Min(0) Integer version, @NotBlank @Size(max=500) String reason,

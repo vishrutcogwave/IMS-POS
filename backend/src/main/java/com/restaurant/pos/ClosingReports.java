@@ -19,8 +19,23 @@ final class ClosingReports {
         List<List<Object>> rows=new ArrayList<>();
         rows.add(List.of(header));book.put(name,rows);return rows;
     }
+    static List<Map<String,Object>> coverActivity(TenantJdbc db,UUID tenant,UUID branch,LocalDate date){
+        return db.list("""
+                select o.name,ev.kind,ev.method,sum(ev.amount) as amount
+                from cover_passes p join outlets o on o.tenant_id=p.tenant_id and o.id=p.outlet_id
+                cross join lateral (
+                    select 'Collection' as kind,p.payment_method as method,p.initial_amount as amount,p.created_at as stamp
+                    union all select 'Redemption','Cover pass',r.amount_applied,r.applied_at
+                        from cover_pass_redemptions r where r.tenant_id=p.tenant_id and r.cover_pass_id=p.id
+                    union all select 'Reversal','Cover pass',-r.amount_applied,r.reversed_at
+                        from cover_pass_redemptions r where r.tenant_id=p.tenant_id and r.cover_pass_id=p.id
+                ) ev where p.tenant_id=? and o.branch_id=? and ev.stamp is not null
+                    and pos_day(p.tenant_id,o.id,ev.stamp,o.timezone)=?
+                group by o.id,o.name,ev.kind,ev.method order by o.name,ev.kind,ev.method
+                """,tenant,branch,date);
+    }
     Snapshot capture(UUID tenant,UUID branch,LocalDate date,Map<String,Object> totals){
-        var info=db.one("select b.name,t.inventory_enabled from branches b join tenants t on t.id=b.tenant_id where b.tenant_id=? and b.id=?",tenant,branch);
+        var info=db.one("select b.name,t.inventory_enabled,t.cover_charges_enabled from branches b join tenants t on t.id=b.tenant_id where b.tenant_id=? and b.id=?",tenant,branch);
         String name=info.get("name").toString();
         Map<String,List<List<Object>>> cash=new LinkedHashMap<>(),stock=new LinkedHashMap<>();
         var summary=sheet(cash,"Summary","Branch",name);
@@ -61,6 +76,21 @@ final class ClosingReports {
         summary.add(List.of("Cancelled bills",totals.get("cancellations")));
         summary.add(List.of("All unpaid bills (count)",totals.get("unpaid_bills")));
         modes.forEach((key,value)->summary.add(List.of("Payment - "+key,value)));
+        // Disabling new passes must not hide money already recorded for this business day.
+        var activity=coverActivity(db,tenant,branch,date);
+        if(!activity.isEmpty() || Boolean.TRUE.equals(info.get("cover_charges_enabled"))){
+            var sheet=sheet(cash,"Cover activity","Outlet","Activity","Method","Amount");
+            var collected=BigDecimal.ZERO;
+            var redeemed=BigDecimal.ZERO;
+            for(var row:activity){
+                var value=amount(row.get("amount"));
+                sheet.add(List.of(row.get("name"),row.get("kind"),row.get("method"),value));
+                if("Collection".equals(row.get("kind"))) collected=collected.add(value);
+                else redeemed=redeemed.add(value);
+            }
+            summary.add(List.of("Cover pass collections",collected));
+            summary.add(List.of("Cover credit applied (net)",redeemed));
+        }
         var kitchen=sheet(stock,"Kitchen","Item","Unit","Opening","Purchases","Supplier returns","Consumption","Wastage","Other adjustments","Closing");
         var main=sheet(stock,"Main Bar","Item","Bottle ml","Opening bottles","Purchased","Supplier returns","Issued","Counter returns","Adjustments","Closing bottles");
         var counter=sheet(stock,"Bar Counter","Item","Bottle ml","Opening ml","Received bottles","Returned bottles","Consumed ml","Waste ml","Adjustment ml","Closing ml","Full bottles","Loose ml","Count");

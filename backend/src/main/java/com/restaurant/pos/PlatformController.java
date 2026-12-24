@@ -54,7 +54,7 @@ public class PlatformController {
             @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM-dd") LocalDate endsOn,
             Boolean inventoryEnabled,
             Boolean kdsEnabled,
-            Boolean qrOrderingEnabled) {}
+            Boolean qrOrderingEnabled, Boolean coverChargesEnabled) {}
     record DeleteRestaurant(@NotBlank @Size(max=64) String confirmSlug) {}
     record PaymentQrTargets(@Size(max=69) String upiId) {}
     record Subscription(@NotBlank @Size(max = 80) String plan,
@@ -66,7 +66,7 @@ public class PlatformController {
                         @NotBlank @Size(max = 500) String reason,
                         Boolean inventoryEnabled,
                         Boolean kdsEnabled,
-                        Boolean qrOrderingEnabled) {}
+                        Boolean qrOrderingEnabled, Boolean coverChargesEnabled) {}
 
     @PostMapping("/login")
     Map<String, String> login(@Valid @RequestBody Login credentials, HttpServletRequest request) {
@@ -97,7 +97,7 @@ public class PlatformController {
         }
         Instant expiry = input.endsOn() == null ? null : input.endsOn().plusDays(1).atStartOfDay(SUBSCRIPTION_ZONE).toInstant();
         var owner = new AuthDtos.Onboard(input.businessName(),input.slug(),input.name(),input.email(),input.password());
-        return Map.of("id", auth.provision(owner, input.maxBranches(), input.maxUsers(), input.startsOn(), expiry, Boolean.TRUE.equals(input.inventoryEnabled()), Boolean.TRUE.equals(input.kdsEnabled()), Boolean.TRUE.equals(input.qrOrderingEnabled())), "slug", input.slug());
+        return Map.of("id", auth.provision(owner, input.maxBranches(), input.maxUsers(), input.startsOn(), expiry, Boolean.TRUE.equals(input.inventoryEnabled()), Boolean.TRUE.equals(input.kdsEnabled()), Boolean.TRUE.equals(input.qrOrderingEnabled()), Boolean.TRUE.equals(input.coverChargesEnabled()) ? email : null), "slug", input.slug());
     }
 
     @GetMapping("/tenants")
@@ -106,7 +106,7 @@ public class PlatformController {
         return db.list("""
             select id, slug, name, subscription_plan as plan, subscription_status as status,
                    subscription_expires_at as expires_at, subscription_starts_on as starts_on,
-                   subscription_max_branches as max_branches, subscription_max_users as max_users, is_demo, inventory_enabled, kds_enabled, qr_ordering_enabled,
+                   subscription_max_branches as max_branches, subscription_max_users as max_users, is_demo, inventory_enabled, kds_enabled, qr_ordering_enabled, cover_charges_enabled,
                    case when subscription_expires_at<=now() then 'EXPIRED'
                         when subscription_status='SUSPENDED' then 'SUSPENDED'
                         when subscription_starts_on>(now() at time zone 'Asia/Kolkata')::date then 'SCHEDULED'
@@ -138,7 +138,7 @@ public class PlatformController {
                     "inventory_purchase_return_lines", "inventory_purchase_returns", "inventory_consumption_lines", "inventory_consumptions", "inventory_recipe_lines", "inventory_recipes",
                     "inventory_purchase_order_lines", "inventory_purchase_orders", "inventory_suppliers", "inventory_locations", "inventory_items",
                     "print_jobs", "print_pc_pairings", "print_pcs",
-                    "audit_log", "request_keys", "payments", "bill_adjustments", "bill_items", "kot_items",
+                    "audit_log", "request_keys", "cover_pass_redemptions", "cover_passes", "payments", "bill_adjustments", "bill_items", "kot_items",
                     // V43 links accepted QR order items back to their request lines.
                     // Remove order items first so the QR request-line FK cannot block deletion.
                     "order_items", "qr_request_lines", "qr_service_requests", "qr_guest_sessions", "table_qr_codes",
@@ -214,18 +214,19 @@ public class PlatformController {
             with previous as materialized (
                 select id, subscription_plan as plan, subscription_status as status,
                        subscription_expires_at as expires_at, subscription_starts_on as starts_on,
-                       subscription_max_branches as max_branches, subscription_max_users as max_users, inventory_enabled, kds_enabled, qr_ordering_enabled from tenants where id=? for update
+                       subscription_max_branches as max_branches, subscription_max_users as max_users, inventory_enabled, kds_enabled, qr_ordering_enabled, cover_charges_enabled from tenants where id=? for update
             ), changed as (
                 update tenants t
                 set subscription_plan=?, subscription_status=?, subscription_expires_at=?,
                     subscription_starts_on=?, subscription_max_branches=?, subscription_max_users=?,
                     inventory_enabled=coalesce(?,t.inventory_enabled),
                     kds_enabled=coalesce(?,t.kds_enabled),
-                    qr_ordering_enabled=coalesce(?,t.qr_ordering_enabled)
+                    qr_ordering_enabled=coalesce(?,t.qr_ordering_enabled),
+                    cover_charges_enabled=coalesce(?,t.cover_charges_enabled)
                 from previous p where t.id=p.id
                 returning t.id, t.subscription_plan as plan, t.subscription_status as status,
                           t.subscription_expires_at as expires_at, t.subscription_starts_on as starts_on,
-                          t.subscription_max_branches as max_branches, t.subscription_max_users as max_users, t.inventory_enabled, t.kds_enabled, t.qr_ordering_enabled
+                          t.subscription_max_branches as max_branches, t.subscription_max_users as max_users, t.inventory_enabled, t.kds_enabled, t.qr_ordering_enabled, t.cover_charges_enabled
             ), logged as (
                 insert into platform_subscription_history(tenant_id,operator_email,reason,previous_value,new_value)
                 select c.id, ?, ?, to_jsonb(p)-'id', to_jsonb(c)-'id'
@@ -233,7 +234,7 @@ public class PlatformController {
                 returning tenant_id
             )
             select c.* from changed c join logged l on l.tenant_id=c.id
-            """, id, value.plan().strip(), value.status(), expiry, value.startsOn(), value.maxBranches(), value.maxUsers(), value.inventoryEnabled(), value.kdsEnabled(), value.qrOrderingEnabled(), email, value.reason().strip());
+            """, id, value.plan().strip(), value.status(), expiry, value.startsOn(), value.maxBranches(), value.maxUsers(), value.inventoryEnabled(), value.kdsEnabled(), value.qrOrderingEnabled(), value.coverChargesEnabled(), email, value.reason().strip());
     }
 
     String session(String authorization) {

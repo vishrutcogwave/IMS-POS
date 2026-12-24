@@ -160,7 +160,7 @@ public class BusinessDayController {
     }
 
     private Map<String,Object> summary(UUID tenant,UUID branch,LocalDate date){
-        return db.one("""
+        var result=db.one("""
             with x as (select id from outlets where tenant_id=? and branch_id=?),
               d as (select pos_boundary(tenant_id,branch_id,business_date,'Asia/Kolkata') as opened_at,coalesce(closed_at,deadline) finish from branch_days where tenant_id=? and branch_id=? and business_date=?)
             select
@@ -176,6 +176,19 @@ public class BusinessDayController {
               count(*) filter(where created_at>=opened_at and created_at<finish and non_chargeable) nc_bills
             from bills cross join d where tenant_id=? and outlet_id in (select id from x)
             """,tenant,branch,tenant,branch,date,tenant,tenant,tenant,tenant,tenant,branch,tenant);
+        // Count historical collections even if the administrator disabled issuance during the day.
+        if(Boolean.TRUE.equals(db.one("""
+            select exists(select 1 from cover_passes p join outlets o on o.tenant_id=p.tenant_id and o.id=p.outlet_id
+                where p.tenant_id=? and o.branch_id=?) as has_passes
+            """,tenant,branch).get("has_passes"))){
+            var net=OperationsMoney.amount(result.get("collected"));
+            for(var row:ClosingReports.coverActivity(db,tenant,branch,date)){
+                var amount=OperationsMoney.amount(row.get("amount"));
+                net="Collection".equals(row.get("kind")) ? net.add(amount) : net.subtract(amount);
+            }
+            result.put("collected",net);
+        }
+        return result;
     }
 
     private void close(UUID tenant,UUID branch,LocalDate day,String staff,boolean automatic){

@@ -78,6 +78,30 @@ public class ReportService {
         String branchColumn=branchScoped ? "s.branch_name" : "null::text";
         String sql; List<String> columns; List<String> sums; String order;
         switch(type) {
+            case "cover-charges" -> {
+                CoverPassController.enabled(db,a);
+                // One row per issued pass. Keep the redeemable code out of reports and exports.
+                sql="""
+                    select p.id,p.customer_name,p.mobile,p.created_by as issued_by,
+                           p.initial_amount as collected,p.initial_amount-p.remaining_amount as redeemed,
+                           p.remaining_amount as balance,
+                           case when p.status='ACTIVE' and p.expires_at<=now() then 'EXPIRED' else p.status end as status,
+                           p.payment_method as method,right(p.pass_code,6) as pass_suffix,
+                           (select jsonb_agg(jsonb_build_object('bill_number',b.number,'amount',r.amount_applied,
+                                'applied_at',r.applied_at,'reversed_at',r.reversed_at) order by r.applied_at,r.id)
+                            from cover_pass_redemptions r join bills b on b.tenant_id=r.tenant_id and b.id=r.bill_id
+                            where r.tenant_id=p.tenant_id and r.cover_pass_id=p.id and b.outlet_id=p.outlet_id) as bill_history,
+                           p.created_at as issued_at,p.expires_at,p.email,o.name as outlet,br.name as branch
+                    from scope s join cover_passes p on p.tenant_id=s.tenant_id and p.outlet_id=s.outlet_id
+                    join outlets o on o.tenant_id=p.tenant_id and o.id=p.outlet_id
+                    join branches br on br.tenant_id=o.tenant_id and br.id=o.branch_id
+                    where p.created_at>=s.from_at and p.created_at<s.to_at
+                    """;
+                columns=List.of("customer_name","mobile","issued_by","collected","redeemed","balance","status",
+                    "method","pass_suffix","bill_history","issued_at","expires_at","email","outlet","branch");
+                sums=List.of("collected","redeemed","balance");
+                order="issued_at desc,id";
+            }
             case "daily-sales" -> {
                 sql="select pos_day(b.tenant_id,b.outlet_id,b.settled_at,s.tz)::text as date,count(*) as bill_count,sum(b.subtotal) as subtotal,sum(b.discount) as discount,sum(b.tax) as tax,sum(b.total) as total,round(avg(b.total),2) as average_bill"+paid+"group by pos_day(b.tenant_id,b.outlet_id,b.settled_at,s.tz)";
                 columns=List.of("date","bill_count","subtotal","discount","tax","total","average_bill"); sums=List.of("bill_count","subtotal","discount","tax","total"); order="date desc";

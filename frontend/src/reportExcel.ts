@@ -92,6 +92,14 @@ export async function downloadReportExcel(input: {
     styleHeader(summary.addRow(['Particular','Amount']));
     for (const [key,value] of Object.entries(input.totals)) summary.addRow([titleCase(key),plain(value)]);
     setWidths(sheet); setWidths(summary);
+    if (columns.includes('pass_suffix')) {
+      columns.forEach((key, index) => {
+        const col = sheet.getColumn(index + 1);
+        col.width = key === 'bill_history' ? 60 : ['issued_at','expires_at','email','customer_name','issued_by','branch','outlet'].includes(key) ? 30 : 17;
+        col.alignment = { vertical: 'top', wrapText: true };
+        if (['collected','redeemed','balance'].includes(key)) col.numFmt = '#,##0.00';
+      });
+    }
   }
   const filename = `${input.title.toLowerCase().replaceAll(/[^a-z0-9]+/g, '-')}-${input.from}-${input.to}.xlsx`;
   await save(workbook, filename);

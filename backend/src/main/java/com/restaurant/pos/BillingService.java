@@ -373,7 +373,32 @@ public class BillingService {
         Map<String,Object> settledBill=new LinkedHashMap<>(bill);
         for(String key:List.of("subtotal","discount","tax","total")) settledBill.put(key,totals.get(key));
         settledBill.put("extra_charges",charges);
-        PaymentAmounts amounts=validatePayments(settledBill,outlet,request);
+        BigDecimal coverPassDeduction = OperationsMoney.ZERO;
+        var allocations=new ArrayList<>(request.payments());
+        if (request.coverPassCode()!=null || request.coverPassAmount()!=null) {
+            CoverPassController.enabled(db,a);
+            if(Boolean.TRUE.equals(bill.get("non_chargeable")) || text(request.coverPassCode()).isBlank()
+                    || request.coverPassAmount()==null || request.coverPassAmount().signum()<=0
+                    || request.coverPassAmount().compareTo(OperationsMoney.amount(totals.get("total")))>0)
+                throw new ApiException(422,"Enter a valid cover pass and amount within the bill total.");
+            coverPassDeduction=OperationsMoney.money(request.coverPassAmount());
+            var pass=db.one("""
+                select id,remaining_amount from cover_passes where tenant_id=? and outlet_id=? and pass_code=?
+                and status='ACTIVE' and (expires_at is null or expires_at>clock_timestamp()) for update
+                """,a.tenantId(),outletId,request.coverPassCode().strip().toUpperCase(Locale.ROOT));
+            if (coverPassDeduction.compareTo(OperationsMoney.amount(pass.get("remaining_amount")))>0)
+                throw new ApiException(422,"Cover pass balance is insufficient.");
+            db.update("""
+                update cover_passes set remaining_amount=remaining_amount-?,
+                    status=case when remaining_amount=? then 'REDEEMED' else 'ACTIVE' end,
+                    redeemed_at=case when remaining_amount=? then now() end where tenant_id=? and id=?
+                """,coverPassDeduction,coverPassDeduction,coverPassDeduction,a.tenantId(),id(pass));
+            allocations.add(new OperationsDtos.Payment("Cover pass",coverPassDeduction,""));
+            db.update("insert into cover_pass_redemptions (tenant_id, id, cover_pass_id, bill_id, amount_applied) values (?, ?, ?, ?, ?)",
+                    a.tenantId(), UUID.randomUUID(), id(pass), billId, coverPassDeduction);
+        }
+
+        PaymentAmounts amounts=validatePayments(settledBill, outlet, request, coverPassDeduction);
         BigDecimal tender=amounts.tender(), change=amounts.change();
 
         // Validate receipt routing before any settlement or payment writes.
@@ -383,17 +408,23 @@ public class BillingService {
         for(String key:List.of("subtotal","discount","tax","total")) receipt.put(key,totals.get(key));
         receipt.put("extraCharges",charges);
         receipt.put("rounding",totals.get("round_off_amount"));
-        receipt.put("payments",printablePayments(request.payments(),outlet)); receipt.put("cashTendered",tender); receipt.put("change",change); receipt.put("billId",billId);
+        receipt.put("payments",printablePayments(allocations,outlet)); receipt.put("cashTendered",tender); receipt.put("change",change); receipt.put("billId",billId);
         savePricing(a,bill,pricing,false);
         printing.supersedePendingBillPreviews(a,outletId,billId,"Superseded by settled receipt");
-        for(OperationsDtos.Payment payment:request.payments()) db.update("insert into payments(id,tenant_id,bill_id,method,amount,reference) values(?,?,?,?,?,?)",UUID.randomUUID(),a.tenantId(),billId,payment.method(),OperationsMoney.money(payment.amount()),text(payment.reference()));
+        for(OperationsDtos.Payment payment:allocations) db.update("insert into payments(id,tenant_id,bill_id,method,amount,reference) values(?,?,?,?,?,?)",UUID.randomUUID(),a.tenantId(),billId,payment.method(),OperationsMoney.money(payment.amount()),text(payment.reference()));
         db.update("update bills set status='PAID',version=version+1,settled_at=now() where tenant_id=? and outlet_id=? and order_id=? and id=?",a.tenantId(),outletId,id(order),billId);
         var printJobs = new ArrayList<UUID>();
         for (var printer : printers) printJobs.add(id(printing.enqueue(a,outletId,id(printer),"BILL",billId,null,receipt,printAfterSettlement)));
         boolean allPaid=db.list("select id from bills where tenant_id=? and outlet_id=? and order_id=? and status='OPEN'",a.tenantId(),outletId,id(order)).isEmpty();
         db.update("update orders set status=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",allPaid?"SETTLED":"BILL_PENDING",a.tenantId(),outletId,id(order));
         if(allPaid) db.update("update qr_service_requests set status='COMPLETED',updated_at=now() where tenant_id=? and outlet_id=? and order_id=? and status='ACCEPTED' and request_type in ('ORDER','BILL')",a.tenantId(),outletId,id(order));
-        db.audit(a,outletId,"BILL_SETTLE","BILL",billId,"",Map.of("number",bill.get("number"),"order_id",id(order),"total",totals.get("total"),"discount",totals.get("discount"),"extra_charges_before",beforeCharges,"extra_charges",charges,"payments",request.payments(),"cash_tendered",tender,"change",change,"table_id",text(order.get("table_id"))));
+        Map<String,Object> audit=new LinkedHashMap<>();
+        audit.put("number",bill.get("number")); audit.put("order_id",id(order)); audit.put("total",totals.get("total"));
+        audit.put("discount",totals.get("discount")); audit.put("extra_charges_before",beforeCharges); audit.put("extra_charges",charges);
+        audit.put("payments",allocations); audit.put("cash_tendered",tender); audit.put("change",change);
+        audit.put("table_id",text(order.get("table_id")));
+        if(coverPassDeduction.signum()>0) audit.put("cover_pass_amount",coverPassDeduction);
+        db.audit(a,outletId,"BILL_SETTLE","BILL",billId,"",audit);
         var result = detail(a,billId);
         result.put("print_job_ids",printJobs);
         result.put("receipt_auto_printed",printAfterSettlement);
@@ -401,11 +432,12 @@ public class BillingService {
     }
     private record PaymentAmounts(BigDecimal tender, BigDecimal change) {}
 
-    private PaymentAmounts validatePayments(Map<String,Object> bill,Map<String,Object> outlet,OperationsDtos.Settle request) {
+    private PaymentAmounts validatePayments(Map<String,Object> bill,Map<String,Object> outlet,OperationsDtos.Settle request, BigDecimal coverPassDeduction) {
         List<?> allowed=(List<?>)outlet.get("payment_methods");
-        BigDecimal allocated=OperationsMoney.ZERO,cash=OperationsMoney.ZERO;
+        BigDecimal allocated=OperationsMoney.money(coverPassDeduction);
+        BigDecimal cash=OperationsMoney.ZERO;
         for(OperationsDtos.Payment payment:request.payments()) {
-            if(!allowed.contains(payment.method())) throw new ApiException(422,"Payment method is not configured for this branch: "+payment.method());
+            if("Cover pass".equals(payment.method()) || !allowed.contains(payment.method())) throw new ApiException(422,"Payment method is not configured for this branch: "+payment.method());
             if("CARD".equals(payment.method()) && text(payment.reference()).isBlank()) throw new ApiException(422,"CARD payments require an external confirmation reference");
             BigDecimal amount=OperationsMoney.money(payment.amount()); if(amount.signum()<=0) throw new ApiException(422,"Payment allocation must be positive");
             allocated=allocated.add(amount); if("CASH".equals(payment.method())) cash=cash.add(amount);
@@ -425,26 +457,34 @@ public class BillingService {
         version(bill,payment.version());
         if(!"PAID".equals(bill.get("status"))) throw new ApiException(409,"Select a paid bill to correct its recorded payment.");
         UUID outlet=id(bill.get("outlet_id"));
-        PaymentAmounts amounts=validatePayments(bill,support.outlet(a,outlet),payment);
+        if(payment.coverPassCode()!=null || payment.coverPassAmount()!=null)
+            throw new ApiException(422,"Reverse the settlement to change a cover pass.");
+        var corrected=new ArrayList<>(payment.payments());
+        var cover=OperationsMoney.amount(db.one("""
+            select coalesce(sum(amount_applied),0) as amount from cover_pass_redemptions
+            where tenant_id=? and bill_id=? and reversed_at is null
+            """,a.tenantId(),billId).get("amount"));
+        if(cover.signum()>0) corrected.add(new OperationsDtos.Payment("Cover pass",cover,""));
+        PaymentAmounts amounts=validatePayments(bill,support.outlet(a,outlet),payment,cover);
         boolean printAfterSettlement=printing.autoPrint(a,outlet,"receipt_after_settlement");
         var printers=printing.receiptPrinters(a,outlet);
         var original=printing.currentBillReceipt(a,outlet,billId);
         var receipt=object(original.get("payload"));
         Object previous=receipt.get("payments");
-        db.update("update payments set reversed_at=now(),reversal_reason=? where tenant_id=? and bill_id=? and reversed_at is null",
+        db.update("update payments set reversed_at=now(),reversal_reason=? where method<>'Cover pass' and tenant_id=? and bill_id=? and reversed_at is null",
                 request.reason(),a.tenantId(),billId);
         for(var row:payment.payments()) db.update("insert into payments(id,tenant_id,bill_id,method,amount,reference) values(?,?,?,?,?,?)",
                 UUID.randomUUID(),a.tenantId(),billId,row.method(),OperationsMoney.money(row.amount()),text(row.reference()));
         db.update("update bills set version=version+1 where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,billId);
         receipt.put("title","CORRECTED RECEIPT");
         receipt.put("billVersion",payment.version()+1);
-        receipt.put("payments",printablePayments(payment.payments(),support.outlet(a,outlet)));
+        receipt.put("payments",printablePayments(corrected,support.outlet(a,outlet)));
         receipt.put("cashTendered",amounts.tender());
         receipt.put("change",amounts.change());
         printing.supersedePendingBillReceipts(a,outlet,billId,"Superseded by corrected payment receipt");
         for(var printer:printers) printing.enqueue(a,outlet,id(printer),"BILL",billId,id(original),receipt,printAfterSettlement);
         db.audit(a,outlet,"BILL_PAYMENT_CORRECT","BILL",billId,request.reason(),Map.of("previousPayments",previous,
-                "payments",payment.payments(),"previousReceiptJob",id(original),"cashTendered",amounts.tender(),"change",amounts.change()));
+                "payments",corrected,"previousReceiptJob",id(original),"cashTendered",amounts.tender(),"change",amounts.change()));
         var result=detail(a,billId);
         result.put("receipt_auto_printed",printAfterSettlement);
         return result;
@@ -490,6 +530,14 @@ public class BillingService {
             }
         }
         var receipt=printing.currentBillReceipt(a,outlet,billId);
+        db.update("""
+            with restored as (
+                update cover_pass_redemptions set reversed_at=now()
+                where tenant_id=? and bill_id=? and reversed_at is null returning cover_pass_id,amount_applied
+            )
+            update cover_passes p set remaining_amount=p.remaining_amount+r.amount_applied,
+                status='ACTIVE',redeemed_at=null from restored r where p.tenant_id=? and p.id=r.cover_pass_id
+            """,a.tenantId(),billId,a.tenantId());
         if(request.reopen()) {
             db.update("update payments set reversed_at=now(),reversal_reason=?,refund_reference=? where tenant_id=? and bill_id=? and reversed_at is null",
                     request.reason(),text(request.refundReference()).strip(),a.tenantId(),billId);
@@ -608,6 +656,10 @@ public class BillingService {
         List<Map<String,Object>> priced=OperationsMoney.price(snapshots,OperationsMoney.amount(bill.get("discount")));
         List<Map<String,Object>> charges=repriceCharges(priced,objects(bill.get("extra_charges")));
         Map<String,Object> totals=totalsWithCharges(priced,charges,Boolean.TRUE.equals(bill.get("rounding_enabled")));
+        if("PAID".equals(status) && !db.list("""
+            select id from cover_pass_redemptions where tenant_id=? and bill_id=? and reversed_at is null and amount_applied>?
+            """,a.tenantId(),billId,totals.get("total")).isEmpty())
+            throw new ApiException(409,"Reverse the payment before reducing the bill below its cover credit.");
         if(Boolean.TRUE.equals(bill.get("non_chargeable")) && priced.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable"))))
             throw new ApiException(422,"An NC bill can only contain non-chargeable items.");
         Map<String,Object> before=Map.of("subtotal",bill.get("subtotal"),"discount",bill.get("discount"),"tax",bill.get("tax"),"total",bill.get("total"),"items",beforeRows.stream().map(r -> r.get("snapshot")).toList());

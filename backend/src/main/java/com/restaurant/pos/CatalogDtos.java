@@ -11,9 +11,9 @@ public final class CatalogDtos {
     public record Business(@NotBlank @Size(max=160) String name,
             @NotNull @Size(max=2000) String receiptAddress, @NotNull @Size(max=80) String taxNumber,
             @NotNull @Size(max=40) String phone, @NotNull @Size(max=1000) String receiptFooter,
-            Boolean roundOffEnabled) {
+            Boolean roundOffEnabled, Boolean coverChargesEnabled) {
         public Business(String name,String receiptAddress,String taxNumber,String phone,String receiptFooter) {
-            this(name,receiptAddress,taxNumber,phone,receiptFooter,null);
+            this(name,receiptAddress,taxNumber,phone,receiptFooter,null,null);
         }
     }
     public record Branch(@NotBlank @Size(max=120) String name, @NotNull @Size(max=2000) String address) {}

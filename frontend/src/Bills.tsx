@@ -7,7 +7,7 @@ import { categoryGroupIds, itemCategoryIds } from './types';
 import { discountInputMaximum, discountLimitAmount, discountLimitText, discountShares } from './discount';
 import { qrSvgData } from './qrCode';
 import { brandTitle } from './Brand';
-import type { Bill, BillChargeMaster, BillExtraCharge, MenuItem, Outlet, Payment } from './types';
+import type { Bill, BillChargeMaster, BillExtraCharge, CoverPass, MenuItem, Outlet, Payment } from './types';
 import { activeLine, Badge, Button, cents, CheckField, dateTime, Empty, Field, itemName, label, LoadError, Loading, Modal, number, PageHeader, PaginatedRows, ReasonDialog, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
 const paymentLabel = (method: string, outlet?: Pick<Outlet, 'payment_method_labels'>) => outlet?.payment_method_labels?.[method] || label(method);
@@ -82,7 +82,7 @@ function BillDialog({ id, initialSettle = false, onClose, onChanged }: { id: str
   if (bill && mode === 'modify') return <Modal title="Modify bill" subtitle={`Bill #${bill.bill_number}`} onClose={closeAction}>
     <div className="bill-dialog-actions">
       {(bill.order?.service_mode !== 'OPEN_BILL' || can('OPEN_BILL')) && can('BILL') && can('BILL_MODIFY') && can('CANCEL') && <Button className="secondary" onClick={() => setMode('edit-items')}>Add or remove items</Button>}
-      {!bill.non_chargeable && <Button className="secondary" onClick={() => setMode(bill.status === 'PAID' ? 'correct-payment' : 'settle')}>{bill.status === 'PAID' ? 'Correct payment mode' : 'Choose payment mode'}</Button>}
+      {!bill.non_chargeable && !(bill.status === 'PAID' && bill.payments?.some(p => p.method === 'Cover pass' && cents(p.amount) === cents(bill.total))) && <Button className="secondary" onClick={() => setMode(bill.status === 'PAID' ? 'correct-payment' : 'settle')}>{bill.status === 'PAID' ? 'Correct payment mode' : 'Choose payment mode'}</Button>}
       {bill.status !== 'PAID' && can('DISCOUNT') && can('BILL_MODIFY') && can('CANCEL') && <Button className="secondary" onClick={() => setMode('discount')}>Change discount</Button>}
     </div>
   </Modal>;
@@ -317,26 +317,59 @@ function SettlementDialog({ bill, onClose, onSaved, onReprinted, onConflict, cor
   const currentDueCents = correction ? cents(bill.total) : bill.non_chargeable ? 0 :
     bill.rounding_enabled ? Math.floor((exactDueCents + 50) / 100) * 100 : exactDueCents;
   const currentDue = currentDueCents / 100;
-  const zeroBill = !correction && currentDueCents === 0;
+  const previousCover = correction ? number(bill.payments?.find(p => p.method === 'Cover pass')?.amount ?? 0) : 0;
+  const lookup = useRef(0);
   const billing = { discountType, discountValue: rawDiscount, extraChargeIds: charges.map(charge => charge.masterId) };
   const first = methods.includes('CASH') ? 'CASH' : methods[0] || '';
-  const originalPayments = correction && !!bill.payments?.length ? bill.payments : undefined;
+  const originalPayments = correction && !!bill.payments?.length ? bill.payments.filter(p => p.method !== 'Cover pass') : undefined;
   const [rows, setRows] = useState<Payment[]>(originalPayments ?? [{ method: first, amount: number(bill.total), reference: '' }]);
   const initialCash = originalPayments?.filter(row => row.method === 'CASH').reduce((sum, row) => sum + number(row.amount), 0);
   const [tendered, setTendered] = useState(initialCash ? String(initialCash + number(bill.change ?? 0)) : first === 'CASH' ? String(bill.total) : '');
+  const [coverPassCode, setCoverPassCode] = useState('');
+  const [coverPassAmount, setCoverPassAmount] = useState('');
+  const [coverPassInfo, setCoverPassInfo] = useState<CoverPass | null>(null);
+  const [coverPassError, setCoverPassError] = useState('');
+  const [verifyingPass, setVerifyPass] = useState(false);
+
+  async function verifyCoverPass() {
+    if (!coverPassCode.trim()) return;
+    const attempt = ++lookup.current;
+    setVerifyPass(true);
+    setCoverPassError('');
+    try {
+      const pass = await api.verifyCoverPass(outletId, coverPassCode.trim());
+      if (attempt !== lookup.current) return;
+      setCoverPassInfo(pass);
+      setCoverPassAmount(String(Math.min(number(pass.remaining_amount), currentDue)));
+    } catch (e: any) {
+      if (attempt !== lookup.current) return;
+      setCoverPassError(e.message || 'Invalid or exhausted cover pass.');
+      setCoverPassInfo(null);
+    } finally {
+      if (attempt === lookup.current) setVerifyPass(false);
+    }
+  }
+
+  const passDeduction = coverPassInfo ? number(coverPassAmount || 0) : 0;
+  const passValid = !coverPassCode.trim() || (!!coverPassInfo && session.tenant.cover_charges_enabled &&
+    passDeduction > 0 && passDeduction <= Math.min(currentDue, number(coverPassInfo.remaining_amount)) &&
+    /^\d+(?:\.\d{1,2})?$/.test(coverPassAmount));
+  const effectiveDue = (currentDueCents - cents(previousCover + (passValid ? passDeduction : 0))) / 100;
+  const zeroBill = effectiveDue === 0 && (!correction || previousCover > 0);
   const [reason, setReason] = useState(''); const [confirmed, setConfirmed] = useState(false); const action = useAction(onConflict);
+
   useEffect(() => {
     if (!correction && rows.length === 1) {
-      setRows(current => current.length === 1 ? [{ ...current[0], amount: currentDue.toFixed(2) }] : current);
-      if (rows[0]?.method === 'CASH') setTendered(currentDue.toFixed(2));
+      setRows(current => current.length === 1 ? [{ ...current[0], amount: effectiveDue.toFixed(2) }] : current);
+      if (rows[0]?.method === 'CASH') setTendered(effectiveDue.toFixed(2));
     }
-  }, [currentDue, correction]);
-  const allocated = rows.reduce((sum, r) => sum + cents(r.amount), 0); const cash = rows.filter(r => r.method === 'CASH').reduce((sum, r) => sum + cents(r.amount), 0); const remaining = cents(currentDue) - allocated; const hasCard = rows.some(r => r.method === 'CARD'); const tenderedCents = tendered === '' ? 0 : cents(tendered);
-  const valid = rows.length > 0 && remaining === 0 && rows.every(r => methods.includes(r.method) && Number.isFinite(number(r.amount)) && (cents(currentDue) === 0 ? number(r.amount) >= 0 : number(r.amount) > 0) && (r.method !== 'CARD' || !!r.reference?.trim())) && (!cash || tendered !== '' && tenderedCents >= cash) && (!hasCard || confirmed) && discountWithinLimit;
+  }, [effectiveDue, correction]);
+  const allocated = rows.reduce((sum, r) => sum + cents(r.amount), 0); const cash = rows.filter(r => r.method === 'CASH').reduce((sum, r) => sum + cents(r.amount), 0); const remaining = cents(effectiveDue) - allocated; const hasCard = rows.some(r => r.method === 'CARD'); const tenderedCents = tendered === '' ? 0 : cents(tendered);
+  const valid = rows.length > 0 && remaining === 0 && rows.every(r => methods.includes(r.method) && Number.isFinite(number(r.amount)) && (cents(effectiveDue) === 0 ? number(r.amount) >= 0 : number(r.amount) > 0) && (r.method !== 'CARD' || !!r.reference?.trim())) && (!cash || tendered !== '' && tenderedCents >= cash) && (!hasCard || confirmed) && discountWithinLimit;
   const edit = (index: number, patch: Partial<Payment>) => { setRows(list => list.map((p, i) => i === index ? { ...p, ...patch } : p)); setConfirmed(false); };
   const canReprint = !!onReprinted && bill.status === 'OPEN' && !bill.non_chargeable && !correction &&
     can('BILL') && can('BILL_MODIFY') && can('PRINT_BILL');
-  const canSubmit = !action.blocked && discountWithinLimit && (zeroBill || valid) && (!correction || reason.trim().length >= 3);
+  const canSubmit = !verifyingPass && passValid && !action.blocked && discountWithinLimit && (zeroBill || valid) && (!correction || reason.trim().length >= 3);
   const [printing, setPrinting] = useState(false);
   function adjustmentChanged() {
     action.clear();
@@ -365,7 +398,7 @@ function SettlementDialog({ bill, onClose, onSaved, onReprinted, onConflict, cor
     const payments = zeroBill ? [] : rows.map(r => ({ method: r.method, amount: number(r.amount), reference: r.reference?.trim() || '' }));
     const cashTendered = !zeroBill && cash ? number(tendered) : undefined;
     onSaved(await (correction ? api.correctBillPayment(bill.id, bill.version, payments, reason.trim(), cashTendered)
-      : api.settle(bill.id, bill.version, payments, cashTendered, billing)));
+      : api.settle(bill.id, bill.version, payments, cashTendered, billing, coverPassCode.trim() || undefined, passDeduction || undefined)));
   }
   const title = correction ? 'Correct recorded payment' : bill.non_chargeable ? 'Complete NC bill' : 'Settle bill';
   return <Modal title={title} subtitle={`Bill #${bill.bill_number}`} onClose={onClose} wide noClose={action.busy}>
@@ -387,6 +420,19 @@ function SettlementDialog({ bill, onClose, onSaved, onReprinted, onConflict, cor
               onChange={e => setDiscountValue(e.target.value)} />
           </Field>
         </div> : <p>Discount {format(bill.discount)}. This login cannot change the discount.</p>}
+        {session.tenant.cover_charges_enabled && <div className="form-grid cover-pass-integration">
+          <Field label="Cover pass / Advance code">
+            <div className="cover-pass-row">
+              <input maxLength={32} autoComplete="off" value={coverPassCode} onChange={e => { lookup.current++; setVerifyPass(false); setCoverPassAmount(''); setCoverPassCode(e.target.value); setCoverPassInfo(null); setCoverPassError(''); }} placeholder="e.g. CP-123456" />
+              <Button type="button" className="subtle" busy={verifyingPass} disabled={verifyingPass || !coverPassCode.trim()} onClick={() => void verifyCoverPass()}>Verify</Button>
+            </div>
+          </Field>
+          {coverPassInfo && <Field label={`Amount to redeem (max ${format(Math.min(number(coverPassInfo.remaining_amount), currentDue))})`}>
+            <input type="number" step="0.01" min="0.01" max={Math.min(number(coverPassInfo.remaining_amount), currentDue)} value={coverPassAmount} onChange={e => setCoverPassAmount(e.target.value)} />
+          </Field>}
+          {coverPassError && <div className="notice error" role="alert">{coverPassError}</div>}
+          {coverPassInfo && <div className="notice info">Cover pass for <strong>{coverPassInfo.customer_name}</strong> · Available balance {format(coverPassInfo.remaining_amount)}{passDeduction > 0 ? ` · Redeeming ${format(passDeduction)}` : ''}</div>}
+        </div>}
         <div className="charge-picker">
           <Field label="Add service charge">
             <select value={chargeToAdd} onChange={e => setChargeToAdd(e.target.value)}>
@@ -412,7 +458,8 @@ function SettlementDialog({ bill, onClose, onSaved, onReprinted, onConflict, cor
         </div>}
         {!discountWithinLimit && <div className="notice error">Enter a discount between 0 and {discountType === 'PERCENT' ? maximum + '%' : format(maximum)} with up to two decimal places.</div>}
       </section>}
-      {zeroBill ? <p>Complete this zero-amount bill to close it without collecting payment.</p> : <>
+      {(previousCover > 0 || passValid && passDeduction > 0) && <p role="status">Cover pass {format(previousCover || passDeduction)} · Remaining to collect {format(effectiveDue)}</p>}
+      {zeroBill ? <p>{currentDue ? 'Fully covered. No additional payment required.' : 'Complete this zero-amount bill to close it without collecting payment.'}</p> : <>
               <div className="section-heading"><h3>Payment allocation</h3><button className="text-button" type="button" disabled={!methods.length} onClick={() => { setRows(r => [...r, { method: methods[0], amount: Math.max(0, remaining / 100), reference: '' }]); setConfirmed(false); }}><Plus size={15} />Add payment</button></div>{!methods.length && <div className="notice error">No payment methods are configured for this outlet.</div>}{rows.map((row, i) => <div className="payment-allocation" key={i}><div className="payment-row"><Field label={`Payment ${i + 1}`}><select value={row.method} onChange={e => edit(i, { method: e.target.value, reference: '' })} required><option value="" disabled>Select method</option>{methods.map(m => <option key={m} value={m}>{paymentLabel(m, bill.outlet || outlet)}</option>)}</select></Field><Field label="Amount"><input type="number" min={cents(currentDue) === 0 ? 0 : 0.01} step="0.01" required value={row.amount} onChange={e => edit(i, { amount: e.target.value })} /></Field><Field label={row.method === 'CARD' ? 'Card confirmation reference *' : row.method === 'UPI' ? 'UPI reference (optional)' : 'Reference (optional)'}><input value={row.reference || ''} onChange={e => edit(i, { reference: e.target.value })} required={row.method === 'CARD'} placeholder={row.method === 'UPI' ? 'UTR / transaction reference (optional)' : row.method === 'CARD' ? 'Terminal approval reference' : 'Reference (optional)'} /></Field><button className="icon-button" type="button" disabled={rows.length === 1} aria-label={`Remove payment ${i + 1}`} onClick={() => { setRows(r => r.filter((_, n) => n !== i)); setConfirmed(false); }}><Trash2 size={17} /></button></div></div>)}<div className={`allocation-balance ${remaining === 0 ? 'balanced' : ''}`}><span>{remaining < 0 ? 'Over-allocated' : 'Remaining to allocate'}</span><strong>{format(Math.abs(remaining) / 100)}</strong></div>{cash > 0 && <div className="cash-panel"><Field label="Cash tendered by guest"><input type="number" min={cash / 100} step="0.01" required value={tendered} onChange={e => setTendered(e.target.value)} /></Field><div><small>Expected cash change</small><strong>{format(Math.max(0, tenderedCents - cash) / 100)}</strong><small>Final change is confirmed by the server.</small></div></div>}{hasCard && <div className="manual-confirmation"><div><ShieldCheck size={21} /><div><strong>Card payment confirmation required</strong><p>Verify each Card payment on the terminal. Card references and this checkbox are required. UPI and Cash references are optional.</p></div></div><CheckField label="I have verified that every Card payment above was successfully received outside the POS." checked={confirmed} onChange={setConfirmed} /></div>}{correction && <Field label="Required audit reason"><textarea value={reason} onChange={e => setReason(e.target.value)} minLength={3} maxLength={500} required /></Field>}
       </>}
       </fieldset>
@@ -427,7 +474,7 @@ function SettlementDialog({ bill, onClose, onSaved, onReprinted, onConflict, cor
         <Printer size={17} />Save &amp; Bill Reprint
       </Button>}
       <Button type="submit" form="settle-bill" busy={action.busy && !printing} disabled={!canSubmit}>
-        <Check size={17} />{correction ? 'Save payment correction' : zeroBill ? 'Complete bill' : `Record ${format(currentDue)} payment`}
+        <Check size={17} />{correction ? 'Save payment correction' : zeroBill ? 'Complete bill' : `Record ${format(effectiveDue)} payment`}
       </Button>
     </div>
   </Modal>;
@@ -436,16 +483,17 @@ function PaidReversalDialog({ bill, reopen, onClose, onSaved }: {
   bill: Bill; reopen: boolean; onClose: () => void; onSaved: (bill: Bill) => void;
 }) {
   const format = useMoney();
+  const cover = number(bill.payments?.find(p => p.method === 'Cover pass')?.amount ?? 0);
   const [reference, setReference] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   return <ReasonDialog title={bill.non_chargeable ? 'Void NC bill' : reopen ? 'Reverse payment and edit items' : 'Cancel paid bill'}
-    text={bill.non_chargeable ? (reopen ? 'Void the NC bill and reopen the order for item changes.' : 'The voided NC bill will stay in bill history.') : `Record a completed refund of ${format(bill.total)}. ${reopen ? 'The full refund is recorded, then the same bill number is reopened for item changes.' : 'The cancelled bill and original payment remain in history.'}`}
+    text={cover > 0 && cover === number(bill.total) ? `Return ${format(cover)} to the original cover pass with its existing expiry. No external payment to refund.` : bill.non_chargeable ? (reopen ? 'Void the NC bill and reopen the order for item changes.' : 'The voided NC bill will stay in bill history.') : `Record a completed refund of ${format(number(bill.total) - cover)}. ${cover ? format(cover) + ' will return to the original cover pass with its existing expiry.' : ''} ${reopen ? 'The full refund is recorded, then the same bill number is reopened for item changes.' : 'The cancelled bill and original payment remain in history.'}`}
     danger onClose={onClose} onConfirm={async reason => {
       if (!bill.non_chargeable && (!confirmed || !reference.trim())) throw new Error('Confirm the full refund and enter its reference.');
       onSaved(await api.reverseBill(bill.id, bill.version, reason, reference.trim(), reopen));
     }}>
-    {!bill.non_chargeable && <><Field label="Refund reference"><input value={reference} onChange={e => { setReference(e.target.value); setConfirmed(false); }} maxLength={160} required /></Field>
-    <CheckField label="I confirm the full refund was completed outside the POS." checked={confirmed} onChange={setConfirmed} /></>}
+    {!bill.non_chargeable && <><Field label={cover === number(bill.total) && cover > 0 ? 'Cover reversal reference' : 'Refund reference'}><input value={reference} onChange={e => { setReference(e.target.value); setConfirmed(false); }} maxLength={160} required /></Field>
+    <CheckField label={cover ? "I confirm the cover reversal and any external refund." : "I confirm the full refund was completed outside the POS."} checked={confirmed} onChange={setConfirmed} /></>}
   </ReasonDialog>;
 }
 function ModifyBillDialog({ bill, onClose, onSaved }: { bill: Bill; onClose: () => void; onSaved: (bill: Bill) => void }) {

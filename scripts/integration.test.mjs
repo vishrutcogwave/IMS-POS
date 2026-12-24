@@ -1801,6 +1801,88 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       await ok(a, `/settings/categories/${categoryA.id}`, { ...categoryInput, groupIds: [categoryA.group_id] }, 'PUT');
     }
   });
+  await t.test('Cover pass isolation, disabled guard, retry, rollback, partial/full use, correction and reversal', async () => {
+    const path='/cover-passes';
+    const sale={outletId:outlet.id, customerName:'Local cover', mobile:'9999999999',amount:150,paymentMethod:'CASH'};
+    const admin=await ok(null,'/platform/login',{email:env.APP_PLATFORM_ADMIN_EMAIL,password:env.APP_PLATFORM_ADMIN_PASSWORD});
+    const authorization={Authorization:'Bearer '+admin.token};
+    const tenant=a.data.tenant;
+    const platformPath='/platform/tenants/'+tenant.id;
+    const toggle=async enabled=>{
+      const result=await ok(null,platformPath,{plan:'Standard',status:'ACTIVE',reason:'Cover access QA',coverChargesEnabled:enabled},'PUT',authorization);
+      assert.equal(result.cover_charges_enabled,enabled);
+      assert.equal((await ok(a,'/auth/me')).tenant.cover_charges_enabled,enabled);
+      denied(await request(a,'/settings/business',{name:tenant.name,receiptAddress:'',taxNumber:'',phone:'',receiptFooter:'',coverChargesEnabled:!enabled},'PATCH'),[403]);
+      assert.equal((await ok(a,'/auth/me')).tenant.cover_charges_enabled,enabled);
+      assert.equal((await ok(b,'/auth/me')).tenant.cover_charges_enabled,b.data.tenant.cover_charges_enabled);
+    };
+    assert.equal(a.data.tenant.cover_charges_enabled,false);
+    const coverReport='/reports/cover-charges?outletId='+outlet.id+'&from=2022-01-01&to=2031-12-31';
+    denied(await request(a,coverReport),[403]);
+    denied(await request(a,platformPath,{plan:'Standard',status:'ACTIVE',reason:'Owner cannot grant',coverChargesEnabled:true},'PUT'),[401]);
+    denied(await request(a,path,sale),[403]);
+    denied(await request(a,path+'?outletId='+outlet.id),[403]);
+    await toggle(true);
+    try {
+      for(const invalid of [{amount:0},{amount:1.001},{paymentMethod:'invalid'},{expiresAt:'2020-01-01T00:00:00Z'}])
+        denied(await request(a,path,{...sale,...invalid}),[400,422]);
+      const headers={'Idempotency-Key':crypto.randomUUID()};
+      const pass=await ok(a,path,sale,'POST',headers);
+      assert.equal((await ok(a,path,sale,'POST',headers)).id,pass.id);
+      const lookup={outletId:outlet.id,code:pass.pass_code};
+      const verify=()=>ok(a,path+'/verify',lookup);
+      denied(await request(b,path+'/verify',lookup));
+      denied(await request(a,path+'/verify',{...lookup,outletId:secondOutlet.id}),[404]);
+      const make=()=>ok(a,'/open-bills',{outletId:outlet.id,items:[{name:'Cover dinner',quantity:1,rate:100}]});
+      const bill=await make();
+      const url='/bills/'+bill.id;
+      const body={version:bill.version,payments:[{method:'CASH',amount:50}],coverPassCode:pass.pass_code,coverPassAmount:50};
+      await toggle(false);
+      denied(await request(a,url+'/settle',body),[403]);
+      denied(await request(a,path+'/verify',lookup),[403]);
+      denied(await request(a,path,sale,'POST',headers),[403]);
+      denied(await request(a,coverReport),[403]);
+      denied(await request(a,coverReport.replace('cover-charges?', 'cover-charges/export?')),[403]);
+      await toggle(true);
+      for (const patch of [{payments:[]},{coverPassAmount:0},{coverPassAmount:101},{coverPassAmount:null},{payments:[{method:'Cover pass',amount:50}]}])
+        denied(await request(a,url+'/settle',{...body,...patch}),[422]);
+      assert.equal(Number((await verify()).remaining_amount),150);
+      const first=await ok(a,url+'/settle',body);
+      assert.equal(Number(first.balance_due),0);
+      assert.equal(first.payments.length,2);
+      const corrected=await ok(a,url+'/correct-payment',{payment:{version:first.version,payments:[{method:'CASH',amount:50}]},reason:'Cover correction'});
+      assert.equal(corrected.payments.length,2);
+      const next=await make();
+      const paid=await ok(a,'/bills/'+next.id+'/settle',{...body,version:next.version,payments:[],coverPassAmount:100});
+      assert.equal(Number(paid.balance_due),0);
+      assert.equal(paid.receipt.payments[0].method,'Cover pass');
+      denied(await request(a,path+'/verify',lookup),[404]);
+      await ok(a,url+'/reverse',{version:corrected.version,reopen:false,reason:'Reverse cover test',refundReference:'TEST'});
+      assert.equal(Number((await verify()).remaining_amount),50);
+      const ledger=await ok(a,coverReport+'&search=Local%20cover');
+      assert.equal(ledger.totalElements,1);
+      assert.equal(Number(ledger.totals.collected),150);
+      assert.equal(Number(ledger.totals.redeemed),100);
+      assert.equal(Number(ledger.totals.balance),50);
+      assert.equal(ledger.rows[0].mobile,sale.mobile);
+      assert.ok(ledger.rows[0].issued_by);
+      assert.equal(ledger.rows[0].bill_history.length,2);
+      assert.equal(ledger.rows[0].bill_history.filter(r=>r.reversed_at).length,1);
+      assert.ok(!JSON.stringify(ledger).includes(pass.pass_code));
+      assert.equal((await ok(a,coverReport.replace(outlet.id,secondOutlet.id))).totalElements,0);
+      const race=await Promise.all([make(),make()]);
+      const results=await Promise.all(race.map(row=>request(a,'/bills/'+row.id+'/settle',{...body,version:row.version})));
+      assert.equal(results.filter(r=>r.status===200).length,1);
+      const loser=results.findIndex(r=>r.status!==200);
+      denied(results[loser],[404,409,422]);
+      await ok(a,'/bills/'+race[loser].id+'/cancel',{version:race[loser].version,reason:'Race cleanup'});
+      denied(await request(a,path+'/verify',lookup),[404]);
+    } finally {
+      await toggle(false);
+      await ok(null,'/platform/logout',{},'POST',authorization);
+    }
+  });
+
   await t.test('Open Bill bypasses KOT, respects permissions, edits, settles, reports and cancels', async () => {
     const endpoint = '/open-bills';
     const body = { outletId: outlet.id, customerName: 'Manual sale', customerPhone: '9999999999',
@@ -1926,6 +2008,7 @@ test('Platform administrator controls access and audits subscriptions without te
   const id = customer.data.tenant.id;
   const all = await ok(null, '/platform/tenants', undefined, 'GET', authorization);
   const createdStore = all.find(row => row.id === id);
+  assert.equal(createdStore.cover_charges_enabled,false);
   assert.equal(createdStore.max_branches, 1);
   assert.equal(createdStore.max_users, 1);
   assert.equal(createdStore.is_demo, false);
@@ -2152,12 +2235,24 @@ test('Platform administrator controls access and audits subscriptions without te
   await ok(resetOwner, `/inventory/purchases/${deletedPurchase.id}/approve`, {});
   const deletedLine = (await ok(resetOwner, `/inventory/purchases?branchId=${resetBranchId}`)).orders.find(row => row.id === deletedPurchase.id).lines[0];
   const linkedReceipt = await ok(resetOwner, `/inventory/purchases/${deletedPurchase.id}/receive`, { lines: [{ purchaseLineId: deletedLine.id, quantity: 1 }], reference: 'RESET-LINKED-PO', notes: '' });
+  const subscription={plan:'Pro',status:'ACTIVE',maxBranches:2,maxUsers:2,reason:'Enable cover for reset test'};
+  await ok(null,path,{...subscription,coverChargesEnabled:true},'PUT',authorization);
+  const coverChange=(await ok(null,path+'/history',undefined,'GET',authorization))[0];
+  assert.equal(coverChange.new_value.cover_charges_enabled,true);
+  assert.equal(coverChange.operator_email,platformLogin.email);
+  assert.equal((await ok(null,path,subscription,'PUT',authorization)).cover_charges_enabled,true);
+  const coverSale={outletId:resetOutletId,customerName:'Reset cover',mobile:'9999999999',amount:30,paymentMethod:'CASH'};
+  const resetPass=await ok(resetOwner,'/cover-passes',coverSale);
+  const retainedPass=await ok(resetOwner,'/cover-passes',coverSale);
+  await ok(resetOwner,'/bills/'+resetBill.id+'/settle',{version:resetBill.version,coverPassCode:retainedPass.pass_code,
+    coverPassAmount:1,payments:[{method:'CASH',amount:Number(resetBill.total)-1}]});
   const resetDates = { from: '2020-01-02', to: '2020-01-03' };
   const dateDb = new pg.Client({ host: databaseUrl.hostname, port: Number(databaseUrl.port || 5432), database: databaseUrl.pathname.slice(1), user: env.DB_USERNAME, password: env.DB_PASSWORD });
   await dateDb.connect();
   try {
     await dateDb.query('begin');
     await dateDb.query("select set_config('app.tenant_id',$1,true)", [id]);
+    await dateDb.query("update cover_passes set created_at='2020-01-02T12:00:00Z' where tenant_id=$1 and id=$2",[id,resetPass.id]);
     const undoAudit=await dateDb.query("select reason,details from audit_log where tenant_id=$1 and entity_id=$2 and action='BAR_UNDO'",[id,confirmedBar.id]);
     assert.equal(undoAudit.rowCount,1,'undo is recorded against the original close');
     assert.equal(undoAudit.rows[0].reason,'Confirmed by mistake');
@@ -2182,6 +2277,8 @@ test('Platform administrator controls access and audits subscriptions without te
   const unsafeReset = await request(null,resetPath,{from:resetDates.from,to:resetDates.from,confirmSlug:tenant.slug,reason:'Verify counter stock protection'},'POST',authorization);
   assert.equal(unsafeReset.status,409);
   const preview = await ok(null, `${path}/transactions/reset-preview?from=${resetDates.from}&to=${resetDates.to}`, undefined, 'GET', authorization);
+  assert.equal(preview.coverPasses,1);
+  assert.equal(preview.coverRedemptions,1);
   assert.ok(preview.transactionAuditEntries > 0, 'reset preview must count linked transaction audit entries');
   assert.equal(preview.inventory_purchase_orders, 1, `reset preview inventory counters: ${JSON.stringify(preview)}`);
   assert.equal(preview.inventory_purchase_order_lines, 1);
@@ -2194,6 +2291,10 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.ok(preview.inventory_movements >= 8);
   const resetResult = await ok(null, resetPath, { ...resetDates, confirmSlug: tenant.slug, reason: 'Integration test inventory date reset' }, 'POST', authorization);
   assert.equal(resetResult.reset, true);
+  const afterCovers=await ok(resetOwner,'/cover-passes?outletId='+resetOutletId);
+  assert.equal(afterCovers.length,1);
+  assert.equal(afterCovers[0].id,retainedPass.id);
+  assert.equal(Number(afterCovers[0].remaining_amount),30);
   const billChangesAfterReset = await ok(resetOwner, `/reports/bill-modifications?outletId=${resetOutletId}&from=2020-01-02&to=2020-01-03`);
   assert.ok(!billChangesAfterReset.rows.some(row => row.entity_id === resetBill.id), 'reset bill modifications must be removed with their transaction');
   const qrCode = await ok(resetOwner, '/qr/codes', { outletId, tableId: table.id });
@@ -2343,10 +2444,14 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal((await request(receiver,dayUrl,startDay)).status,403);
   assert.equal((await ok(null,'/qr/public/'+qrToken)).ordering_closed,true);
   assert.equal((await request(null,'/qr/public/requests',{type:'ORDER',items:[{menuItemId:item.id,quantity:1}]},'POST',{Cookie:guestCookie})).status,409);
+  denied(await request(resetOwner,'/cover-passes',coverSale),[409]);
   const starts=await Promise.all([request(resetOwner,dayUrl,startDay),request(resetOwner,dayUrl,startDay)]);
   assert.deepEqual(starts.map(r=>r.status).sort(),[200,409]);
   const active=await ok(resetOwner,dayPath);
   assert.equal(active.active,true);
+  await ok(resetOwner,'/cover-passes',coverSale);
+  const afterCollection=await ok(resetOwner,dayPath);
+  assert.equal(Number(afterCollection.summary.collected),Number(active.summary.collected)+30);
   assert.equal((await ok(null,'/qr/public/'+qrToken)).ordering_closed,false);
   assert.equal((await request(receiver,dayUrl,{...startDay,action:'CLOSE'})).status,403);
   await ok(resetOwner,'/orders',sale);

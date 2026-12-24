@@ -137,7 +137,7 @@ public class AuthService {
             user.put("discount_limit_type",discountLimit.get("discount_limit_type"));
             user.put("discount_limit_value",discountLimit.get("discount_limit_value"));
             result.put("user", user);
-            result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,inventory_enabled,kds_enabled,qr_ordering_enabled from tenants where id=?", actor.tenantId()));
+            result.put("tenant", db.one("select id,slug,name,receipt_address,tax_number,phone,receipt_footer,inventory_enabled,kds_enabled,qr_ordering_enabled,cover_charges_enabled from tenants where id=?", actor.tenantId()));
             result.put("branches", accessibleBranches(actor));
             result.put("outlets", accessibleOutlets(actor));
             result.put("csrfToken", csrf);
@@ -207,10 +207,10 @@ public class AuthService {
     }
 
     UUID provision(AuthDtos.Onboard input, Integer maxBranches, Integer maxUsers, LocalDate startsOn, Instant expiresAt, boolean inventoryEnabled, boolean kdsEnabled) {
-        return provision(input, maxBranches, maxUsers, startsOn, expiresAt, inventoryEnabled, kdsEnabled, false);
+        return provision(input, maxBranches, maxUsers, startsOn, expiresAt, inventoryEnabled, kdsEnabled, false, null);
     }
 
-    UUID provision(AuthDtos.Onboard input, Integer maxBranches, Integer maxUsers, LocalDate startsOn, Instant expiresAt, boolean inventoryEnabled, boolean kdsEnabled, boolean qrOrderingEnabled) {
+    UUID provision(AuthDtos.Onboard input, Integer maxBranches, Integer maxUsers, LocalDate startsOn, Instant expiresAt, boolean inventoryEnabled, boolean kdsEnabled, boolean qrOrderingEnabled, String coverEnabledBy) {
         if (!passwordLength(input.password(), 8)) {
             throw new ApiException(400, "Check the password and try again.",
                     Map.of("password", "Use at least 8 characters and no more than 72 UTF-8 bytes. Accented letters and emoji may use several bytes."));
@@ -218,11 +218,21 @@ public class AuthService {
         UUID tenant = UUID.randomUUID(), owner = UUID.randomUUID(), branch = UUID.randomUUID(), outlet = UUID.randomUUID();
         String passwordHash = passwords.encode(input.password());
         return db.asTenant(tenant, () -> {
-            if (db.update("insert into tenants(id,slug,name,subscription_max_branches,subscription_max_users,subscription_starts_on,subscription_expires_at,inventory_enabled,kds_enabled,qr_ordering_enabled) values (?,?,?,?,?,?,?,?,?,?) on conflict (slug) do nothing",
+            if (db.update("insert into tenants(id,slug,name,subscription_max_branches,subscription_max_users,subscription_starts_on,subscription_expires_at,inventory_enabled,kds_enabled,qr_ordering_enabled,cover_charges_enabled) values (?,?,?,?,?,?,?,?,?,?,?) on conflict (slug) do nothing",
                     tenant, input.slug(), input.businessName().strip(), maxBranches, maxUsers, startsOn,
-                    expiresAt == null ? null : Timestamp.from(expiresAt), inventoryEnabled, kdsEnabled, qrOrderingEnabled) == 0) {
+                    expiresAt == null ? null : Timestamp.from(expiresAt), inventoryEnabled, kdsEnabled, qrOrderingEnabled, coverEnabledBy != null) == 0) {
                 throw new ApiException(409, "This Property ID is already in use.",
                         Map.of("slug", "Choose a different Property ID."));
+            }
+            if (coverEnabledBy != null) {
+                db.update("""
+                    insert into platform_subscription_history(tenant_id,operator_email,reason,previous_value,new_value)
+                    select id,?,'Cover charges enabled at creation','{}'::jsonb,
+                           jsonb_build_object('plan',subscription_plan,'status',subscription_status,
+                               'inventory_enabled',inventory_enabled,'kds_enabled',kds_enabled,
+                               'qr_ordering_enabled',qr_ordering_enabled,'cover_charges_enabled',cover_charges_enabled)
+                    from tenants where id=?
+                    """, coverEnabledBy, tenant);
             }
             db.update("insert into branches(id,tenant_id,name) values (?,?,?)", branch, tenant, "Main branch");
             String outletName = input.businessName().strip();

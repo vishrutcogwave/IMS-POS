@@ -224,6 +224,34 @@ public class PlatformOperationsController {
                 db.update("delete from bill_items i where i.tenant_id=? and i.bill_id in (select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))",tenant,tenant,value.from(),value.to());
                 db.update("delete from kot_items i where i.tenant_id=? and i.kot_id in (select k.id from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where k.tenant_id=? and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone))",tenant,tenant,value.from(),value.to());
                 db.update("delete from kots k using orders o, outlets x where k.tenant_id=? and o.tenant_id=k.tenant_id and o.id=k.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
+                db.update("""
+                    with removed as (
+                        delete from cover_pass_redemptions r using bills b, orders o, outlets x
+                        where r.tenant_id=? and b.tenant_id=r.tenant_id and b.id=r.bill_id
+                          and o.tenant_id=b.tenant_id and o.id=b.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id
+                          and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone)
+                          and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)
+                        returning cover_pass_id,amount_applied,reversed_at
+                    )
+                    update cover_passes p set remaining_amount=remaining_amount+t.amount,status='ACTIVE',redeemed_at=null
+                    from (select cover_pass_id,sum(amount_applied) as amount from removed
+                          where reversed_at is null group by cover_pass_id) t
+                    where p.tenant_id=? and p.id=t.cover_pass_id
+                    """,tenant,value.from(),value.to(),tenant);
+            }
+            db.update("""
+                with removed as (
+                    delete from cover_passes p using outlets x where p.tenant_id=? and x.tenant_id=p.tenant_id and x.id=p.outlet_id
+                    and pos_day(p.tenant_id,x.id,p.created_at,x.timezone) between ?::date and ?::date
+                    and not exists(select 1 from cover_pass_redemptions r where r.tenant_id=p.tenant_id and r.cover_pass_id=p.id)
+                    returning p.id
+                ), keys as (
+                    delete from request_keys where tenant_id=? and operation='POST /cover-passes'
+                        and response->>'id' in (select id::text from removed)
+                )
+                delete from audit_log where tenant_id=? and entity_type='COVER_PASS' and entity_id in (select id from removed)
+                """,tenant,value.from(),value.to(),tenant,tenant);
+            if(orders>0) {
                 db.update("delete from bills b using orders o, outlets x where b.tenant_id=? and o.tenant_id=b.tenant_id and o.id=b.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
                 // order_items points to qr_request_lines, so remove the POS items
                 // before their QR source lines. The service requests in turn point
@@ -396,6 +424,20 @@ public class PlatformOperationsController {
                 "select count(*) n from audit_log l join outlets x on x.tenant_id=l.tenant_id and x.id=l.outlet_id where "+RESET_TRANSACTION_AUDIT_MATCH,
                 tenant,tenant,from,to,from,to,from,to).get("n")).longValue();
         Map<String,Object> counts=new java.util.LinkedHashMap<>(Map.of("orders",orders,"bills",bills,"payments",payments,"kots",kots,"printJobs",printJobs,"qrRequests",qrRequests,"qrRequestLines",qrRequestLines,"transactionAuditEntries",transactionAuditEntries));
+        var coverCounts=db.one("""
+            with selected as (
+                select b.id from bills b join orders o on o.tenant_id=b.tenant_id and o.id=b.order_id
+                join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id where b.tenant_id=? and
+            """+range+"""
+            )
+            select (select count(*) from cover_pass_redemptions where tenant_id=? and bill_id in (select id from selected)) as redemptions,
+                count(*) as passes from cover_passes p join outlets x on x.tenant_id=p.tenant_id and x.id=p.outlet_id
+                where p.tenant_id=? and pos_day(p.tenant_id,x.id,p.created_at,x.timezone) between ?::date and ?::date
+                and not exists(select 1 from cover_pass_redemptions r where r.tenant_id=p.tenant_id and r.cover_pass_id=p.id
+                    and r.bill_id not in (select id from selected))
+            """,tenant,from,to,tenant,tenant,from,to);
+        counts.put("coverPasses",coverCounts.get("passes"));
+        counts.put("coverRedemptions",coverCounts.get("redemptions"));
         var days=db.one("""
             select count(*) total,count(*) filter(where closed_at is null) unclosed
             from branch_days where tenant_id=? and business_date between ? and ?
