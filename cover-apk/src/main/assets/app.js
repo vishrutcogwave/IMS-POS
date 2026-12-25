@@ -21,7 +21,7 @@ function renderLogin(message=''){
   dialog.innerHTML=''
   draft=attempt=null
   historyRows=[]
-  auth=outlet=null
+  currentPass=auth=outlet=null
   topbar.innerHTML=bottom.innerHTML=nav.innerHTML=''
   main.innerHTML=`<div class="login"><div class="brand">${icon('Inbox')}</div>
     <h1>POS Cover</h1><p>Guest passes &amp; advance payments</p>
@@ -78,6 +78,7 @@ async function enter(session){
   show('Issue')
 }
 function show(tab){
+  currentPass=null
   screen=tab
   main.scrollTop=0
   topbar.innerHTML='<div class="row"><div class="grow"><div class="eyebrow">POS Cover</div><strong>'+esc(outlet.name)+'</strong></div>'+(tab==='History'?btn(icon('refresh'),'refresh'):'')+'</div>'
@@ -100,11 +101,32 @@ function show(tab){
     '<label>Expires (optional, local time)<input type="datetime-local" name="expiresAt"></label>'+
     '<p class="warn" id="formError"></p><button class="primary wide">Review payment</button></form></section>'
 }
+let currentPass
+function passView(pass,issued=false){
+  currentPass=pass
+  screen='Pass'
+  main.scrollTop=0
+  const valid=pass.status==='ACTIVE' && (!pass.expires_at || Date.parse(pass.expires_at)>Date.now())
+  const qr=valid && Cover.qr?.(pass.pass_code)
+  const state=pass.email_status||'NONE'
+  const email=state==='NONE'?'':'<p role="status">Email · '+esc(state)+'</p>'+
+    (['SENT','FAILED'].includes(state)&&valid?btn('Resend email','resend'):'')
+  main.innerHTML='<section class="digital-pass"><span class="badge '+(valid?'good':'')+'">'+
+    (issued?'Pass issued':valid?'Active':pass.status==='ACTIVE'?'Expired':esc(pass.status))+'</span>'+
+    '<h2>'+esc(pass.customer_name)+'</h2><h1>'+money(pass.remaining_amount)+'</h1>'+
+    '<p>Balance of '+money(pass.initial_amount)+' · '+esc(pass.payment_method)+'</p>'+
+    (qr?'<img src="data:image/png;base64,'+qr+'" alt="Cover pass QR">':'')+
+    '<strong class="pass-code">'+esc(pass.pass_code)+'</strong>'+
+    '<p>'+(pass.expires_at?'Expires '+esc(new Date(pass.expires_at).toLocaleString('en-IN')):'No expiry')+'</p>'+
+    (qr?'<div class="actions">'+btn('Share','share')+btn('Download','download')+'</div><small>Share only with the guest. This code can be redeemed.</small>':'')+
+    email+btn('Refresh pass','refreshPass')+'<p class="warn" id="formError"></p>'+
+    btn('Issue another','Issue','','primary wide')+'</section>'
+}
 function filter(){
   const query=$('input[type=search]').value.trim().toLowerCase()
   $('#passes').innerHTML=historyRows.filter(p=>(p.customer_name+' '+p.pass_code).toLowerCase().includes(query)).map(p=>{
     const state=p.status==='ACTIVE'&&p.expires_at&&Date.parse(p.expires_at)<=Date.now()?'EXPIRED':p.status
-    return '<section><div class="row"><strong>'+esc(p.customer_name)+'</strong><span class="badge '+(state==='ACTIVE'?'good':'')+'">'+esc(state)+'</span></div><p class="pass-code">'+esc(p.pass_code)+'</p><strong>'+money(p.remaining_amount)+'</strong> of '+money(p.initial_amount)+' · '+esc(p.payment_method)+'<br><small>'+esc(new Date(p.created_at).toLocaleString('en-IN'))+'</small></section>'
+    return '<section><div class="row"><strong>'+esc(p.customer_name)+'</strong><span class="badge '+(state==='ACTIVE'?'good':'')+'">'+esc(state)+'</span></div><p class="pass-code">'+esc(p.pass_code)+'</p><strong>'+money(p.remaining_amount)+'</strong> of '+money(p.initial_amount)+' · '+esc(p.payment_method)+'<br><small>'+esc(new Date(p.created_at).toLocaleString('en-IN'))+'</small>'+btn('View pass','view',p.id,'wide')+'</section>'
   }).join('')||empty('No passes found','Check the outlet or search term.')
 }
 document.addEventListener('submit',event=>{
@@ -126,7 +148,7 @@ document.addEventListener('submit',event=>{
     if(data.expiresAt&&Date.parse(data.expiresAt)<=Date.now())throw new Error('Choose a future expiry.')
     if(JSON.stringify(draft)!==JSON.stringify(data)) attempt=nonce()
     draft=data
-    dialog.innerHTML='<h2>Confirm collection</h2><p>'+esc(outlet.name)+'</p><h1>'+money(data.amount)+' · '+esc(data.paymentMethod)+'</h1><p>'+esc(data.customerName)+' · '+esc(data.mobile)+'</p><p>'+(data.expiresAt?'Expires '+esc(new Date(data.expiresAt).toLocaleString()):'No expiry')+'</p><p id="formError" class="warn"></p><div class="actions">'+btn('Back','dismiss')+btn('Issue pass','confirm','','primary')+'</div>'
+    dialog.innerHTML='<h2>Confirm collection</h2><p>'+esc(outlet.name)+'</p><h1>'+money(data.amount)+' · '+esc(data.paymentMethod)+'</h1><p>'+esc(data.customerName)+' · '+esc(data.mobile)+'</p>'+(data.email?'<p>Email QR to '+esc(data.email)+'</p>':'')+'<p>'+(data.expiresAt?'Expires '+esc(new Date(data.expiresAt).toLocaleString()):'No expiry')+'</p><p id="formError" class="warn"></p><div class="actions">'+btn('Back','dismiss')+btn('Issue pass','confirm','','primary')+'</div>'
     form.querySelector('.warn').removeAttribute('id')
     dialog.showModal()
   })
@@ -150,6 +172,18 @@ document.addEventListener('click',e=>{
   const action=e.target.closest('[data-a]')?.dataset.a
   if(!action)return
   run(async()=>{
+    if(action==='view')return passView(pick(historyRows,e.target.closest('[data-a]').dataset.id))
+    if(action==='refreshPass'){
+      const rows=await api('/cover-passes?outletId='+outlet.id)
+      const updated=pick(rows,currentPass.id)
+      if(!updated)throw new Error('Pass no longer in recent history.')
+      return passView(updated)
+    }
+    if(action==='share'||action==='download')return Cover.exportPass(currentPass.pass_code,action==='share')
+    if(action==='resend'){
+      const result=await api('/cover-passes/'+currentPass.id+'/resend',{outletId:outlet.id})
+      return passView({...currentPass,...result})
+    }
     if(action==='logout')return signout()
     if(action==='dismiss')return dismiss()
     if(action==='confirm'){
@@ -157,8 +191,7 @@ document.addEventListener('click',e=>{
       const pass=await api('/cover-passes',draft,attempt)
       dismiss()
       draft=attempt=null
-      main.innerHTML='<section><span class="badge good">Pass issued</span><h2>'+esc(pass.customer_name)+'</h2><h1>'+money(pass.initial_amount)+'</h1><strong class="pass-code">'+esc(pass.pass_code)+'</strong><p>Give this code to the guest.</p>'+btn('Issue another','Issue','','primary wide')+'</section>'
-      return
+      return passView(pass,true)
     }
     if(action==='refresh')return screen==='History'?show('History'):enter(await api('/auth/me'))
     return show(action)

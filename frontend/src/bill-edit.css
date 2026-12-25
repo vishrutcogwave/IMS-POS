@@ -82,3 +82,11 @@
 .cover-pass-row { display:flex; gap:8px; align-items:center; min-width:0 }
 .cover-pass-row input { min-width:0; flex:1 }
 .cover-pass-integration .notice { grid-column:1/-1; overflow-wrap:anywhere }
+
+.cover-pass-integration { display:grid; gap:10px; min-width:0; grid-column:1/-1 }
+.cover-pass-row { flex-wrap:wrap }
+.cover-pass-row input { flex:1 1 155px }
+.cover-credit { display:flex; align-items:center; flex-wrap:wrap; gap:10px; border:1px solid #dec9b5; padding:12px; border-radius:12px; overflow-wrap:anywhere }
+.cover-credit > div:first-child { flex:1 1 165px }
+.cover-credit label { max-width:150px }
+.cover-scanner video { display:block; width:100%; max-height:270px; object-fit:contain; background:#191919; border-radius:10px }

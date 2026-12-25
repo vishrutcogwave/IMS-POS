@@ -78,7 +78,32 @@ test('Cover disabled and enabled settlement with an actual local bill', async ({
     await expect(page.getByRole('button',{name:/Record .* payment/})).toBeDisabled();
     await amount.fill('20');
     await expect(page.getByRole('button',{name:/Record .*80.00 payment/})).toBeEnabled();
-    await amount.fill('100');
+    await code.fill(pass.pass_code);
+    await page.getByRole('button',{name:'Verify',exact:true}).click();
+    await expect(page.getByText('This pass is already on the bill.')).toBeVisible();
+    await page.getByRole('button',{name:'Clear',exact:true}).click();
+    const second=await write('/cover-passes',{outletId,customerName:'Camera Guest',mobile:'9999999998',amount:80,paymentMethod:'CASH'});
+    await page.evaluate(async value=>{
+      const { qrMatrix }=await import('/src/qrCode.ts');
+      const rows=qrMatrix(value);
+      const c=document.createElement('canvas');
+      c.width=c.height=(rows.length+8)*12;
+      const ctx=c.getContext('2d');
+      Object.defineProperty(navigator.mediaDevices,'getUserMedia',{value:async()=>{
+        const stream=c.captureStream(10);
+        window.coverStream=stream;
+        ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle='black';
+        rows.forEach((line,y)=>line.forEach((dark,x)=>{if(dark)ctx.fillRect((x+4)*12,(y+4)*12,12,12)}));
+        return stream;
+      }});
+    },second.pass_code);
+    await page.getByRole('button',{name:'Scan QR'}).click();
+    await expect(page.getByText('Camera Guest',{exact:true})).toBeVisible();
+    expect(await page.evaluate(()=>window.coverStream.getTracks()[0].readyState)).toBe('ended');
+    await page.getByRole('button',{name:'Remove pass for Camera Guest'}).click();
+    await code.fill(second.pass_code);
+    await page.getByRole('button',{name:'Verify',exact:true}).click();
+    await expect(page.getByText(/Fully covered/)).toBeVisible();
     const result=page.waitForResponse(r=>r.url().endsWith('/settle'));
     await page.getByRole('button',{name:'Complete bill'}).click();
     const paid=await (await result).json();

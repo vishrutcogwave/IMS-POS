@@ -73,7 +73,8 @@ final class PosApi {
     static String call(String method,String path,String body,String attempt) throws Exception {
         boolean allowed = ("GET".equals(method) && ("/auth/me".equals(path)
                 || path.matches("/cover-passes[?]outletId=[a-fA-F0-9-]{36}")))
-            || ("POST".equals(method) && Arrays.asList("/auth/login","/auth/logout","/cover-passes").contains(path));
+            || ("POST".equals(method) && Arrays.asList("/auth/login","/auth/logout","/cover-passes").contains(path))
+            || ("POST".equals(method) && path.matches("/cover-passes/[a-fA-F0-9-]{36}/resend"));
         if (!allowed) throw new Failure(403,"Unsupported request.");
         boolean login = path.equals("/auth/login");
         Request.Builder req = new Request.Builder().url(BuildConfig.API + path);

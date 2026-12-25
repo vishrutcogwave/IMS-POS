@@ -83,3 +83,10 @@ body { height:100vh; height:100dvh }
 .pass-code {font-size:clamp(16px,5vw,22px);letter-spacing:.04em;user-select:all}
 input,select {min-width:0;max-width:100%}
 body[aria-busy=true] button {pointer-events:none;opacity:.6}
+
+.digital-pass {text-align:center;max-width:480px;margin:auto;overflow-wrap:anywhere}
+.digital-pass img {display:block;width:min(100%,300px);margin:0 auto;border-radius:14px}
+.digital-pass .actions {display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.digital-pass small {display:block;margin:12px 0}
+.digital-pass button {margin:6px 2px}
+.digital-pass .pass-code {display:block;font-size:16px}

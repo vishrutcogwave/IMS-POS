@@ -373,30 +373,11 @@ public class BillingService {
         Map<String,Object> settledBill=new LinkedHashMap<>(bill);
         for(String key:List.of("subtotal","discount","tax","total")) settledBill.put(key,totals.get(key));
         settledBill.put("extra_charges",charges);
-        BigDecimal coverPassDeduction = OperationsMoney.ZERO;
         var allocations=new ArrayList<>(request.payments());
-        if (request.coverPassCode()!=null || request.coverPassAmount()!=null) {
-            CoverPassController.enabled(db,a);
-            if(Boolean.TRUE.equals(bill.get("non_chargeable")) || text(request.coverPassCode()).isBlank()
-                    || request.coverPassAmount()==null || request.coverPassAmount().signum()<=0
-                    || request.coverPassAmount().compareTo(OperationsMoney.amount(totals.get("total")))>0)
-                throw new ApiException(422,"Enter a valid cover pass and amount within the bill total.");
-            coverPassDeduction=OperationsMoney.money(request.coverPassAmount());
-            var pass=db.one("""
-                select id,remaining_amount from cover_passes where tenant_id=? and outlet_id=? and pass_code=?
-                and status='ACTIVE' and (expires_at is null or expires_at>clock_timestamp()) for update
-                """,a.tenantId(),outletId,request.coverPassCode().strip().toUpperCase(Locale.ROOT));
-            if (coverPassDeduction.compareTo(OperationsMoney.amount(pass.get("remaining_amount")))>0)
-                throw new ApiException(422,"Cover pass balance is insufficient.");
-            db.update("""
-                update cover_passes set remaining_amount=remaining_amount-?,
-                    status=case when remaining_amount=? then 'REDEEMED' else 'ACTIVE' end,
-                    redeemed_at=case when remaining_amount=? then now() end where tenant_id=? and id=?
-                """,coverPassDeduction,coverPassDeduction,coverPassDeduction,a.tenantId(),id(pass));
+        BigDecimal coverPassDeduction=redeemPasses(a,request,billId,outletId,bill,OperationsMoney.amount(totals.get("total")));
+        // One payment for accounting and receipts, one ledger row per pass for history and reversals.
+        if(coverPassDeduction.signum()>0)
             allocations.add(new OperationsDtos.Payment("Cover pass",coverPassDeduction,""));
-            db.update("insert into cover_pass_redemptions (tenant_id, id, cover_pass_id, bill_id, amount_applied) values (?, ?, ?, ?, ?)",
-                    a.tenantId(), UUID.randomUUID(), id(pass), billId, coverPassDeduction);
-        }
 
         PaymentAmounts amounts=validatePayments(settledBill, outlet, request, coverPassDeduction);
         BigDecimal tender=amounts.tender(), change=amounts.change();
@@ -432,6 +413,52 @@ public class BillingService {
     }
     private record PaymentAmounts(BigDecimal tender, BigDecimal change) {}
 
+    private BigDecimal redeemPasses(Actor a, OperationsDtos.Settle request, UUID billId, UUID outletId,
+                                     Map<String,Object> bill, BigDecimal total) {
+        var uses=request.coverPasses();
+        boolean legacy=request.coverPassCode()!=null || request.coverPassAmount()!=null;
+        if(!legacy && uses==null) return OperationsMoney.ZERO;
+        CoverPassController.enabled(db,a);
+        if(Boolean.TRUE.equals(bill.get("non_chargeable")) || (legacy && uses!=null))
+            throw new ApiException(422,"Invalid cover payment.");
+        if(legacy) uses=List.of(new OperationsDtos.CoverUse(request.coverPassCode(),request.coverPassAmount()));
+
+        // All cashiers take the locks in the same order, even for opposite scan orders.
+        var amounts=new TreeMap<String,BigDecimal>();
+        BigDecimal sum=OperationsMoney.ZERO;
+        for(var use:uses) {
+            var code=text(use.code()).strip().toUpperCase(Locale.ROOT);
+            if(code.isBlank() || use.amount()==null || use.amount().signum()<=0)
+                throw new ApiException(422,"Enter a valid cover pass and amount.");
+            if(amounts.putIfAbsent(code,use.amount())!=null)
+                throw new ApiException(422,"This cover pass was already added.");
+            sum=sum.add(use.amount());
+        }
+        if(sum.signum()<=0 || sum.compareTo(total)>0)
+            throw new ApiException(422,"Cover payments must be within the bill total.");
+        for(var entry:amounts.entrySet()){
+            var amount=entry.getValue();
+            var pass=db.one("""
+                select id,remaining_amount from cover_passes where tenant_id=? and outlet_id=? and pass_code=?
+                and status='ACTIVE' and (expires_at is null or expires_at>clock_timestamp()) for update
+                """,a.tenantId(),outletId,entry.getKey());
+            if(amount.compareTo(OperationsMoney.amount(pass.get("remaining_amount")))>0)
+                throw new ApiException(422,"Cover pass balance is insufficient.");
+            if(db.update("""
+                update cover_passes set remaining_amount=remaining_amount-?,
+                    status=case when remaining_amount=? then 'REDEEMED' else 'ACTIVE' end,
+                    redeemed_at=case when remaining_amount=? then now() end where tenant_id=? and id=?
+                    and (expires_at is null or expires_at>clock_timestamp())
+                """,amount,amount,amount,a.tenantId(),id(pass))!=1)
+                throw new ApiException(409,"Cover pass expired. Verify it again.");
+            db.update("""
+                insert into cover_pass_redemptions(tenant_id,id,cover_pass_id,bill_id,amount_applied)
+                values (?,?,?,?,?)
+                """,a.tenantId(),UUID.randomUUID(),id(pass),billId,amount);
+        }
+        return sum;
+    }
+
     private PaymentAmounts validatePayments(Map<String,Object> bill,Map<String,Object> outlet,OperationsDtos.Settle request, BigDecimal coverPassDeduction) {
         List<?> allowed=(List<?>)outlet.get("payment_methods");
         BigDecimal allocated=OperationsMoney.money(coverPassDeduction);
@@ -457,7 +484,7 @@ public class BillingService {
         version(bill,payment.version());
         if(!"PAID".equals(bill.get("status"))) throw new ApiException(409,"Select a paid bill to correct its recorded payment.");
         UUID outlet=id(bill.get("outlet_id"));
-        if(payment.coverPassCode()!=null || payment.coverPassAmount()!=null)
+        if(payment.coverPasses()!=null || payment.coverPassCode()!=null || payment.coverPassAmount()!=null)
             throw new ApiException(422,"Reverse the settlement to change a cover pass.");
         var corrected=new ArrayList<>(payment.payments());
         var cover=OperationsMoney.amount(db.one("""
@@ -657,7 +684,7 @@ public class BillingService {
         List<Map<String,Object>> charges=repriceCharges(priced,objects(bill.get("extra_charges")));
         Map<String,Object> totals=totalsWithCharges(priced,charges,Boolean.TRUE.equals(bill.get("rounding_enabled")));
         if("PAID".equals(status) && !db.list("""
-            select id from cover_pass_redemptions where tenant_id=? and bill_id=? and reversed_at is null and amount_applied>?
+            select bill_id from cover_pass_redemptions where tenant_id=? and bill_id=? and reversed_at is null group by bill_id having sum(amount_applied)>?
             """,a.tenantId(),billId,totals.get("total")).isEmpty())
             throw new ApiException(409,"Reverse the payment before reducing the bill below its cover credit.");
         if(Boolean.TRUE.equals(bill.get("non_chargeable")) && priced.stream().anyMatch(line -> !Boolean.TRUE.equals(line.get("non_chargeable"))))

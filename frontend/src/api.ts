@@ -181,8 +181,8 @@ export const api = {
   deleteBillChargeMaster: (outletId: ID, id: ID) => request<{ status: 'DELETED' | 'DEACTIVATED' }>(`/settings/bill-charges/${id}${query({ outletId })}`, 'DELETE', {}),
   saveAndReprintBill: (id: ID, version: number, billing: BillOptions, expectedTotal: number) =>
     request<Bill>(`/bills/${id}/save-and-reprint`, 'POST', { version, ...billOptions(billing), expectedTotal }),
-  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: BillOptions, coverPassCode?: string, coverPassAmount?: number) =>
-    request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? billOptions(billing) : {}), ...(coverPassCode ? { coverPassCode } : {}), ...(coverPassAmount !== undefined ? { coverPassAmount } : {}) }),
+  settle: (id: ID, version: number, payments: Payment[], cashTendered?: number, billing?: BillOptions, coverPasses?: { code: string; amount: number }[]) =>
+    request<Bill>(`/bills/${id}/settle`, 'POST', { version, payments, ...(cashTendered !== undefined ? { cashTendered } : {}), ...(billing ? billOptions(billing) : {}), ...(coverPasses?.length ? { coverPasses } : {}) }),
   verifyCoverPass: (outletId: ID, code: string) => request<CoverPass>('/cover-passes/verify', 'POST', { outletId, code }),
   coverPasses: (outletId: ID) => request<CoverPass[]>(`/cover-passes${query({ outletId })}`),
   createCoverPass: (body: { outletId: ID; customerName: string; mobile: string; email?: string; amount: number; paymentMethod: string; expiresAt?: string }) => request<CoverPass>('/cover-passes', 'POST', body),

@@ -1877,6 +1877,44 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
       denied(results[loser],[404,409,422]);
       await ok(a,'/bills/'+race[loser].id+'/cancel',{version:race[loser].version,reason:'Race cleanup'});
       denied(await request(a,path+'/verify',lookup),[404]);
+      const pair=await Promise.all([40,80].map(amount=>ok(a,path,{...sale,amount})));
+      const multiBill=await make();
+      const multiUrl='/bills/'+multiBill.id;
+      const parts=pair.map((p,i)=>({code:p.pass_code,amount:i?35:40}));
+      const multi={version:multiBill.version,payments:[{method:'CASH',amount:25}],coverPasses:parts};
+      const balances=async()=>Promise.all(pair.map(async p=>Number((await ok(a,path+'?outletId='+outlet.id)).find(x=>x.id===p.id).remaining_amount)));
+      await toggle(false);
+      denied(await request(a,multiUrl+'/settle',multi),[403]);
+      denied(await request(a,path+'/'+pair[0].id+'/resend',{outletId:outlet.id}),[403]);
+      await toggle(true);
+      denied(await request(a,path+'/'+pair[0].id+'/resend',{outletId:outlet.id}),[409]);
+      for(const patch of [
+        {coverPasses:[parts[0],{code:parts[0].code.toLowerCase(),amount:35}]},
+        {coverPasses:[parts[0],{code:parts[1].code,amount:70}]},
+        {coverPasses:[parts[0],{code:parts[1].code,amount:0}]},
+        {coverPassCode:parts[0].code,coverPassAmount:40},
+        {payments:[]}
+      ])denied(await request(a,multiUrl+'/settle',{...multi,...patch}),[400,422]);
+      assert.deepEqual(await balances(),[40,80]);
+      const replayKey={'Idempotency-Key':crypto.randomUUID()};
+      const settled=await ok(a,multiUrl+'/settle',multi,'POST',replayKey);
+      assert.deepEqual(await ok(a,multiUrl+'/settle',multi,'POST',replayKey),settled);
+      assert.equal(Number(settled.receipt.payments.find(p=>p.method==='Cover pass').amount),75);
+      assert.deepEqual(await balances(),[0,45]);
+      const adjusted=await ok(a,multiUrl+'/correct-payment',{payment:{version:settled.version,payments:[{method:'UPI',amount:25}]},reason:'Test multi pass correction'});
+      assert.deepEqual(await balances(),[0,45]);
+      await toggle(false);
+      await ok(a,multiUrl+'/reverse',{version:adjusted.version,reopen:false,reason:'Restore both passes',refundReference:'QA'});
+      await toggle(true);
+      assert.deepEqual(await balances(),[40,80]);
+      const parallel=await Promise.all([make(),make()]);
+      const attempts=await Promise.all(parallel.map((b,i)=>request(a,'/bills/'+b.id+'/settle',
+        {...multi,version:b.version,coverPasses:i?[...parts].reverse():parts})));
+      assert.equal(attempts.filter(r=>r.status===200).length,1);
+      const other=attempts.findIndex(r=>r.status!==200);
+      denied(attempts[other],[404,409,422]);
+      assert.deepEqual(await balances(),[0,45]);
+      await ok(a,'/bills/'+parallel[other].id+'/cancel',{version:parallel[other].version,reason:'Multi race cleanup'});
     } finally {
       await toggle(false);
       await ok(null,'/platform/logout',{},'POST',authorization);

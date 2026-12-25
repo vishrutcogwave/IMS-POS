@@ -62,7 +62,17 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private final PassCard cards=new PassCard(this);
+    @Override protected void onActivityResult(int request,int result,android.content.Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==42)cards.save(result,data,calls);
+    }
+
     private final class Bridge {
+        @JavascriptInterface public String qr(String code){return cards.image(code);}
+        @JavascriptInterface public void exportPass(String code,boolean share){
+            calls.execute(()->cards.export(code,share));
+        }
         @JavascriptInterface public String nonce() { return java.util.UUID.randomUUID().toString(); }
         @JavascriptInterface public boolean session() { return PosApi.signedIn(); }
         @JavascriptInterface public String outlet() { return PosApi.outlet; }

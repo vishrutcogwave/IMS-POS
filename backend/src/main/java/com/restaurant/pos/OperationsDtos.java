@@ -63,14 +63,18 @@ public final class OperationsDtos {
             @NotNull @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
             @NotNull @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges,
             @NotNull @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal expectedTotal) {}
+    public record CoverUse(@NotBlank @Size(max=32) String code,
+            @NotNull @Positive @Digits(integer=10,fraction=2) BigDecimal amount) {}
     public record Settle(@NotNull @Min(0) Integer version, @NotNull @Size(max=20) List<@NotNull @Valid Payment> payments,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal cashTendered,
             @Pattern(regexp="AMOUNT|PERCENT") String discountType,
             @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal discountValue,
             @Size(max=20) List<@NotNull @Valid ExtraCharge> extraCharges,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @Size(max=32) String coverPassCode,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal coverPassAmount) {
-        public Settle(Integer version,List<Payment> payments,BigDecimal cashTendered) { this(version,payments,cashTendered,null,null,null,null,null); }
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal coverPassAmount,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Size(min=1,max=20) List<@NotNull @Valid CoverUse> coverPasses) {
+        public Settle(Integer version,List<Payment> payments,BigDecimal cashTendered) { this(version,payments,cashTendered,null,null,null,null,null,null); }
     }
     public record CorrectPayment(@NotNull @Valid Settle payment, @NotBlank @Size(max=500) String reason) {}
     public record ReverseBill(@NotNull @Min(0) Integer version, @NotBlank @Size(max=500) String reason,
