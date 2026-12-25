@@ -38,13 +38,16 @@ public class OrderService {
         order.putAll(OperationsMoney.totals(OperationsMoney.price(lines.stream().filter(l -> !Boolean.TRUE.equals(l.get("cancelled"))).toList(),OperationsMoney.amount(order.get("discount")))));
         Map<String,Object> table=order.get("table_id")==null?Map.of():db.one("select name,section from restaurant_tables where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,id(order.get("table_id")));
         order.put("table_name",table.get("name")); order.put("table_section",table.get("section"));
-        List<Map<String,Object>> kots=db.list("select *,number as kot_number from kots where tenant_id=? and outlet_id=? and order_id=? order by created_at,id",a.tenantId(),outlet,orderId);
+        List<Map<String,Object>> kots=db.list("select k.*,k.number as kot_number from kots k where k.tenant_id=? and k.outlet_id=? and exists (select 1 from kot_items ki join order_items oi on oi.tenant_id=ki.tenant_id and oi.id=ki.order_item_id where ki.tenant_id=k.tenant_id and ki.kot_id=k.id and oi.order_id=?) order by k.created_at,k.id",a.tenantId(),outlet,orderId);
         for(Map<String,Object> kot:kots) {
             kot.put("order_number",order.get("number"));
             kot.put("table_name",order.get("table_name"));
             kot.put("table_section",order.get("table_section"));
             kot.put("service_mode",order.get("service_mode"));
-            kot.put("items",kotLines(a,kot));
+            var items=kotLines(a,kot);
+            describeTicket(kot,items);
+            kot.put("order_id",orderId);
+            kot.put("items",items.stream().filter(i->orderId.equals(id(i.get("serving_order")))).toList());
         }
         order.put("kots",kots);
         order.put("bills",db.list("select *,number as bill_number from bills where tenant_id=? and outlet_id=? and order_id=? order by number_series nulls last,regexp_replace(number,'[^0-9]','','g')::bigint nulls last,created_at,id",a.tenantId(),outlet,orderId));
@@ -185,9 +188,9 @@ public class OrderService {
             UUID outlet=id(order.get("outlet_id"));
             List<Map<String,Object>> matches=db.list("""
                     select k.* from kots k join kot_items i on i.tenant_id=k.tenant_id and i.kot_id=k.id
-                    where k.tenant_id=? and k.outlet_id=? and k.order_id=? and i.order_item_id=? and k.status<>'CANCELLED'
+                    where k.tenant_id=? and k.outlet_id=? and i.order_item_id=? and k.status<>'CANCELLED'
                     for update of k
-                    """,a.tenantId(),outlet,orderId,lineId);
+                    """,a.tenantId(),outlet,lineId);
             if(matches.size()!=1) throw new ApiException(409,"The sent item needs exactly one active kitchen ticket before it can be removed.");
             Map<String,Object> kot=matches.get(0);
             List<Map<String,Object>> outstanding=activeKotLines(a,order,kot);
@@ -232,6 +235,147 @@ public class OrderService {
         db.update("update orders set table_id=?,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",request.tableId(),a.tenantId(),outlet,orderId);
         db.audit(a,outlet,"TABLE_TRANSFER","ORDER",orderId,request.reason(),Map.of("from_table_id",oldTable,"to_table_id",request.tableId())); return detail(a,orderId);
     }
+    // The outlet lock serializes table creation, billing, KOT changes and both sides of a move.
+    public Map<String,Object> transferItems(Actor a,UUID orderId,OperationsDtos.ItemTransfer request) {
+        var source=support.order(a,orderId,true);
+        version(source,request.version());
+        UUID tenant=a.tenantId(),outlet=id(source.get("outlet_id")),table=request.tableId();
+        if(request.reason().strip().length()<3 || table.toString().equals(text(source.get("table_id"))))
+            throw new ApiException(422,"Choose another table and give a reason.");
+        checkTransferOrder(a,source);
+        var target=db.one("select name,section from restaurant_tables where tenant_id=? and outlet_id=? and id=? for update",tenant,outlet,table);
+        var from=db.one("select name,section from restaurant_tables where tenant_id=? and outlet_id=? and id=?",tenant,outlet,id(source.get("table_id")));
+        var occupants=db.list("""
+            select * from orders where tenant_id=? and outlet_id=? and table_id=?
+            and status in ('DRAFT','OPEN','BILL_PENDING') for update
+            """,tenant,outlet,table);
+        if(occupants.size()>1 || (occupants.isEmpty() && (request.destinationOrderId()!=null || request.destinationVersion()!=null))
+                || (!occupants.isEmpty() && !id(occupants.getFirst()).equals(request.destinationOrderId())))
+            throw new ApiException(409,"Destination occupancy changed or is ambiguous. Refresh and choose again.");
+        UUID destination;
+        if(occupants.isEmpty()){
+            destination=id(createOrder(a,new OperationsDtos.CreateOrder(outlet,"DINE_IN",table,1,"","",text(source.get("waiter_name")),null,false)));
+            db.update("update orders set status='OPEN' where tenant_id=? and id=? and status='DRAFT'",tenant,destination);
+        } else {
+            version(occupants.getFirst(),request.destinationVersion());
+            destination=id(occupants.getFirst());
+        }
+        var dest=support.order(a,destination,true);
+        checkTransferOrder(a,dest);
+        if(support.lines(a,dest,false).size()+request.items().size()>500)
+            throw new ApiException(422,"An order can contain at most 500 lines.");
+        var seen=new HashSet<UUID>();
+        var slips=new LinkedHashMap<UUID,List<Map<String,Object>>>();
+        for(var part:request.items()){
+            if(!seen.add(part.itemId())) throw new ApiException(422,"Select each order line only once.");
+            var line=support.line(a,source,part.itemId());
+            int qty=part.quantity(),available=integer(line.get("quantity")),sent=integer(line.get("sent_quantity"));
+            if(Boolean.TRUE.equals(line.get("cancelled")) || qty>available || (sent!=0 && sent!=available))
+                throw new ApiException(409,"Item quantity changed. Refresh the order.");
+            var tickets=db.list("""
+                select i.*,k.number,k.nc_department_name from kot_items i join kots k on k.tenant_id=i.tenant_id and k.id=i.kot_id
+                where i.tenant_id=? and k.outlet_id=? and i.order_item_id=? and k.status<>'CANCELLED' for update
+                """,tenant,outlet,id(line));
+            if(tickets.size()!=(sent==0?0:1)) throw new ApiException(409,"Kitchen ticket changed. Refresh the order.");
+            UUID moved=id(line);
+            if(qty==available){
+                db.update("update order_items set order_id=? where tenant_id=? and order_id=? and id=?",destination,tenant,orderId,moved);
+            }else{
+                moved=UUID.randomUUID();
+                db.update("""
+                    insert into order_items(id,tenant_id,order_id,menu_item_id,category_id,name,quantity,sent_quantity,
+                      unit_price,tax_rate,variant,modifiers,notes,non_chargeable,qr_request_line_id,menu_group_id,menu_group_name,transfer_fragment)
+                    select ?,tenant_id,?,menu_item_id,category_id,name,?,?,
+                      unit_price,tax_rate,variant,modifiers,notes,non_chargeable,qr_request_line_id,menu_group_id,menu_group_name,true
+                    from order_items where tenant_id=? and order_id=? and id=?
+                    """,moved,destination,qty,sent==0?0:qty,tenant,orderId,id(line));
+                db.update("update order_items set quantity=quantity-?,sent_quantity=sent_quantity-? where tenant_id=? and id=?",
+                        qty,sent==0?0:qty,tenant,id(line));
+                if(sent>0){
+                    var ki=tickets.getFirst();
+                    // Keep previously voided units on the original fragment for the NC reconciliation.
+                    db.update("update kot_items set quantity=quantity-?,snapshot=snapshot||jsonb_build_object('quantity',quantity-?) where tenant_id=? and id=?",
+                            qty,qty,tenant,id(ki));
+                    db.update("""
+                        insert into kot_items(id,tenant_id,kot_id,order_item_id,quantity,snapshot,ready)
+                        select ?,tenant_id,kot_id,?,?,snapshot||jsonb_build_object('id',?::uuid,'quantity',?::integer),ready
+                        from kot_items where tenant_id=? and id=?
+                        """,UUID.randomUUID(),moved,qty,moved,qty,tenant,id(ki));
+                }
+            }
+            var log=new LinkedHashMap<String,Object>();
+            log.put("from_table",from.get("name"));log.put("to_table",target.get("name"));
+            log.put("from_order",source.get("number"));log.put("to_order",dest.get("number"));
+            log.put("destination_order_id",destination);log.put("source_line_id",id(line));log.put("destination_line_id",moved);
+            log.put("item",line.get("name"));log.put("variant",line.get("variant"));log.put("quantity",qty);
+            if(sent>0){
+                var ki=tickets.getFirst();
+                log.put("kot",ki.get("number"));log.put("nc_department",ki.get("nc_department_name"));
+                var slip=new LinkedHashMap<>(object(ki.get("snapshot")));
+                slip.put("quantity",qty);
+                slip.put("name","MOVE ONLY: "+text(line.get("name")));
+                slips.computeIfAbsent(id(ki.get("kot_id")),k->new ArrayList<>()).add(slip);
+            }
+            db.audit(a,outlet,"ITEM_TRANSFER","ORDER",orderId,request.reason().strip(),log);
+        }
+        if(request.printSlip()){
+            a.require("PRINT");
+            for(var entry:slips.entrySet()){
+                var original=printing.original(a,outlet,"KOT",entry.getKey());
+                // Older Windows agents preserve custom headings only for KOT reprints.
+                var payload=printing.payload(a,dest,"KOT TRANSFER REPRINT",text(object(original.get("payload")).get("reference")),entry.getValue());
+                payload.put("title","ITEM TRANSFER / KOT REPRINT");
+                payload.put("notes","DO NOT PREPARE AGAIN · "+from.get("name")+" to "+target.get("name"));
+                payload.put("table",target.get("name"));payload.put("tableSection",target.get("section"));
+                printing.enqueue(a,outlet,id(original.get("printer_id")),"KOT",entry.getKey(),id(original),payload);
+            }
+        }
+        if(support.lines(a,source,true).isEmpty()){
+            if(OperationsMoney.amount(source.get("discount")).signum()>0)
+                throw new ApiException(409,"Remove the order discount before moving all items.");
+            db.update("update orders set status='CANCELLED',version=version+1,updated_at=now() where tenant_id=? and id=?",tenant,orderId);
+        }else{
+            support.assertDiscount(a,source);support.bump(a,source);
+        }
+        followQrItems(a,orderId);
+        support.bump(a,dest);
+        return detail(a,destination);
+    }
+
+    // Keep a split QR request active while another table still has part of it.
+    // The guest token and original table are never reassigned.
+    void followQrItems(Actor a, UUID orderId) {
+        db.update("""
+            with remaining as (
+              select r.id, (array_agg(distinct oi.order_id order by oi.order_id)
+                        filter(where o.status in ('OPEN','BILL_PENDING')))[1] next_order,
+                     bool_and(o.status='SETTLED') paid
+              from qr_service_requests r
+              join qr_request_lines q on q.tenant_id=r.tenant_id and q.request_id=r.id
+              join order_items oi on oi.tenant_id=q.tenant_id and oi.qr_request_line_id=q.id and not oi.cancelled
+              join orders o on o.tenant_id=oi.tenant_id and o.id=oi.order_id and o.outlet_id=r.outlet_id
+              where r.tenant_id=? and r.order_id=? and r.request_type='ORDER' and r.status='ACCEPTED'
+              group by r.id
+              having not bool_or(oi.order_id=r.order_id and o.status in ('OPEN','BILL_PENDING'))
+            )
+            update qr_service_requests r set order_id=coalesce(m.next_order,r.order_id),
+              status=case when m.paid then 'COMPLETED' else r.status end,updated_at=now()
+            from remaining m where r.tenant_id=? and r.id=m.id
+            """,a.tenantId(),orderId,a.tenantId());
+    }
+
+    private void checkTransferOrder(Actor a,Map<String,Object> order){
+        if(!"DINE_IN".equals(order.get("service_mode")) || !"OPEN".equals(order.get("status"))
+            || !db.list("select id from bills where tenant_id=? and order_id=? and status<>'CANCELLED'",a.tenantId(),id(order)).isEmpty())
+            throw new ApiException(409,"Only unbilled, open dine-in orders can transfer items.");
+        if(db.list("""
+            select o.id from orders o join outlets x on x.tenant_id=o.tenant_id and x.id=o.outlet_id
+            where o.tenant_id=? and o.id=? and pos_day(o.tenant_id,o.outlet_id,o.created_at,x.timezone)
+             =pos_day(o.tenant_id,o.outlet_id,now(),x.timezone)
+            """,a.tenantId(),id(order)).isEmpty())
+            throw new ApiException(409,"Transfers must stay within the current business day.");
+    }
+
     public Map<String,Object> send(Actor a,UUID orderId,OperationsDtos.SendKot request) {
         Map<String,Object> order=support.order(a,orderId,true); version(order,request.version()); open(order); UUID outlet=id(order.get("outlet_id"));
         List<Map<String,Object>> unsent=support.lines(a,order,true).stream().filter(l -> integer(l.get("sent_quantity"))<integer(l.get("quantity"))).toList();
@@ -293,16 +437,33 @@ public class OrderService {
     public List<Map<String,Object>> kots(Actor a,UUID outlet) {
         db.outlet(a,outlet);
         List<Map<String,Object>> result=db.list("select k.*,k.number as kot_number,o.number as order_number,o.status as order_status,o.service_mode,t.name as table_name,t.section as table_section from kots k join orders o on o.tenant_id=k.tenant_id and o.outlet_id=k.outlet_id and o.id=k.order_id left join restaurant_tables t on t.tenant_id=o.tenant_id and t.outlet_id=o.outlet_id and t.id=o.table_id where k.tenant_id=? and o.tenant_id=? and k.outlet_id=? order by k.created_at desc,k.id",a.tenantId(),a.tenantId(),outlet);
-        for(Map<String,Object> kot:result) kot.put("items",kotLines(a,kot)); return result;
+        for(var kot:result) {
+            var items=kotLines(a,kot);
+            describeTicket(kot,items);
+            kot.put("items",items);
+            var active=items.stream().filter(i->integer(i.get("active_quantity"))>0).toList();
+            if(!active.isEmpty() && Boolean.TRUE.equals(kot.get("shared_ticket"))){
+                kot.put("table_name",String.join(" / ",active.stream().map(i->text(i.get("serving_table"))).distinct().toList()));
+                kot.put("table_section","");
+                kot.put("order_number",String.join(" / ",active.stream().map(i->text(i.get("serving_number"))).distinct().toList()));
+            }
+        }
+        return result;
+    }
+    private void describeTicket(Map<String,Object> kot,List<Map<String,Object>> lines){
+        kot.put("shared_ticket",lines.stream().anyMatch(i->!id(kot.get("order_id")).equals(id(i.get("serving_order")))));
     }
     private List<Map<String,Object>> kotLines(Actor a,Map<String,Object> kot) {
         UUID outlet=id(kot.get("outlet_id")); db.outlet(a,outlet);
         List<Map<String,Object>> rows=db.list("""
                 select i.*,case when oi.cancelled then 0 else least(i.quantity,oi.quantity) end as active_quantity,
-                       oi.cancelled as order_item_cancelled
+                       oi.cancelled as order_item_cancelled,oi.order_id as serving_order,
+                       t.name as serving_table,t.section as serving_section,o.number as serving_number
                 from kot_items i
                 join kots k on k.tenant_id=i.tenant_id and k.id=i.kot_id
                 join order_items oi on oi.tenant_id=i.tenant_id and oi.id=i.order_item_id
+                join orders o on o.tenant_id=oi.tenant_id and o.id=oi.order_id and o.outlet_id=k.outlet_id
+                left join restaurant_tables t on t.tenant_id=o.tenant_id and t.id=o.table_id
                 where i.tenant_id=? and k.tenant_id=? and k.outlet_id=? and i.kot_id=?
                 order by i.order_item_id,i.id
                 """,a.tenantId(),a.tenantId(),outlet,id(kot));
@@ -376,12 +537,18 @@ public class OrderService {
         Map<String,Object> order=support.order(a,id(kot.get("order_id")),true); open(order); UUID outlet=id(order.get("outlet_id"));
         kot=support.kot(a,kotId,true);
         if(!db.list("select id from bills where tenant_id=? and outlet_id=? and order_id=? and status<>'CANCELLED'",a.tenantId(),outlet,id(order)).isEmpty()) throw new ApiException(409,"Cancel unpaid bills before cancelling kitchen items; paid refunds are not supported");
+        if(kotLines(a,kot).stream().anyMatch(i->!id(order).equals(id(i.get("serving_order")))))
+            throw new ApiException(409,"Transferred ticket. Void individual items at their current table.");
         cancelWholeKot(a,order,kot,reason); finishItemRemoval(a,order,reason); return kotDetail(a,kotId);
     }
     public Map<String,Object> voidKotItems(Actor a, UUID kotId, OperationsDtos.VoidKotItems request) {
         Map<String,Object> kot = support.kot(a,kotId,false);
-        UUID orderId = id(kot.get("order_id"));
+        support.lockOutlet(a,id(kot.get("outlet_id")));
+        UUID orderId = id(db.one("select order_id from order_items where tenant_id=? and id=?",a.tenantId(),request.orderItemIds().getFirst()).get("order_id"));
         Map<String,Object> order = support.order(a,orderId,true);
+        if(!orderId.equals(request.orderId()==null ? id(kot.get("order_id")) : request.orderId()))
+            throw new ApiException(409,"Items moved to another table. Refresh before voiding.");
+        if(!id(order.get("outlet_id")).equals(id(kot.get("outlet_id")))) throw new ApiException(409,"Ticket outlet changed.");
         version(order,request.version());
         open(order);
         kot = support.kot(a,kotId,true);
@@ -411,6 +578,7 @@ public class OrderService {
     private void finishItemRemoval(Actor a, Map<String,Object> order, String reason) {
         UUID outlet = id(order.get("outlet_id"));
         UUID orderId = id(order);
+        followQrItems(a,orderId);
         if (order.get("table_id") != null && support.lines(a,order,true).isEmpty() &&
                 db.list("select id from bills where tenant_id=? and outlet_id=? and order_id=? and status<>'CANCELLED'",
                         a.tenantId(),outlet,orderId).isEmpty()) {
@@ -431,6 +599,7 @@ public class OrderService {
     private List<Map<String,Object>> activeKotLines(Actor a,Map<String,Object> order,Map<String,Object> kot) {
         List<Map<String,Object>> active=new ArrayList<>();
         for(Map<String,Object> item:kotLines(a,kot)) {
+            if(!id(order).equals(id(item.get("serving_order")))) continue;
             Map<String,Object> line=support.line(a,order,id(item.get("order_item_id")));
             if(Boolean.TRUE.equals(line.get("cancelled"))) continue;
             int remaining = integer(line.get("quantity"));
@@ -451,7 +620,9 @@ public class OrderService {
     }
 
     private void cancelKotLines(Actor a,Map<String,Object> order,Map<String,Object> kot,List<Map<String,Object>> items,boolean close,String reason) {
-        int originalQuantity = kotLines(a,kot).stream().mapToInt(item -> integer(item.get("quantity"))).sum();
+        var ticketItems=kotLines(a,kot);
+        close=close && ticketItems.stream().noneMatch(i->!id(order).equals(id(i.get("serving_order"))) && integer(i.get("active_quantity"))>0);
+        int originalQuantity = ticketItems.stream().mapToInt(item -> integer(item.get("quantity"))).sum();
         boolean entireOriginal = items.stream().mapToInt(item -> integer(item.get("quantity"))).sum() == originalQuantity;
         printing.cancelKotJob(a,kot,reason,items.stream().map(item -> object(item.get("snapshot"))).toList(),entireOriginal);
         for (var item : items) {
@@ -466,7 +637,7 @@ public class OrderService {
                     where tenant_id=? and order_id=? and id=?
                     """,quantity,quantity,quantity,quantity,quantity,a.tenantId(),id(order),id(item.get("order_item_id")));
         }
-        if(close) db.update("update kots set status='CANCELLED',reason=?,updated_at=now() where tenant_id=? and outlet_id=? and order_id=? and id=?",reason,a.tenantId(),id(order.get("outlet_id")),id(order),id(kot));
+        if(close) db.update("update kots set status='CANCELLED',reason=?,updated_at=now() where tenant_id=? and outlet_id=? and id=?",reason,a.tenantId(),id(order.get("outlet_id")),id(kot));
         db.audit(a,id(order.get("outlet_id")),"KOT_CANCEL","KOT",id(kot),reason,Map.of("order_id",id(order),"number",kot.get("number"),"items",items,"wholeTicket",close,
                 "ncDepartment",text(kot.get("nc_department_name"))));
     }
@@ -493,14 +664,17 @@ public class OrderService {
         if(!Set.of("DRAFT","OPEN","BILL_PENDING").contains(text(order.get("status")))) throw new ApiException(409,"Order cannot be cancelled in its current state");
         List<Map<String,Object>> bills=db.list("select * from bills where tenant_id=? and outlet_id=? and order_id=? and status<>'CANCELLED' order by id for update",a.tenantId(),outlet,orderId);
         if(bills.stream().anyMatch(b -> "PAID".equals(b.get("status")))) throw new ApiException(409,"Paid refunds and reversals are not supported");
-        for(Map<String,Object> kot:db.list("select * from kots where tenant_id=? and outlet_id=? and order_id=? and status<>'CANCELLED' order by id for update",a.tenantId(),outlet,orderId)) cancelWholeKot(a,order,kot,request.reason());
+        for(Map<String,Object> kot:db.list("select * from kots k where k.tenant_id=? and k.outlet_id=? and exists(select 1 from kot_items i join order_items oi on oi.tenant_id=i.tenant_id and oi.id=i.order_item_id where i.tenant_id=k.tenant_id and i.kot_id=k.id and oi.order_id=? and not oi.cancelled) and k.status<>'CANCELLED' order by k.id for update",a.tenantId(),outlet,orderId)) cancelWholeKot(a,order,kot,request.reason());
         for(Map<String,Object> bill:bills) {
             db.update("update bills set status='CANCELLED',reason=?,version=version+1 where tenant_id=? and outlet_id=? and order_id=? and id=?",request.reason(),a.tenantId(),outlet,orderId,id(bill));
             db.audit(a,outlet,"BILL_CANCEL","BILL",id(bill),request.reason(),Map.of("order_id",orderId,"number",bill.get("number"),"total",bill.get("total")));
         }
+        for(var line:support.lines(a,order,true))
+            if(line.get("qr_request_line_id")!=null) markQrItemDeclined(a,line,integer(line.get("quantity")),request.reason());
         db.update("update order_items set cancelled=true where tenant_id=? and order_id=?",a.tenantId(),orderId);
+        followQrItems(a,orderId);
         db.update("update orders set status='CANCELLED',discount=0,version=version+1,updated_at=now() where tenant_id=? and outlet_id=? and id=?",a.tenantId(),outlet,orderId);
-        db.update("update qr_service_requests set status='REJECTED',reason=?,updated_at=now() where tenant_id=? and order_id=? and request_type='ORDER' and status in ('ACCEPTED','COMPLETED')",request.reason(),a.tenantId(),orderId);
+        db.update("update qr_service_requests set status='REJECTED',reason=?,updated_at=now() where tenant_id=? and order_id=? and request_type='ORDER' and status in ('ACCEPTED','COMPLETED') and not exists(select 1 from qr_request_lines q join order_items i on i.tenant_id=q.tenant_id and i.qr_request_line_id=q.id where q.tenant_id=qr_service_requests.tenant_id and q.request_id=qr_service_requests.id and not i.cancelled)",request.reason(),a.tenantId(),orderId);
         db.audit(a,outlet,"ORDER_CANCEL","ORDER",orderId,request.reason(),Map.of("number",order.get("number"),"table_id",text(order.get("table_id")))); return detail(a,orderId);
     }
     public Map<String,Object> reprintKot(Actor a,UUID kotId,String reason) {

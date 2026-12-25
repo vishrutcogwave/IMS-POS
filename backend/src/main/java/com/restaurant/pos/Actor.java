@@ -21,7 +21,7 @@ public record Actor(UUID tenantId, UUID userId, String role, String name, String
             "KITCHEN", "BILL", "CANCEL", "REPORT", "SETTINGS", "USERS", "PRINT",
             "INVENTORY", "INVENTORY_MANAGE", "INVENTORY_UPLOAD", "PURCHASE_VIEW", "PURCHASE_CREATE", "PURCHASE_EDIT", "PURCHASE_APPROVE", "PURCHASE_RECEIVE", "PURCHASE_RETURN", "SUPPLIER_MANAGE", "QR_REQUESTS");
     private static final Map<String, List<String>> PERMISSIONS = Map.of(
-            "OWNER", java.util.stream.Stream.concat(withPrint(ADMIN).stream(), java.util.stream.Stream.of("DAY_START","DAY_CLOSE","DAY_CORRECT","OPEN_BILL","BAR_VIEW","BAR_COUNTER","BAR_ISSUE","BAR_RECEIVE","BAR_CONSUME","BAR_CONFIRM","BAR_RETURN","BAR_WASTE","BAR_EDIT","BAR_REPORT","BAR_STOCK_IMPORT")).toList(), "MANAGER", withPrint(ADMIN),
+            "OWNER", java.util.stream.Stream.concat(withPrint(ADMIN).stream(), java.util.stream.Stream.of("TRANSFER_ITEMS","DAY_START","DAY_CLOSE","DAY_CORRECT","OPEN_BILL","BAR_VIEW","BAR_COUNTER","BAR_ISSUE","BAR_RECEIVE","BAR_CONSUME","BAR_CONFIRM","BAR_RETURN","BAR_WASTE","BAR_EDIT","BAR_REPORT","BAR_STOCK_IMPORT")).toList(), "MANAGER", withPrint(ADMIN),
             "CASHIER", List.of("DASHBOARD", "ORDER", "BILL", "PRINT", "PRINT_JOBS", "PRINT_BILL", "REPRINT_BILL"),
             "WAITER", List.of("ORDER", "TRANSFER", "PRINT", "PRINT_JOBS", "REPRINT_KOT", "REPRINT_NC_KOT", "QR_REQUESTS"),
             "KITCHEN", List.of("KITCHEN", "PRINT", "PRINT_JOBS", "REPRINT_KOT", "REPRINT_NC_KOT"),

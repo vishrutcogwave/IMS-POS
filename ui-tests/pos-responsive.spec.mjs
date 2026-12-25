@@ -709,3 +709,38 @@ test('mobile branch controls confirm opening and closing and keep reports access
   await expect(page.getByRole('button',{name:'Manage day'})).toBeVisible();
   expect(actions).toEqual(['SETTINGS','START','CLOSE']);
 });
+
+test('transfer part of a table order and verify the destination with the real API', async ({page})=>{
+  await signIn(page);
+  const order=await createLocalFloorOrder(page);
+  await openPage(page,'Tables');
+  await page.getByRole('button',{name:'Resume latest order at '+order.table_name,exact:true}).click();
+  await page.setViewportSize({width:390,height:750});
+  await page.locator('.mobile-cart-toggle').click();
+  const cart=page.locator('.cart-pane');
+  await cart.getByRole('button',{name:/^Increase /}).click();
+  await expect(cart.locator('.cart-quantity')).toHaveText('2');
+  await cart.getByText('Transfer items',{exact:true}).click();
+  const select=page.getByLabel('Destination table');
+  const target=select.locator('option').filter({hasText:/Available/}).first();
+  await select.selectOption(await target.getAttribute('value'));
+  await page.getByLabel('Find items').fill(order.items[0].name);
+  await page.locator('.move-step button').last().click();
+  await page.getByLabel('Required audit reason').fill('Split party across two tables');
+  const saved=page.waitForResponse(r=>r.url().endsWith('/transfer-items'));
+  await page.getByRole('button',{name:/Confirm action/}).click();
+  const response=await saved;
+  expect(response.status()).toBe(200);
+  const dest=await response.json();
+  try {
+    await expect(page.locator('.move-list')).toHaveCount(0);
+    expect(dest.items[0].quantity).toBe(1);
+    const source=await (await page.request.get('/api/orders/'+order.id)).json();
+    expect(source.items[0].quantity).toBe(1);
+    await expect(cart.locator('.cart-quantity')).toHaveText('1');
+  } finally {
+    const session=await (await page.request.get('/api/auth/me')).json();
+    const cleanup=await page.request.post('/api/orders/'+dest.id+'/cancel',{headers:{'Idempotency-Key':randomUUID(),'X-CSRF-Token':session.csrfToken,Origin:new URL(page.url()).origin},data:{version:dest.version,reason:'UI transfer cleanup'}});
+    expect(cleanup.ok()).toBeTruthy();
+  }
+});

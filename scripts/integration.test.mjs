@@ -1070,14 +1070,24 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(login.status, 200);
     const cookie = login.headers.getSetCookie().find(value => value.startsWith('pos_qr_guest='))?.split(';')[0];
     assert.ok(cookie);
-    const submitted = await request(null, '/qr/public/requests', { type: 'ORDER', items: [{ menuItemId: sharedItem.id, categoryId: categoryB.id, quantity: 1 }] }, 'POST', { Cookie: cookie });
+    const submitted = await request(null, '/qr/public/requests', { type: 'ORDER', items: [{ menuItemId: sharedItem.id, categoryId: categoryB.id, quantity: 2 }] }, 'POST', { Cookie: cookie });
     assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
     const branchId = catalog.outlet.branch_id;
     const steward = await ok(a, '/settings/stewards', { branchId, name: 'Category waiter ' + suffix, active: true });
     const accepted = await ok(a, `/qr/requests/${submitted.data.id}`, { action: 'ACCEPT', stewardId: steward.id });
     const qrOrder = await ok(a, `/orders/${accepted.orderId}`);
     assert.equal(qrOrder.items[0].category_id, categoryB.id);
-    await ok(a, `/orders/${qrOrder.id}/cancel`, { version: qrOrder.version, reason: 'Shared category QR test complete' });
+    const nextTable=await ok(a,'/settings/tables',{outletId:outlet.id,name:'QR transfer',seats:2});
+    const qrMove='/orders/'+qrOrder.id+'/transfer-items';
+    let moved=await ok(a,qrMove,{version:qrOrder.version,tableId:nextTable.id,reason:'Guest relocated',items:[{itemId:qrOrder.items[0].id,quantity:1}]});
+    const rest=await ok(a,'/orders/'+qrOrder.id);
+    assert.equal(rest.items[0].quantity,1);
+    assert.equal(moved.items[0].qr_request_line_id,qrOrder.items[0].qr_request_line_id);
+    moved=await ok(a,qrMove,{version:rest.version,tableId:nextTable.id,destinationOrderId:moved.id,destinationVersion:moved.version,reason:'Second guest relocated',items:[{itemId:rest.items[0].id,quantity:1}]});
+    assert.equal(moved.items.length,2);
+    assert.equal(moved.items[0].qr_request_line_id,qrOrder.items[0].qr_request_line_id);
+    assert.equal((await ok(a,'/orders/'+qrOrder.id)).status,'CANCELLED');
+    await ok(a, '/orders/'+moved.id+'/cancel', { version: moved.version, reason: 'Shared category QR test complete' });
   });
   await t.test('transfer, kitchen cancellation and unpaid bill modification preserve history', async () => {
     const target = await ok(a, '/settings/tables', { outletId: outlet.id, name: 'T2', section: 'Dining', seats: 4 });
@@ -1165,7 +1175,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(Number(tableReport.totals.row_count), 2);
     assert.ok(tableReport.rows.every(row => row.table_name === 'T1' && row.table_section === 'Dining' && row.items.length));
     assert.ok(tableReport.rows.some(row => row.payments.some(payment => payment.method === 'CASH')));
-    for (const report of ['daily-sales','item-sales','category-sales','group-sales','branch-sales','outlet-sales','payment-details','chance-sheet','round-off','service-charges','kot-register','nc-kots','nc-department-totals','kot-cancellations','bill-reprints','open-bills','bill-cancellations','bill-modifications','table-activity','tax-settlement']) {
+    for (const report of ['daily-sales','item-sales','category-sales','group-sales','branch-sales','outlet-sales','payment-details','chance-sheet','round-off','service-charges','kot-register','nc-kots','nc-department-totals','kot-cancellations','bill-reprints','open-bills','bill-cancellations','bill-modifications','table-activity','item-transfers','tax-settlement']) {
       const empty = await ok(a, `/reports/${report}?branchId=${branchId}&from=${today}&to=${today}&search=NoMatch%25_999`);
       assert.equal(empty.totalElements, 0, report);
       assert.equal(empty.totals.row_count, 0);
@@ -1188,7 +1198,7 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     assert.equal(otherTenantTableReport.totalElements, 0, 'a table id from another tenant reveals no bills');
     const badTableTime = await request(a, `/reports/table-bills/data?branchId=${branchId}&tableId=${table.id}&from=${today}&to=${today}&fromTime=18:00&toTime=09:00`);
     assert.equal(badTableTime.status, 400, 'inverted time ranges are rejected');
-    for (const type of ['daily-sales','item-sales','category-sales','outlet-sales','payments','payment-details','chance-sheet','round-off','service-charges','kot-register','nc-kots','kot-cancellations','bill-reprints','bill-cancellations','bill-modifications','table-activity','tax-settlement']) {
+    for (const type of ['daily-sales','item-sales','category-sales','outlet-sales','payments','payment-details','chance-sheet','round-off','service-charges','kot-register','nc-kots','kot-cancellations','bill-reprints','bill-cancellations','bill-modifications','table-activity','item-transfers','tax-settlement']) {
       const report = await ok(a, `/reports/${type}?${query}&page=0&size=10`);
       assert.ok(Array.isArray(report.rows), `${type} rows`);
       assert.ok(Number.isFinite(Number(report.totalElements)), `${type} pagination`);
@@ -1239,6 +1249,80 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     denied(await request(b, `/reports/daily-sales/export?${query}`));
     denied(await request(cashier, `/reports/daily-sales?${query}`), [403]);
   });
+  await t.test('item transfer preserves sent and unsent quantities, rejects stale moves and reconciles reports', async () => {
+    const makeTable=name=>ok(a,'/settings/tables',{outletId:outlet.id,name,section:'Dining',seats:4});
+    const src=await makeTable('Move A'), dest=await makeTable('Move B');
+    let o=await ok(a,'/orders',{outletId:outlet.id,serviceMode:'DINE_IN',tableId:src.id,covers:2});
+    const path='/orders/'+o.id, move=path+'/transfer-items';
+    const movements='/inventory/movements?branchId='+(await ok(a,'/catalog?outletId='+outlet.id)).outlet.branch_id;
+    const inventoryBefore=await ok(a,movements);
+    o=await ok(a,path+'/items',{version:o.version,menuItemId:itemA.id,quantity:3,variant:'Large',modifiers:['Extra rice'],notes:'Separate preparation'});
+    o=await ok(a,path+'/send',{version:o.version});
+    const kot=o.kots[0], first=o.items[0].id;
+    o=await ok(a,path+'/items',{version:o.version,menuItemId:itemA.id,quantity:2,notes:'Later'});
+    const second=o.items.find(i=>i.id!==first).id;
+    const body={version:o.version,tableId:dest.id,reason:'Guests moved seats',items:[{itemId:first,quantity:1}],printSlip:true};
+    denied(await request(cashier,move,body),[403]);
+    denied(await request(a,move,{...body,tableId:src.id}),[422]);
+    denied(await request(a,move,{...body,items:[{itemId:first,quantity:4}]}),[409]);
+    const key={'Idempotency-Key':crypto.randomUUID()};
+    let d=await ok(a,move,body,'POST',key);
+    assert.equal((await ok(a,move,body,'POST',key)).id,d.id);
+    assert.equal(d.kots[0].id,kot.id);
+    assert.equal(d.items[0].sent_quantity,1);
+    assert.equal(d.items[0].variant,'Large');
+    assert.equal(d.items[0].notes,'Separate preparation');
+    assert.equal(Number(d.subtotal),170);
+    const jobs=(await ok(a,'/printing/jobs?outletId='+outlet.id)).filter(j=>j.reference_id===kot.id);
+    assert.equal(jobs.filter(j=>!j.original_job_id).length,1);
+    assert.equal(jobs.length,2);
+    const slip=jobs.find(j=>j.original_job_id).payload;
+    assert.match(slip.title,/ITEM TRANSFER/);
+    assert.equal(slip.lines[0].categoryId,itemA.category_id);
+    assert.match(slip.notes,/DO NOT PREPARE AGAIN/);
+    denied(await request(a,move,body),[409]);
+    denied(await request(a,'/kots/'+kot.id+'/cancel',{reason:'Shared ticket must be protected'}),[409]);
+    o=await ok(a,path);
+    assert.equal(o.items.find(i=>i.id===first).quantity,2);
+    const merge={...body,version:o.version,destinationOrderId:d.id,destinationVersion:d.version,items:[{itemId:second,quantity:2}],printSlip:false};
+    denied(await request(a,move,{...merge,destinationVersion:d.version+1}),[409]);
+    const email='moving-'+suffix+'@saffron.test';
+    await ok(a,'/settings/users',{name:'Item transfer waiter',email,password,role:'WAITER',outletIds:[outlet.id],permissions:['ORDER','TRANSFER_ITEMS']});
+    const waiter=await login(testStore.slug,email,password);
+    denied(await request(waiter,path+'/transfer',{version:o.version,tableId:dest.id,reason:'Item permission only'}),[403]);
+    const attempts=await Promise.all([request(waiter,move,merge),request(waiter,move,merge)]);
+    assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);
+    d=await ok(a,'/orders/'+d.id);
+    assert.equal(d.items.find(i=>i.id===second).sent_quantity,0);
+    o=await ok(a,path);
+    const day=new Date(Date.now()+19800000).toISOString().slice(0,10);
+    const report=await ok(a,'/reports/item-transfers?outletId='+outlet.id+'&from='+day+'&to='+day);
+    assert.equal(report.rows.filter(r=>r.from_table===src.name).length,2);
+    assert.ok(report.rows.some(r=>r.staff_name==='Item transfer waiter' && Number(r.quantity)===2));
+    const tickets=await ok(waiter,'/waiter/tickets?outletId='+outlet.id);
+    assert.deepEqual(tickets.filter(t=>t.id===kot.id).map(t=>t.order_id).sort(),[o.id,d.id].sort());
+    assert.equal((await request(a,'/reports/item-transfers/export?outletId='+outlet.id+'&from='+day+'&to='+day)).status,200);
+    assert.deepEqual((await ok(a,movements)).rows,inventoryBefore.rows);
+    denied(await request(a,'/kots/'+kot.id+'/void-items',{version:d.version,orderId:o.id,orderItemIds:[d.items[0].id],reason:'Stale order selection',quantity:1}),[409]);
+    await ok(a,path+'/cancel',{version:o.version,reason:'Close source only'});
+    d=await ok(a,'/orders/'+d.id);
+    assert.notEqual(d.kots[0].status,'CANCELLED');
+    d=await ok(a,'/orders/'+d.id+'/send',{version:d.version});
+    assert.equal(d.kots.length,2);
+    d=await ok(a,'/orders/'+d.id+'/bills',{version:d.version});
+    denied(await request(a,'/orders/'+d.id+'/transfer-items',{...body,version:d.version,tableId:src.id}),[409]);
+    const dashboard='/dashboard?outletId='+outlet.id+'&from='+day+'&to='+day;
+    const before=await ok(a,dashboard);
+    const bill=d.bills[0];
+    assert.equal(Number(bill.total),388.5);
+    const paid=await ok(a,'/bills/'+bill.id+'/settle',{version:bill.version,cashTendered:Number(bill.total),payments:[{method:'CASH',amount:Number(bill.total)}]});
+    assert.equal(paid.status,'PAID');
+    assert.equal((await ok(a,'/orders/'+d.id)).status,'SETTLED');
+    const after=await ok(a,dashboard);
+    assert.equal(Number(after.sales)-Number(before.sales),388.5);
+    assert.equal(Number(after.billCount)-Number(before.billCount),1);
+  });
+
   await t.test('owner bill-rounding setting snapshots totals, receipts and round-off reports', async () => {
     const billItem = await ok(a, '/settings/items', { outletId: outlet.id, categoryId: categoryA.id,
       name: 'Rounding verification ' + suffix, description: '', price: 99.99, taxRate: 5,
@@ -2006,6 +2090,11 @@ test('Real PostgreSQL tenant isolation and restaurant lifecycle', async t => {
     denied(await request(a, send, { version: order.version, ncDepartmentId: department.id }), [422]);
     order = await ok(a, send, { version: order.version, ncDepartmentId: department.id, ncReason: 'Staff meal' });
     assert.equal(Number(order.total), 0);
+    const dest=await ok(a,'/settings/tables',{outletId:outlet.id,name:'NC destination',seats:2});
+    order=await ok(a,'/orders/'+order.id+'/transfer-items',{version:order.version,tableId:dest.id,reason:'NC moved',items:[{itemId:order.items[0].id,quantity:1}]});
+    assert.equal(Number(order.total),0);
+    assert.equal(order.items[0].non_chargeable,true);
+    assert.equal(order.kots[0].nc_department_name,department.name);
     await ok(a, '/orders/' + order.id + '/cancel', { version: order.version, reason: 'QA cleanup' });
   });
   await t.test('logout revokes server session', async () => {
@@ -2517,7 +2606,10 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal((await daily('daily-sales',tomorrow)).rows[0].date,tomorrow);
   let nightOrder=await ok(resetOwner,'/orders',{outletId,serviceMode:'DINE_IN',tableId:table.id,covers:1});
   nightOrder=await ok(resetOwner,'/orders/'+nightOrder.id+'/items',{version:nightOrder.version,menuItemId:item.id,quantity:1});
-  await ok(resetOwner,'/orders/'+nightOrder.id+'/send',{version:nightOrder.version});
+  nightOrder=await ok(resetOwner,'/orders/'+nightOrder.id+'/send',{version:nightOrder.version});
+  const receiving=await ok(resetOwner,'/settings/tables',{outletId,name:'Night transfer',seats:2});
+  await ok(resetOwner,'/orders/'+nightOrder.id+'/transfer-items',{version:nightOrder.version,tableId:receiving.id,reason:'Night shift move',items:[{itemId:nightOrder.items[0].id,quantity:1}]});
+  assert.equal((await daily('item-transfers',tomorrow)).rows.length,1);
   assert.ok((await daily('kot-register',tomorrow)).rows.some(row=>row.order_id===nightOrder.id));
   await ok(resetOwner,'/inventory/adjustments',{...opening,movementType:'FOUND'});
   assert.ok((await ok(resetOwner,'/inventory/movements?branchId='+resetBranchId+'&from='+tomorrow+'&to='+tomorrow)).rows.some(m=>m.business_date===tomorrow));
@@ -2550,7 +2642,7 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(nightCounts.businessDayEvents,1);
   assert.equal(beforeDay.businessDayEvents,2);
   assert.equal(nightCounts.kots,1);
-  assert.equal(nightCounts.orders,1);
+  assert.equal(nightCounts.orders,2);
   assert.equal(nightCounts.bills,0);
   assert.ok(nightCounts.inventory_movements>0);
   assert.ok(beforeDay.bills>0 && beforeDay.payments>0);
@@ -2561,6 +2653,7 @@ test('Platform administrator controls access and audits subscriptions without te
   assert.equal(dayReset.reset,true);
   assert.equal(dayReset.businessDays,1);
   assert.equal(dayReset.businessDayEvents,1);
+  assert.equal((await daily('item-transfers',tomorrow)).rows.length,0);
   const cleared=await adminCounts(tomorrow);
   for(const key of ['orders','bills','kots','payments','inventory_movements','printJobs','transactionAuditEntries'])assert.equal(cleared[key],0,key);
   assert.deepEqual(await adminCounts(barDate),beforeDay);

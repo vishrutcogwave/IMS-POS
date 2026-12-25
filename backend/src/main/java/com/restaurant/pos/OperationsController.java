@@ -56,6 +56,12 @@ public class OperationsController {
         Actor a=Actor.current(); if (!a.can("CANCEL")) a.require("ORDER");
         return keys.execute(a,key,"POST /orders/"+id+"/items/"+itemId+"/cancel",body,true,() -> scope.order(a,id,false),() -> orders.cancelItem(a,id,itemId,body));
     }
+    @PostMapping("/orders/{id}/transfer-items")
+    public Object transferItems(@PathVariable UUID id,@Valid @RequestBody ItemTransfer body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
+        Actor a=Actor.current(); a.require("ORDER"); a.require("TRANSFER_ITEMS");
+        return keys.execute(a,key,"POST /orders/"+id+"/transfer-items",body,true,
+                () -> scope.order(a,id,false),() -> orders.transferItems(a,id,body));
+    }
     @PostMapping("/orders/{id}/transfer")
     public Object transfer(@PathVariable UUID id,@Valid @RequestBody Transfer body,@RequestHeader(value="Idempotency-Key",required=false) String key) {
         Actor a=Actor.current(); a.require("TRANSFER");

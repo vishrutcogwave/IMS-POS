@@ -44,6 +44,7 @@ export function OwnerDashboardPage() {
   const [range, setRange] = useDateRange();
   const changes = useReportSearch();
   const audit = useLoad(() => api.report('bill-modifications', branchId, undefined, range, 0, 100, { search: changes.term }), [branchId, range.from, range.to, changes.term]);
+  const moves = useLoad(() => api.report('item-transfers',branchId,undefined,range,0,20),[branchId,range.from,range.to]);
   const refresh = () => audit.reload();
   const format = useMoney();
   const grouped = new Map<string, Record<string, unknown>[]>();
@@ -56,6 +57,16 @@ export function OwnerDashboardPage() {
     <PageHeader eyebrow="OWNER CONTROL" title="Owner Dashboard" description="Live service across your tables and a date-wise record of bill changes." />
     <div className="overview-strip"><div><span className="tiny-dot" /><strong>{branchName}</strong><span className="muted">Live floor · {outlet?.timezone || 'all accessible outlets'}</span></div><DateFilters value={range} onChange={setRange} /></div>
     <OwnerLiveFloor branchId={branchId} outlets={session.outlets} />
+    <section className="card owner-audit" aria-labelledby="owner-transfers">
+      <div className="owner-audit-heading"><h2 id="owner-transfers">Item transfers</h2><Badge>{moves.data?.totalElements ?? 0} LINES</Badge><Refresh onClick={moves.reload} busy={moves.loading}/></div>
+      {moves.error ? <LoadError error={moves.error} retry={moves.reload}/> : moves.loading ? <Loading/> : !moves.data?.rows.length ?
+        <p>No items transferred in this period.</p> : <div className="owner-audit-list">{moves.data.rows.map(row=>
+          <article key={String(row.id)} style={{overflowWrap:'anywhere'}}>
+            <strong>{String(row.from_table)} to {String(row.to_table)} / {String(row.quantity)} x {String(row.item)} {String(row.variant || '')}</strong>
+            <p>{String(row.business_date)} / {String(row.staff_name || '')} / {String(row.reason)}</p>
+          </article>)}</div>}
+      {(moves.data?.totalElements || 0)>20 && <small>Latest 20 lines. See Reports / Item transfers for all entries.</small>}
+    </section>
     <section className="card owner-audit" aria-labelledby="owner-audit-title">
       <div className="owner-audit-heading"><div><span className="eyebrow">AUDIT TRAIL</span><h2 id="owner-audit-title">Bill changes</h2><p>Who changed a bill, what changed, and the recorded reason.</p></div><Badge>{audit.data?.totalElements ?? 0} RECORDS</Badge><Refresh onClick={refresh} busy={audit.loading} /></div>
       <ResultSearch search={changes} title="Search bill changes" />

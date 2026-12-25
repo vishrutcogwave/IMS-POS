@@ -40,9 +40,9 @@ export function KitchenPage() {
       <div className="ticket-top"><div><span className="eyebrow">#{ticket.kot_number || ticket.id.slice(0, 8)}</span><h2>{ticket.table_name || label(ticket.service_mode)}</h2>{ticket.table_section && <span className="small-text"><strong>{ticket.table_section}</strong> section</span>}<span className="small-text muted">{outletNames.get(ticket.outlet_id) || 'Outlet'} · Order #{ticket.order_number}</span></div><Badge status={ticket.status} /></div>
       <div className="ticket-meta"><span><Clock3 size={14} />{dateTime(ticket.created_at)}</span>{ticket.printer_name && <span>{ticket.printer_name}</span>}</div>
       <button className="text-button" onClick={() => setPreviewTicket(ticket)}>Preview ticket</button>
-      <div className="ticket-items">{ticket.items.map((line, i) => <div className={`ticket-item-row ${line.ready ? 'is-ready' : ''}`} key={line.id || i}><span className="ticket-qty">{line.active_quantity ?? line.quantity}</span><div className="ticket-item-content"><strong>{itemName(line)}</strong>{line.variant && <small>{line.variant}</small>}{!!line.modifiers?.length && <small>+ {line.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', ')}</small>}{line.notes && <p className="kitchen-note">{line.notes}</p>}</div>{can('KITCHEN') && ticket.status === 'PREPARING' && !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0 && <Button className={line.ready ? 'secondary item-ready-button' : 'item-ready-button'} disabled={action.blocked || line.ready} onClick={() => void action.run(async () => { await api.kotItemReady(ticket.id, line.id); state.reload(); }, `${itemName(line)} marked ready.`)}>{line.ready ? <><Check size={15} />Ready</> : 'Mark ready'}</Button>}</div>)}</div>
+      <div className="ticket-items">{ticket.items.map((line, i) => <div className={`ticket-item-row ${line.ready ? 'is-ready' : ''}`} key={line.id || i}><span className="ticket-qty">{line.active_quantity ?? line.quantity}</span><div className="ticket-item-content"><strong>{itemName(line)}</strong>{ticket.shared_ticket && <small>Serve at {line.serving_section} {line.serving_table}</small>}{line.variant && <small>{line.variant}</small>}{!!line.modifiers?.length && <small>+ {line.modifiers.map(m => typeof m === 'string' ? m : m.name).join(', ')}</small>}{line.notes && <p className="kitchen-note">{line.notes}</p>}</div>{can('KITCHEN') && ticket.status === 'PREPARING' && !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0 && <Button className={line.ready ? 'secondary item-ready-button' : 'item-ready-button'} disabled={action.blocked || line.ready} onClick={() => void action.run(async () => { await api.kotItemReady(ticket.id, line.id); state.reload(); }, `${itemName(line)} marked ready.`)}>{line.ready ? <><Check size={15} />Ready</> : 'Mark ready'}</Button>}</div>)}</div>
       <div className="ticket-actions">{can('KITCHEN') && progress[ticket.status] && <Button className={`full ${ticket.status === 'PREPARING' ? 'green-button' : ticket.status === 'READY' ? 'secondary' : ''}`} disabled={action.blocked} onClick={() => void action.run(async () => { await api.kotStatus(ticket.id, progress[ticket.status]); state.reload(); }, ticket.status === 'PREPARING' ? 'All active ticket items marked ready.' : `Ticket moved to ${label(progress[ticket.status])}.`)}>{ticket.status === 'QUEUED' ? <ChefHat size={16} /> : <Check size={16} />}{ticket.status === 'QUEUED' ? 'Start preparing' : ticket.status === 'PREPARING' ? 'Mark all items ready' : 'Mark as served'}<ArrowRight size={16} /></Button>}
-        <div className="ticket-secondary">{ticket.status === 'READY' && can('KITCHEN') && <button className="text-button ready-bell-button" disabled={action.blocked} onClick={() => void action.run(async () => { await api.announceKotReady(ticket.id); state.reload(); }, 'Ready announcement sent to the Order Display. Ring again if the customer has not arrived.') }><BellRing size={15} />Ring ready bell</button>}{(ticket.nc_department_name ? can('REPRINT_NC_KOT') : can('REPRINT_KOT')) && <button className="text-button" disabled={action.blocked} onClick={() => setDialog({ ticket, type: 'reprint' })}><Printer size={14} />Reprint ticket</button>}{can('CANCEL') && ticket.status !== 'CANCELLED' && <button className="text-button danger-text" disabled={action.blocked} onClick={() => setDialog({ ticket, type: 'cancel' })}>Cancel ticket</button>}</div>
+        <div className="ticket-secondary">{ticket.status === 'READY' && can('KITCHEN') && <button className="text-button ready-bell-button" disabled={action.blocked} onClick={() => void action.run(async () => { await api.announceKotReady(ticket.id); state.reload(); }, 'Ready announcement sent to the Order Display. Ring again if the customer has not arrived.') }><BellRing size={15} />Ring ready bell</button>}{(ticket.nc_department_name ? can('REPRINT_NC_KOT') : can('REPRINT_KOT')) && <button className="text-button" disabled={action.blocked} onClick={() => setDialog({ ticket, type: 'reprint' })}><Printer size={14} />Reprint ticket</button>}{!ticket.shared_ticket && can('CANCEL') && ticket.status !== 'CANCELLED' && <button className="text-button danger-text" disabled={action.blocked} onClick={() => setDialog({ ticket, type: 'cancel' })}>Cancel ticket</button>}</div>
       </div>
     </article>)}</div> : <Empty title="A clear pass" text={filter === 'live' ? 'Kitchen tickets will appear here when the floor sends an order. Enjoy a moment of calm.' : 'There are no tickets in this view.'} />}
     {previewTicket && <Modal title="Kitchen ticket preview" onClose={() => setPreviewTicket(null)}>
@@ -83,19 +83,19 @@ export function OrderDisplayPage() {
     const grouped = new Map<string, DisplayOrder>();
     for (const ticket of state.data || []) {
       if (['CANCELLED', 'SERVED'].includes(ticket.status)) continue;
-      const id = ticket.order_id;
-      let order = grouped.get(id);
-      if (!order) {
-        order = { id, orderNumber: ticket.order_number, tableName: ticket.table_name, tableSection: ticket.table_section, serviceMode: ticket.service_mode, outlets: [], lines: [], stage: 'QUEUED', ready: true, createdAt: ticket.created_at };
-        grouped.set(id, order);
-      }
-      const outletName = outletNames.get(ticket.outlet_id) || 'Outlet';
-      if (!order.outlets.includes(outletName)) order.outlets.push(outletName);
-      if (Number(ticket.ready_announcement_seq) > 0) order.readyAnnouncement = outletName;
       for (const line of ticket.items) {
         if (line.order_item_cancelled || Number(line.active_quantity ?? line.quantity) <= 0) continue;
+        const id = line.serving_order || ticket.order_id;
+        let order = grouped.get(id);
+        if (!order) {
+          order = { id, orderNumber: line.serving_number || ticket.order_number, tableName: line.serving_table || ticket.table_name, tableSection: line.serving_section || ticket.table_section, serviceMode: ticket.service_mode, outlets: [], lines: [], stage: 'QUEUED', ready: true, createdAt: ticket.created_at };
+          grouped.set(id, order);
+        }
+        const outletName = outletNames.get(ticket.outlet_id) || 'Outlet';
+        if (!order.outlets.includes(outletName)) order.outlets.push(outletName);
+        if (Number(ticket.ready_announcement_seq) > 0) order.readyAnnouncement = outletName;
         const stage: DisplayStage = line.ready || ticket.status === 'READY' ? 'READY' : ticket.status === 'PREPARING' ? 'PREPARING' : 'QUEUED';
-        order.lines.push({ ...line, kotId: ticket.id, kotNumber: ticket.kot_number, outletName, tableName: ticket.table_name, tableSection: ticket.table_section, serviceMode: ticket.service_mode, orderNumber: ticket.order_number, stage });
+        order.lines.push({ ...line, kotId: ticket.id, kotNumber: ticket.kot_number, outletName, tableName: line.serving_table || ticket.table_name, tableSection: line.serving_section || ticket.table_section, serviceMode: ticket.service_mode, orderNumber: line.serving_number || ticket.order_number, stage });
         if (stage !== 'READY') order.ready = false;
         if (stage === 'PREPARING') order.stage = 'PREPARING';
         else if (stage === 'READY' && order.stage === 'QUEUED') order.stage = 'PREPARING';
@@ -124,18 +124,23 @@ export function OrderDisplayPage() {
     if (voiceEnabled && (fresh.length || ringing.length) && 'speechSynthesis' in window) {
       const currentTickets = state.data;
       const messages = fresh.map(({ ticket, line }) => {
-        const place = ticket.table_name ? [ticket.table_section, ticket.table_name].filter(Boolean).join(', ') : label(ticket.service_mode);
-        return `${place}, order ${ticket.order_number}: ${line.active_quantity ?? line.quantity} ${itemName(line)} ready`;
+        const place = line.serving_table ? [line.serving_section,line.serving_table].filter(Boolean).join(', ') : ticket.table_name || label(ticket.service_mode);
+        return `${place}, order ${line.serving_number || ticket.order_number}: ${line.active_quantity ?? line.quantity} ${itemName(line)} ready`;
       });
       ringing.forEach(ticket => {
-        const place = ticket.table_name ? [ticket.table_section, ticket.table_name].filter(Boolean).join(', ') : label(ticket.service_mode);
-        const names = ticket.items.filter(line => !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0).map(line => `${line.active_quantity ?? line.quantity} ${itemName(line)}`).join(', ');
-        const orderLines = currentTickets.filter(other => other.order_id === ticket.order_id && !['CANCELLED', 'SERVED'].includes(other.status))
-          .flatMap(other => other.items.filter(line => !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0));
-        const wholeOrderReady = orderLines.length > 0 && orderLines.every(line => line.ready);
-        messages.push(wholeOrderReady
-          ? `${place}, order ${ticket.order_number}: your order is ready. Please collect it. ${names}`
-          : `${place}, order ${ticket.order_number}: items are ready from ${outletNames.get(ticket.outlet_id) || 'the kitchen'}. The rest of this order is still being prepared. ${names}`);
+        const active = ticket.items.filter(line => !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0);
+        for (const id of new Set(active.map(line => line.serving_order || ticket.order_id))) {
+          const lines = active.filter(line => (line.serving_order || ticket.order_id) === id);
+          const first = lines[0];
+          const place = first.serving_table ? [first.serving_section,first.serving_table].filter(Boolean).join(', ') : ticket.table_name || label(ticket.service_mode);
+          const names = lines.map(line => `${line.active_quantity ?? line.quantity} ${itemName(line)}`).join(', ');
+          const orderLines = currentTickets.filter(other => !['CANCELLED', 'SERVED'].includes(other.status))
+            .flatMap(other => other.items.filter(line => (line.serving_order || other.order_id) === id && !line.order_item_cancelled && Number(line.active_quantity ?? line.quantity) > 0));
+          const number = first.serving_number || ticket.order_number;
+          messages.push(orderLines.length && orderLines.every(line => line.ready)
+            ? `${place}, order ${number}: your order is ready. Please collect it. ${names}`
+            : `${place}, order ${number}: items are ready from ${outletNames.get(ticket.outlet_id) || 'the kitchen'}. The rest of this order is still being prepared. ${names}`);
+        }
       });
       window.speechSynthesis.cancel();
       const announcement = new SpeechSynthesisUtterance(messages.join('. '));

@@ -20,7 +20,7 @@ public final class MainActivity extends Activity {
     private static final String READ="/auth/me|/(catalog|orders|waiter/tickets)\\?outletId="+ID+
         "|/qr/requests\\?outletId="+ID+"&pendingOnly=true|/business-day\\?branchId="+ID+"|/orders/"+ID;
     private static final String POST="/auth/(login|logout)|/qr/requests/"+ID+"|/orders|/orders/"+ID+
-        "/(send|transfer|cancel|items|items/"+ID+"/cancel)|/kots/"+ID+"/(cancel|reprint)";
+        "/(send|transfer|transfer-items|cancel|items|items/"+ID+"/cancel)|/kots/"+ID+"/(cancel|reprint)";
     private final ExecutorService calls=Executors.newFixedThreadPool(4);
     private WebView page;
     private OrderChime preview;

@@ -1,0 +1,7 @@
+.move-list { max-height: 38dvh; overflow-y: auto; overscroll-behavior: contain; }
+.move-row { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:10px; border-bottom:1px solid #ebd9ca; padding:10px 0; }
+.move-row > div:first-child { flex:1 1 145px; min-width:0; overflow-wrap:anywhere; }
+.move-row small { display:block; margin-top:4px; }
+.move-step { display:flex; align-items:center; gap:4px; }
+.move-step button { background:#faeee2; color:#793c21; border-radius:10px; width:42px; height:42px; font-size:20px; }
+.move-step input { width:64px; padding:5px; text-align:center; }

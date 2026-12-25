@@ -119,11 +119,13 @@ public class WaiterAlerts {
         return db.tx(a, () -> {
             db.outlet(a,outletId);
             return db.list("""
-                select k.id,k.number,k.status,k.order_id,k.created_at,o.number as order_number,
+                select k.id,k.number,k.status,o.id as order_id,k.created_at,o.number as order_number,
                   t.name as table_name,t.section as table_section,
                   case when ? then (select string_agg(distinct j.status::text,', ') from print_jobs j
                       where j.tenant_id=k.tenant_id and j.outlet_id=k.outlet_id and j.reference_id=k.id) end as printing
-                from kots k join orders o on o.tenant_id=k.tenant_id and o.id=k.order_id
+                from kots k join orders o on o.tenant_id=k.tenant_id and o.outlet_id=k.outlet_id and exists(
+                    select 1 from kot_items ki join order_items oi on oi.tenant_id=ki.tenant_id and oi.id=ki.order_item_id
+                    where ki.tenant_id=k.tenant_id and ki.kot_id=k.id and oi.order_id=o.id)
                 left join restaurant_tables t on t.tenant_id=o.tenant_id and t.id=o.table_id
                 where k.tenant_id=? and k.outlet_id=? and o.status in ('OPEN','BILL_PENDING')
                 order by k.created_at desc,k.id

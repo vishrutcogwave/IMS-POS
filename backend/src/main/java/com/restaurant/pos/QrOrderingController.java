@@ -312,6 +312,8 @@ public class QrOrderingController {
                     from orders o
                     where r.tenant_id=? and r.outlet_id=? and r.request_type='ORDER' and r.status in ('ACCEPTED','COMPLETED')
                       and r.order_id=o.id and o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.status='CANCELLED'
+                      and not exists(select 1 from qr_request_lines q join order_items i on i.tenant_id=q.tenant_id and i.qr_request_line_id=q.id
+                        where q.tenant_id=r.tenant_id and q.request_id=r.id and not i.cancelled and i.order_id<>o.id)
                     """,tenant,outlet);
             List<Map<String,Object>> result=db.list("""
                     select r.id,r.request_type as type,r.status,r.reason,r.created_at,r.updated_at
@@ -341,6 +343,8 @@ public class QrOrderingController {
                     from orders o
                     where r.tenant_id=? and r.outlet_id=? and r.request_type='ORDER' and r.status in ('ACCEPTED','COMPLETED')
                       and r.order_id=o.id and o.tenant_id=r.tenant_id and o.outlet_id=r.outlet_id and o.status='CANCELLED'
+                      and not exists(select 1 from qr_request_lines q join order_items i on i.tenant_id=q.tenant_id and i.qr_request_line_id=q.id
+                        where q.tenant_id=r.tenant_id and q.request_id=r.id and not i.cancelled and i.order_id<>o.id)
                     """,a.tenantId(),outletId);
             List<Map<String,Object>> rows=db.list("""
                 select r.*,t.name as table_name,t.section as table_section,g.name as guest_name,g.mobile as guest_mobile,

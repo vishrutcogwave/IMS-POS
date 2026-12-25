@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, ArrowRightLeft, Check, ChefHat, ChevronDown, CirclePlus, FilePenLine, Minus, Plus, ReceiptText, Search, Send, ShoppingCart, Users, X } from 'lucide-react';
+import './transfer.css';
 import { api } from './api';
 import { categoryGroupIds, itemCategoryIds } from './types';
 import { MenuItemImage } from './MenuItemImage';
@@ -8,7 +9,7 @@ import { discountInputMaximum, discountLimitAmount, discountLimitText } from './
 import type { Catalog, Kot, MenuItem, Order, OrderItem } from './types';
 import { activeLine, Badge, Button, CheckField, Empty, Field, itemName, label, LoadError, Loading, Modal, number, PageHeader, ReasonDialog, Refresh, useAction, useLoad, useMoney, useWorkspace } from './ui';
 
-type OrderDialog = { type: 'item'; item: MenuItem } | { type: 'line'; line: OrderItem } | { type: 'remove-qr-line'; line: OrderItem } | { type: 'cancel-line'; kotId: string; items: OrderItem[]; quantity: number } | { type: 'void-kot'; kot: Kot } | { type: 'create' } | { type: 'details' | 'transfer' | 'cancel' | 'bills' } | null;
+type OrderDialog = { type: 'item'; item: MenuItem } | { type: 'line'; line: OrderItem } | { type: 'remove-qr-line'; line: OrderItem } | { type: 'cancel-line'; kotId: string; items: OrderItem[]; quantity: number } | { type: 'void-kot'; kot: Kot } | { type: 'create' } | { type: 'details' | 'transfer-items' | 'transfer' | 'cancel' | 'bills' } | null;
 function groupCartItems(items: OrderItem[]) {
   const groups = new Map<string, { items: OrderItem[]; quantity: number; total: number }>();
   for (const item of items) {
@@ -181,7 +182,7 @@ export function POSPage({ initialOrderId, initialTableId }: { initialOrderId?: s
       <div><strong>{kot.kot_number}</strong>{kot.nc_department_name && <small>NC · {kot.nc_department_name}</small>}
         {kot.nc_reason && <small>{kot.nc_reason}</small>}{kot.status === 'CANCELLED' && kot.reason && <small>Void reason: {kot.reason}</small>}</div>
       {kot.status === 'CANCELLED' ? <Badge status="CANCELLED">Voided</Badge> :
-        editable && can('CANCEL') && <button type="button" className="text-button danger-text" disabled={action.blocked}
+        !kot.shared_ticket && editable && can('CANCEL') && <button type="button" className="text-button danger-text" disabled={action.blocked}
           onClick={() => setDialog({ type: 'void-kot', kot })}>Void KOT</button>}
     </div>
     {kot.status !== 'CANCELLED' && groupCartItems(kot.items.flatMap(item => {
@@ -203,7 +204,7 @@ export function POSPage({ initialOrderId, initialTableId }: { initialOrderId?: s
           }}>Void item</button>}
       </div>;
     })}
-  </section>)}</details>}<div className="cart-secondary-actions">{can('TRANSFER') && editable && <button className="text-button" onClick={() => setDialog({ type: 'transfer' })} disabled={action.blocked}><ArrowRightLeft size={14} />Transfer</button>}{can('CANCEL') && ['DRAFT', 'OPEN', 'BILL_PENDING'].includes(order.status) && <button className="text-button danger-text" onClick={() => setDialog({ type: 'cancel' })} disabled={action.blocked}>{order.status === 'DRAFT' ? 'Discard draft' : 'Cancel order'}</button>}</div></div></> : <div className="cart-empty"><div className="receipt-illustration"><ReceiptText size={49} strokeWidth={1.1} /></div><h3>A table full of possibilities.</h3><p>Start a new order, or resume an active service above.</p><Button onClick={() => navigate({ page: 'floor' })}><Plus size={17} />Start an order</Button><div className="cart-empty-foot"><Check size={15} />Saved as you serve</div></div>}</aside>{order && !cartOpen && <button ref={cartToggle} type="button" className="mobile-cart-toggle" onClick={() => setCartOpen(true)} aria-label={`Open cart, ${cartQuantity} ${cartQuantity === 1 ? 'item' : 'items'}, ${format(cartTotal)}`}><ShoppingCart size={21} /><span>Cart</span><b>{cartQuantity}</b><strong>{format(cartTotal)}</strong></button>}</div></>}
+  </section>)}</details>}<div className="cart-secondary-actions">{can('TRANSFER') && editable && <button className="text-button" onClick={() => setDialog({ type: 'transfer' })} disabled={action.blocked}><ArrowRightLeft size={14} />Transfer table</button>}{can('TRANSFER_ITEMS') && editable && order.status==='OPEN' && order.service_mode==='DINE_IN' && lines.length>0 && <button className="text-button" onClick={()=>setDialog({type:'transfer-items'})} disabled={action.blocked}><ArrowRightLeft size={14}/>Transfer items</button>}{can('CANCEL') && ['DRAFT', 'OPEN', 'BILL_PENDING'].includes(order.status) && <button className="text-button danger-text" onClick={() => setDialog({ type: 'cancel' })} disabled={action.blocked}>{order.status === 'DRAFT' ? 'Discard draft' : 'Cancel order'}</button>}</div></div></> : <div className="cart-empty"><div className="receipt-illustration"><ReceiptText size={49} strokeWidth={1.1} /></div><h3>A table full of possibilities.</h3><p>Start a new order, or resume an active service above.</p><Button onClick={() => navigate({ page: 'floor' })}><Plus size={17} />Start an order</Button><div className="cart-empty-foot"><Check size={15} />Saved as you serve</div></div>}</aside>{order && !cartOpen && <button ref={cartToggle} type="button" className="mobile-cart-toggle" onClick={() => setCartOpen(true)} aria-label={`Open cart, ${cartQuantity} ${cartQuantity === 1 ? 'item' : 'items'}, ${format(cartTotal)}`}><ShoppingCart size={21} /><span>Cart</span><b>{cartQuantity}</b><strong>{format(cartTotal)}</strong></button>}</div></>}
     {dialog?.type === 'create' && catalog && initialTableId && <CreateOrderDialog catalog={catalog} tableId={initialTableId} onClose={() => navigate({ page: 'floor' })} onCreated={value => { update(value); close(); }} />}
     {dialog?.type === 'item' && order && <ItemDialog item={dialog.item} order={order} onClose={close} onSaved={update} onConflict={() => { detail.reload(); close(); }} />}
     {dialog?.type === 'line' && order && <LineDialog line={dialog.line} order={order} onClose={close} onSaved={update} onConflict={() => { detail.reload(); close(); }} />}
@@ -216,11 +217,12 @@ export function POSPage({ initialOrderId, initialTableId }: { initialOrderId?: s
     {dialog?.type === 'cancel-line' && order && <ReasonDialog title={'Void ' + itemName(dialog.items[0])}
       text="Select the quantity to remove. A VOID KOT slip will print for that quantity." danger
       onClose={() => { close(); detail.reload(); }}
-      onConfirm={async reason => afterItemRemoval(await api.voidKotItems(dialog.kotId, { version: order.version, orderItemIds: dialog.items.map(item => item.id), quantity: voidQuantity, reason }))}>
+      onConfirm={async reason => afterItemRemoval(await api.voidKotItems(dialog.kotId, { version: order.version, orderId: order.id, orderItemIds: dialog.items.map(item => item.id), quantity: voidQuantity, reason }))}>
       <Field label="Quantity to void"><input type="number" min={1} max={dialog.quantity} step={1}
         value={voidQuantity || ''} onChange={event => setVoidQuantity(Number(event.target.value))} required /></Field>
     </ReasonDialog>}
      {dialog?.type === 'details' && order && <DetailsDialog order={order} onClose={close} onSaved={update} onConflict={() => { detail.reload(); close(); }} />}
+    {dialog?.type === 'transfer-items' && order && catalog && <TransferItemsDialog order={order} catalog={catalog} onClose={close} onSaved={update} />}
     {dialog?.type === 'transfer' && order && catalog && <TransferDialog order={order} catalog={catalog} onClose={() => { close(); detail.reload(); resources.reload(); }} onSaved={update} />}
     {dialog?.type === 'void-kot' && order && <ReasonDialog title={`Void ${dialog.kot.kot_number ?? 'KOT'}?`}
       text="This removes the remaining items on the ticket and queues a VOID KOT slip at its original printer."
@@ -280,6 +282,53 @@ function DetailsDialog({ order, onClose, onSaved, onConflict }: EditProps) {
   const { can, session } = useWorkspace(); const [name, setName] = useState(order.customer_name || ''); const [notes, setNotes] = useState(order.notes || ''); const [discount, setDiscount] = useState(number(order.discount)); const action = useAction(onConflict);
   return <Modal title="Order details" subtitle={`Order #${order.order_number} · Changes are checked against the current order version.`} onClose={onClose} noClose={action.busy}><form onSubmit={e => { e.preventDefault(); void action.run(async () => { onSaved(await api.editOrder(order.id, { version: order.version, notes, customerName: name, ...(can('DISCOUNT') && discount !== number(order.discount) ? { discount } : {}) })); onClose(); }); }}><fieldset disabled={action.blocked}><Field label="Guest name"><input value={name} onChange={e => setName(e.target.value)} /></Field><Field label="Order notes"><textarea value={notes} onChange={e => setNotes(e.target.value)} /></Field>{can('DISCOUNT') && <Field label="Discount amount" hint={`Fixed amount. This login’s limit is ${discountLimitText(session.user)}.`}><input type="number" min={0} max={Math.max(discountInputMaximum(session.user, number(order.subtotal), 'AMOUNT', number(order.discount)), number(order.discount))} step="0.01" required value={discount} onChange={e => setDiscount(Number(e.target.value))} /></Field>}</fieldset>{action.feedback}<div className="modal-actions"><Button busy={action.busy} disabled={action.blocked}>Save order details</Button></div></form></Modal>;
 }
+function TransferItemsDialog({ order, catalog, onClose, onSaved }: Omit<EditProps, 'onConflict'> & { catalog: Catalog }) {
+  const { can } = useWorkspace();
+  const [table, setTable] = useState('');
+  const [search, setSearch] = useState('');
+  const [slip, setSlip] = useState(false);
+  const [counts, setCounts] = useState<Record<string,number>>({});
+  const active = useLoad(() => api.orders(order.outlet_id), [order.outlet_id]);
+  const targets = catalog.tables.flatMap(t => {
+    const occupants = active.data?.filter(o => o.table_id === t.id) || [];
+    if (!active.data || order.table_id === t.id || occupants.length > 1 || (occupants.length && occupants[0].status !== 'OPEN')) return [];
+    return [{ ...t, occupant: occupants[0] }];
+  });
+  const dest = targets.find(t => t.id === table);
+  const lines = order.items.filter(activeLine);
+  const selected = lines.filter(i => counts[i.id] > 0);
+  const total = selected.reduce((sum,i) => sum + counts[i.id],0);
+  const sent = selected.some(i => i.sent_quantity > 0);
+  const visible = lines.filter(i => [itemName(i),i.variant,i.notes].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  return <ReasonDialog title={'Transfer items from ' + order.table_name} text="Sent items keep their KOT. Unsent items still need to be sent from the destination." onClose={onClose}
+    onConfirm={async reason => {
+      if (!dest || !total) throw new Error('Select items and a destination table.');
+      onSaved(await api.transferItems(order.id,{version:order.version,tableId:dest.id,destinationOrderId:dest.occupant?.id,
+        destinationVersion:dest.occupant?.version,items:selected.map(i => ({itemId:i.id,quantity:counts[i.id]})),reason,printSlip:sent && slip}));
+    }}>
+    {active.error && <LoadError error={active.error} retry={active.reload} />}
+    <Field label="Destination table"><select required value={table} onChange={e=>setTable(e.target.value)}>
+      <option value="">{active.loading ? 'Loading tables...' : targets.length ? 'Choose table' : 'No eligible tables'}</option>
+      {targets.map(t=><option key={t.id} value={t.id}>{t.section} / {t.name} - {t.occupant?.order_number || 'Available'}</option>)}
+    </select></Field>
+    <Field label="Find items"><input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Item, variant or note" /></Field>
+    <div className="move-list">{visible.map(i=>{
+      const qty=counts[i.id] || 0;
+      const set=(n:number)=>setCounts(prev=>({...prev,[i.id]:Math.min(i.quantity,Math.max(0,Math.trunc(n)||0))}));
+      return <div key={i.id} className="move-row"><div>
+        <strong>{itemName(i)} {i.variant}</strong>
+        <small>{[i.quantity+' available',i.sent_quantity?'Sent':'Unsent',i.non_chargeable?'NC':'',...(i.modifiers||[]).map(m=>typeof m==='string'?m:m.name),i.notes].filter(Boolean).join(' / ')}</small>
+      </div><div className="move-step">
+        <button type="button" disabled={!qty} aria-label={'Decrease '+itemName(i)} onClick={()=>set(qty-1)}>-</button>
+        <input aria-label={'Move '+itemName(i)} type="number" min={0} max={i.quantity} value={qty || ''} placeholder="0" onChange={e=>set(e.target.valueAsNumber)} />
+        <button type="button" disabled={qty>=i.quantity} aria-label={'Increase '+itemName(i)} onClick={()=>set(qty+1)}>+</button>
+      </div></div>;
+    })}{!visible.length && <p>No matching items</p>}</div>
+    <p role="status">{total} selected {dest && ' to '+dest.name + (dest.occupant?' (merge into '+dest.occupant.order_number+')':'')}</p>
+    {sent && can('PRINT') && <CheckField label="Print transfer slip for sent items" checked={slip} onChange={setSlip}/>}
+  </ReasonDialog>;
+}
+
 function TransferDialog({ order, catalog, onClose, onSaved }: Omit<EditProps, 'onConflict'> & { catalog: Catalog }) {
   const [table, setTable] = useState('');
   const availableTables = catalog.tables.filter(t => !t.active_order_id && t.id !== order.table_id);

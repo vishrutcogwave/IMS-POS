@@ -299,6 +299,7 @@ function cart(){
     ${editable?btn(icon('plus')+'Add items','menu','','wide card'):''}
     <section>${o.items.filter(i=>!i.cancelled).map(item).join('')}
     <div class="line row"><strong>Order total</strong><strong>${money(o.total)}</strong></div></section>
+    ${editable&&o.status==='OPEN'&&o.service_mode==='DINE_IN'&&can('TRANSFER_ITEMS')?btn('Transfer items','transfer-items','','card'):''}
     ${editable&&can('TRANSFER')&&left.length?btn('Transfer table','transfer','','card'):''}
     ${editable&&can('CANCEL')?btn('Cancel order','cancel','','danger card'):''}
     ${o.kots?.length?'<h2>Kitchen tickets</h2>'+o.kots.map(k=>ticket(k,true)).join(''):''}`
@@ -313,6 +314,49 @@ function afterMutation(message){
     await refresh(true)
   }
 }
+function transferItems(){
+  const source=current
+  const targets=catalog.tables.flatMap(t=>{
+    const list=at(t.id)
+    if(t.id===source.table_id||list.length>1||list.length&&list[0].status!=='OPEN')return []
+    return [{id:t.id,name:[zone(t),t.name,list[0]?.order_number||'Available'].join(' / '),order:list[0]}]
+  })
+  const lines=source.items.filter(i=>!i.cancelled&&i.quantity>0)
+  sheet('Transfer items from '+source.table_name,`
+    <label>Destination table<select name="tableId" required><option value="">${targets.length?'Choose table':'No eligible tables'}</option>${options(targets)}</select></label>
+    <p>Sent items keep their KOT. Send unsent items at the new table.</p>
+    <label>Find items<input id="moveSearch" type="search" placeholder="Item, variant or note"></label>
+    <div id="moveList">${lines.map((i,n)=>line(i,`<div class="row">
+      <small>${i.sent_quantity?'Sent':'Unsent'}${i.non_chargeable?' / NC':''}</small>
+      <button type="button" data-step="-1" aria-label="Decrease quantity">-</button>
+      <input type="number" aria-label="Move ${esc(i.name)}" min="0" max="${i.quantity}" inputmode="numeric" style="width:68px" name="qty${n}" placeholder="0">
+      <button type="button" data-step="1" aria-label="Increase quantity">+</button></div>`)).join('')}</div>
+    <p id="moveCount" role="status">0 selected</p>
+    ${can('PRINT')&&lines.some(i=>i.sent_quantity)?'<label class="row"><input style="width:auto" type="checkbox" name="printSlip">Print transfer slip for sent items</label>':''}
+    ${reason()}`,'Transfer selected items',async f=>{
+      const target=pick(targets,f.tableId)
+      const items=lines.map((i,n)=>({itemId:i.id,quantity:Number(f['qty'+n])})).filter(i=>i.quantity>0)
+      if(!target||!items.length)throw Error('Choose items and a destination table.')
+      if(f.reason.trim().length<3)throw Error('Use at least three characters for the reason.')
+      current=await api('/orders/'+source.id+'/transfer-items',{version:source.version,tableId:target.id,
+        destinationOrderId:target.order?.id,destinationVersion:target.order?.version,items,reason:f.reason.trim(),
+        printSlip:!!f.printSlip&&items.some(i=>pick(lines,i.itemId).sent_quantity>0)})
+      tableId=current.table_id
+      await afterMutation('Items transferred')()
+    })
+  const list=$('#moveList')
+  const count=()=>$('#moveCount').textContent=Array.from(list.querySelectorAll('input')).reduce((n,i)=>n+Number(i.value),0)+' selected'
+  list.oninput=count
+  list.onclick=e=>{
+    if(!e.target.dataset.step)return
+    const input=e.target.parentNode.querySelector('input')
+    input.value=Math.min(Number(input.max),Math.max(0,Number(input.value)+Number(e.target.dataset.step)))
+    count()
+  }
+  $('#moveSearch').oninput=e=>Array.from(list.children).forEach(row=>{
+    row.style.display=row.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase())?'':'none'
+  })
+}
 function change(a,id){
   const order='/orders/'+current.id,version=current.version
   const item=pick(current.items,id)
@@ -322,6 +366,7 @@ function change(a,id){
   })
   if (a==='edit') return mutate(item.name,quantity(item.quantity)+notes(item.notes),order+'/items/'+id,f=>({version,quantity:+f.quantity,notes:f.notes}),'PATCH')
   if (a==='remove') return mutate('Remove '+item.name,quantity(item.quantity,item.quantity)+reason(),order+'/items/'+id+'/cancel',f=>({version,quantity:+f.quantity,reason:f.reason}))
+  if (a==='transfer-items') return transferItems()
   if (a==='transfer') return mutate('Transfer table',`<label>Move to<select name="tableId" required><option value="">Choose table</option>${options(catalog.tables.filter(t=>!at(t.id).length).map(t=>({...t,name:zone(t)+' · '+t.name})))}</select></label>`+reason(),order+'/transfer',f=>({version,...f}))
   if (a==='cancel') return mutate('Cancel order',reason(),order+'/cancel',f=>({version,...f}))
   if (a==='reprint'||a==='void') return mutate(a==='reprint'?'Reprint KOT':'Cancel KOT',reason(),'/kots/'+id+(a==='void'?'/cancel':'/reprint'),f=>f)
@@ -339,8 +384,8 @@ function ticket(k,full){
     <p>${table(k)} · ${clock(k.created_at)}</p>
     ${can('PRINT_JOBS')?'<p>Print · '+esc(print||'Check POS queue')+'</p>':''}
     ${full?(k.items||[]).map(i=>line(i)).join('')+
-      (!cancelled&&!closed()?'<div class="actions">'+(can(k.nc_department_id?'REPRINT_NC_KOT':'REPRINT_KOT')?btn('Reprint','reprint',k.id):'')+
-      (can('CANCEL')?btn('Cancel KOT','void',k.id,'danger'):'')+'</div>':''):btn('View order','view',k.order_id,'wide')}</section>`
+      (!cancelled&&!closed()?'<div class="actions">'+(can(k.nc_department_id?'REPRINT_NC_KOT':'REPRINT_KOT')?btn(k.shared_ticket?'Reprint original KOT':'Reprint','reprint',k.id):'')+
+      (!k.shared_ticket&&can('CANCEL')?btn('Cancel KOT','void',k.id,'danger'):'')+'</div>':''):btn('View order','view',k.order_id,'wide')}</section>`
 }
 function kot(){
   return `<h1>Kitchen tickets</h1><p>Unsent items on open orders</p>

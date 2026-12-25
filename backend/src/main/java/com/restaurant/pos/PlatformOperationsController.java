@@ -256,6 +256,13 @@ public class PlatformOperationsController {
                 // order_items points to qr_request_lines, so remove the POS items
                 // before their QR source lines. The service requests in turn point
                 // to orders, and must be removed before those order records.
+                db.update("""
+                    delete from request_keys r using orders o, outlets x
+                    where r.tenant_id=? and o.tenant_id=r.tenant_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id
+                      and r.operation='POST /orders/'||o.id::text||'/transfer-items'
+                      and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone)
+                      and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)
+                    """,tenant,value.from(),value.to());
                 db.update("delete from order_items i using orders o, outlets x where i.tenant_id=? and o.tenant_id=i.tenant_id and o.id=i.order_id and x.tenant_id=o.tenant_id and x.id=o.outlet_id and o.created_at >= pos_boundary(x.tenant_id,x.branch_id,?::date,x.timezone) and o.created_at < pos_boundary(x.tenant_id,x.branch_id,?::date+1,x.timezone)",tenant,value.from(),value.to());
             }
             db.update("delete from qr_request_lines where request_id in ("+RESET_QR_IDS+") and tenant_id=?",tenant,value.from(),value.to(),tenant);

@@ -360,12 +360,27 @@ public class ReportService {
                 columns=List.of("id","bill_number","order_number","outlet","cashier","table_section","table_name","status","created_at","bill_created","subtotal","discount","extra_charges","tax","round_off","total","balance_due");
                 sums=List.of("subtotal","discount","tax","round_off","total"); order="created_at desc,bill_number desc,id";
             }
+            case "item-transfers" -> {
+                sql="""
+                    select l.id,l.created_at,pos_day(l.tenant_id,l.outlet_id,l.created_at,s.tz) as business_date,
+                    l.details->>'from_table' from_table,l.details->>'to_table' to_table,
+                    l.details->>'item' item,l.details->>'variant' variant,(l.details->>'quantity')::integer quantity,
+                    l.details->>'kot' kot,l.details->>'nc_department' nc_department,
+                    l.details->>'from_order' from_order,l.details->>'to_order' to_order,
+                    u.name staff_name,l.reason,%s as branch
+                    from audit_log l left join users u on u.tenant_id=l.tenant_id and u.id=l.user_id cross join scope s
+                    where l.tenant_id=s.tenant_id and l.outlet_id=s.outlet_id and l.action='ITEM_TRANSFER'
+                      and l.created_at>=s.from_at and l.created_at<s.to_at
+                    """.formatted(branchColumn);
+                columns=List.of("id","created_at","business_date","from_table","to_table","item","variant","quantity","kot","nc_department","from_order","to_order","staff_name","reason","branch");
+                sums=List.of("quantity");order="created_at desc,id";
+            }
             case "kot-cancellations","bill-cancellations","bill-modifications","table-activity" -> {
                 String actions=switch(type) {
                     case "kot-cancellations" -> "'KOT_CANCEL'";
                     case "bill-cancellations" -> "'BILL_CANCEL','BILL_PAYMENT_REVERSE'";
                     case "bill-modifications" -> "'BILL_MODIFY','BILL_PAYMENT_CORRECT'";
-                    default -> "'ORDER_CREATE','ORDER_CANCEL','TABLE_TRANSFER','BILL_SETTLE'";
+                    default -> "'ORDER_CREATE','ORDER_CANCEL','TABLE_TRANSFER','ITEM_TRANSFER','BILL_SETTLE'";
                 };
                 sql="select l.id,l.created_at,pos_day(l.tenant_id,l.outlet_id,l.created_at,s.tz) business_date,l.action,l.entity_type,l.entity_id,l.user_id,u.name as staff_name,l.reason,l.details,"+branchColumn+" as branch from audit_log l left join users u on (u.tenant_id,u.id)=(l.tenant_id,l.user_id) cross join scope s where l.tenant_id=s.tenant_id and l.outlet_id=s.outlet_id and l.action in ("+actions+") and l.created_at>=s.from_at and l.created_at<s.to_at";
                 columns=List.of("id","created_at","business_date","action","entity_type","entity_id","user_id","staff_name","reason","details","branch"); sums=List.of(); order="created_at desc,id";

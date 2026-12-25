@@ -158,6 +158,8 @@ export const api = {
   editOrder: (id: ID, body: { version: number; notes?: string; customerName?: string; discount?: number }) => request<Order>(`/orders/${id}`, 'PATCH', body),
   editItem: (id: ID, itemId: ID, body: { version: number; quantity: number; notes?: string }) => request<Order>(`/orders/${id}/items/${itemId}`, 'PATCH', body),
   cancelItem: (id: ID, itemId: ID, version: number, reason?: string, quantity?: number) => request<Order>(`/orders/${id}/items/${itemId}/cancel`, 'POST', { version, reason, quantity }),
+  transferItems: (id: ID, body: {version: number; tableId: ID; destinationOrderId?: ID; destinationVersion?: number; items: {itemId: ID; quantity: number}[]; reason: string; printSlip: boolean}) =>
+    request<Order>(`/orders/${id}/transfer-items`, 'POST', body),
   transfer: (id: ID, version: number, tableId: ID, reason: string) => request<Order>(`/orders/${id}/transfer`, 'POST', { version, tableId, reason }),
   cancelOrder: (id: ID, version: number, reason: string) => request<Order>(`/orders/${id}/cancel`, 'POST', versionReason(version, reason)),
   send: (id: ID, version: number, nc?: { ncDepartmentId: ID; ncReason: string }) =>
@@ -170,7 +172,7 @@ export const api = {
   kotStatus: (id: ID, status: string) => request<Kot>(`/kots/${id}/status`, 'POST', { status }),
   kotItemReady: (kotId: ID, kotItemId: ID) => request<Kot>(`/kots/${kotId}/items/${kotItemId}/ready`, 'POST', {}),
   announceKotReady: (kotId: ID) => request<Kot>(`/kots/${kotId}/announce-ready`, 'POST', {}),
-  voidKotItems: (id: ID, body: { version: number; orderItemIds: ID[]; quantity: number; reason: string }) =>
+  voidKotItems: (id: ID, body: { version: number; orderId: ID; orderItemIds: ID[]; quantity: number; reason: string }) =>
     request<Order>(`/kots/${id}/void-items`, 'POST', body),
   cancelKot: (id: ID, reason: string) => request<Kot>(`/kots/${id}/cancel`, 'POST', { reason }),
   reprintKot: (id: ID, reason: string) => request<PrintJob>(`/kots/${id}/reprint`, 'POST', { reason }),

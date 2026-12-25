@@ -7,13 +7,13 @@ async function boot(page, { closed=false, transfer=false, cancel=false }={}) {
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/waiter/**',r=>r.fulfill({path:path.resolve('waiter-apk/src/main/assets',path.basename(r.request().url()))}));
   await page.addInitScript(({closed,transfer,cancel})=>{
-    const session={user:{name:'Ravi',permissions:['ORDER','QR_REQUESTS','PRINT_JOBS','REPRINT_KOT',...(transfer?['TRANSFER']:[]),...(cancel?['CANCEL']:[])]},
+    const session={user:{name:'Ravi',permissions:['ORDER','QR_REQUESTS','PRINT_JOBS','REPRINT_KOT',...(transfer?['TRANSFER','TRANSFER_ITEMS']:[]),...(cancel?['CANCEL']:[])]},
       tenant:{name:'Cafe <b>Test</b>',qr_ordering_enabled:true},outlets:[{name:'Garden restaurant',id:'one',branch_id:'A'},{name:'Bar',id:'two',branch_id:'B'}]};
     const item={id:'i',name:'Cottage cheese with black pepper and vegetables',price:110,category_id:'c',available:true,variants:[{name:'Large',price:210}],modifiers:[{name:'Extra cheese',price:10}]};
     const catalog={stewards:[{id:'s',name:'Ravi',active:true}],groups:[{id:'g',name:'Starters'}],categories:[{id:'c',name:'Vegetables',group_id:'g'}],
       items:[item,{...item,id:'z',available:false,name:'Unavailable'}],tables:[{id:'t',section:'Garden terrace',name:'VIP1'},{id:'t2',section:'Main',name:'B1'}]};
     const line={id:'l',name:item.name,notes:'No cream',quantity:1,unit_price:220,sent_quantity:0};
-    const order={id:'o',version:1,order_number:'ORD-1',table_id:'t',table_name:'VIP1',status:'OPEN',items:[line],kots:[],total:220};
+    const order={id:'o',service_mode:'DINE_IN',version:1,order_number:'ORD-1',table_id:'t',table_name:'VIP1',status:'OPEN',items:[line],kots:[],total:220};
     let accepted=false, active=true;
     window.writes=[];
     window.Waiter={
@@ -37,7 +37,7 @@ async function boot(page, { closed=false, transfer=false, cancel=false }={}) {
           order.kots=[{id:'k',order_id:'o',number:'KOT-1',printing:'PENDING',created_at:Date.now(),items:[line]}];
         }
         if (route==='/orders/o/cancel'){active=false;order.status='CANCELLED'}
-        if (route==='/orders/o/transfer'){order.table_id=data.tableId;order.table_name='B1'}
+        if (route==='/orders/o/transfer'||route==='/orders/o/transfer-items'){order.table_id=data.tableId;order.table_name='B1'}
         return reply(order)
       }
     }
@@ -83,6 +83,7 @@ for (const width of [320,390,768]) {
     await click(page,'Accept order');
     await expect(page.getByText('Not sent',{exact:true})).toBeVisible();
     await expect(page.getByText('Transfer table')).toHaveCount(0);
+    await expect(page.getByText('Transfer items')).toHaveCount(0);
     await checkWidth(page);
     await click(page,'Add items');
     await click(page,'Starters');
@@ -134,5 +135,22 @@ test('Waiter transfer and cancellation require reasons',async({page})=>{
   await click(page,'Confirm');
   await expect(page.locator('h1')).toHaveText('Tables');
   expect(await page.evaluate(()=>window.writes.map(x=>x[0]))).toEqual(['/orders/o/transfer','/orders/o/cancel']);
+  expect(errors).toEqual([]);
+});
+
+for(const width of [320,768]) test('Waiter item transfer at '+width,async({page})=>{
+  await page.setViewportSize({width,height:690});
+  const errors=await boot(page,{transfer:true});
+  await click(page,'Tables');
+  await page.locator('[data-a=table]').first().click();
+  await click(page,'Transfer items');
+  await page.getByLabel('Destination table').selectOption('t2');
+  await click(page,'Increase quantity');
+  await page.getByLabel('Find items').fill('missing');
+  await expect(page.locator('#moveCount')).toHaveText('1 selected');
+  await page.getByLabel('Reason').fill('Moving to bar');
+  await click(page,'Transfer selected items');
+  await expect(page.locator('h1')).toContainText('B1');
+  expect(await page.evaluate(()=>window.writes)).toEqual([['/orders/o/transfer-items',{version:1,tableId:'t2',items:[{itemId:'l',quantity:1}],reason:'Moving to bar',printSlip:false}]]);
   expect(errors).toEqual([]);
 });

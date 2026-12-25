@@ -31,13 +31,17 @@ public final class OperationsDtos {
     public record EditItem(@NotNull @Min(0) Integer version, @NotNull @Min(1) @Max(999) Integer quantity, @Size(max=2000) String notes) {}
     public record Version(@NotNull @Min(0) Integer version) {}
     public record SendKot(@NotNull @Min(0) Integer version, UUID ncDepartmentId, @Size(max=500) String ncReason) {}
-    public record VoidKotItems(@NotNull @Min(0) Integer version, @NotEmpty List<@NotNull UUID> orderItemIds,
+    public record VoidKotItems(@NotNull @Min(0) Integer version, UUID orderId, @NotEmpty List<@NotNull UUID> orderItemIds,
             @NotNull @Min(1) Integer quantity, @NotBlank @Size(max=2000) String reason) {}
     public record RemoveItem(@NotNull @Min(0) Integer version, @Size(max=2000) String reason, @Min(1) @Max(999) Integer quantity) {}
     public record Cancel(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason) {}
     public record ReopenBillForEdit(@NotNull @Min(0) Integer version, @NotBlank @Size(max=2000) String reason) {}
     public record Reason(@NotBlank @Size(max=2000) String reason) {}
     public record Transfer(@NotNull @Min(0) Integer version, @NotNull UUID tableId, @NotBlank @Size(max=2000) String reason) {}
+    public record ItemTransfer(@NotNull @Min(0) Integer version, @NotNull UUID tableId,
+            UUID destinationOrderId, @Min(0) Integer destinationVersion,
+            @NotEmpty @Size(max=500) List<@NotNull @Valid BillPart> items,
+            @NotBlank @Size(min=3,max=500) String reason, boolean printSlip) {}
     public record BillPart(@NotNull UUID itemId, @NotNull @Min(1) @Max(999) Integer quantity) {}
     public record BillGroup(@NotEmpty @Size(max=500) List<@NotNull @Valid BillPart> items) {}
     public record ExtraCharge(@NotNull UUID masterId) {}
